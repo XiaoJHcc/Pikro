@@ -45,7 +45,7 @@
 | [generate-icons.py](generate-icons.py) | Design/icons.json 生成码位表、字体子集与对比报告 |
 | [generate-native-color-fixtures.py](generate-native-color-fixtures.py) | 用本机 ICC 生成色彩/方向回归图 |
 | [generate-sony-cipher-tags.py](generate-sony-cipher-tags.py) | Sony.pm 生成加密 MakerNote 偏移映射 C# |
-| [generate-wordmark.swift](generate-wordmark.swift) | 读取 `Assets/wordmark-source.json` 生成 `Assets/pikro-wordmark.svg` 并提供原生可视化调参 Studio |
+| [generate-wordmark.swift](generate-wordmark.swift) | 读取 `Assets/wordmark-source.json` 生成 `Assets/pikro-wordmark.svg` 与 `Assets/pikro-ai-wordmark.svg` 并提供原生可视化调参 Studio |
 | [icon-studio.sh](icon-studio.sh) | 编译缓存并启动 Apple 图标可视化调参窗口或无头 CLI 生成 |
 | [render-apple-symbols.swift](render-apple-symbols.swift) | 渲染 SF Symbols 并量测锚点（macOS） |
 | [wordmark-studio.sh](wordmark-studio.sh) | 编译缓存并启动文字 Logo 可视化调参窗口或无头 CLI 生成 |

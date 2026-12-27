@@ -1,4 +1,29 @@
 {
+  "aiBadge" : {
+    "aApexCornerRadius" : 44,
+    "aApexWidthScale" : 1.6,
+    "aArchInnerRadius" : 24,
+    "aCounterBottomRadius" : 12,
+    "aCounterPeakRadius" : 24,
+    "aCrossbarRatio" : 0.32999999999999996,
+    "aCrossbarThicknessScale" : 1,
+    "aWidth" : 810,
+    "aiGap" : 120,
+    "cornerRadius" : 300,
+    "gap" : 200,
+    "heightRatio" : 1,
+    "iCornerScale" : 1,
+    "iHeightDelta" : 0,
+    "iOffsetY" : 0,
+    "iWidthScale" : 1,
+    "offsetY" : 0,
+    "textCornerScale" : 0.8,
+    "textHeightRatio" : 0.67,
+    "textOffsetX" : -21,
+    "textOffsetY" : 0,
+    "textStrokeScale" : 0.6699999999999999,
+    "width" : 1600
+  },
   "anatomy" : {
     "iDotHeight" : 255,
     "iDotOffsetY" : 0,
@@ -46,11 +71,11 @@
   },
   "slantDeg" : 7,
   "spacing" : {
-    "kernIK" : 36,
-    "kernKR" : -96,
-    "kernPI" : 14,
-    "kernRO" : -18,
-    "tracking" : 140
+    "kernIK" : 0,
+    "kernKR" : -80,
+    "kernPI" : -20,
+    "kernRO" : -20,
+    "tracking" : 180
   },
   "stroke" : {
     "horizontalRatio" : 0.8500000000000001,

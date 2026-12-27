@@ -30,6 +30,7 @@ let repoRootURL: URL = {
 
 let defaultConfigURL = repoRootURL.appendingPathComponent("Assets/wordmark-source.json")
 let defaultSVGOutputURL = repoRootURL.appendingPathComponent("Assets/pikro-wordmark.svg")
+let defaultAISVGOutputURL = repoRootURL.appendingPathComponent("Assets/pikro-ai-wordmark.svg")
 let defaultAppIconPreviewURL = repoRootURL.appendingPathComponent("Assets/icon-rendered.png")
 
 // MARK: - Source Specification (SSOT)
@@ -221,6 +222,89 @@ struct AnatomySpec: Codable, Equatable, Sendable {
     }
 }
 
+struct AIBadgeSpec: Codable, Equatable, Sendable {
+    /// o 右侧到 AI 标签左侧的间距（未倾斜坐标系）
+    var gap: Double = 280.0
+    /// AI 标签总宽度
+    var width: Double = 1520.0
+    /// AI 标签高度相对大写高度的比例
+    var heightRatio: Double = 1.00
+    /// AI 标签垂直微调偏移
+    var offsetY: Double = 0.0
+    /// AI 标签外框圆角（同步启用 Apple G2 连续曲率）
+    var cornerRadius: Double = 185.0
+
+    /// 镂空文字 AI 高度相对标签高度的比例
+    var textHeightRatio: Double = 0.68
+    /// 镂空文字笔画粗细相对主竖画的比例
+    var textStrokeScale: Double = 0.60
+    /// 镂空文字字形圆角相对主字形圆角的比例
+    var textCornerScale: Double = 0.68
+    /// 镂空 A 与 I 之间的水平间距
+    var aiGap: Double = 70.0
+    /// 镂空文字在标签内的视觉水平微调
+    var textOffsetX: Double = -20.0
+    /// 镂空文字在标签内的视觉垂直微调
+    var textOffsetY: Double = 0.0
+
+    // A 单字结构
+    /// 镂空 A 的宽度
+    var aWidth: Double = 780.0
+    /// 镂空 A 顶冠宽度相对镂空笔画粗细的倍率
+    var aApexWidthScale: Double = 1.35
+    /// 镂空 A 顶冠外圆角（Apple G2 连续曲率）
+    var aApexCornerRadius: Double = 44.0
+    /// 镂空 A 横梁中心高度占镂空字高的比例
+    var aCrossbarRatio: Double = 0.29
+    /// 镂空 A 横梁粗细相对镂空横画的倍率
+    var aCrossbarThicknessScale: Double = 1.00
+    /// 镂空 A 横梁下方拱门内圆角
+    var aArchInnerRadius: Double = 18.0
+    /// 镂空 A 内部三角底角内圆角
+    var aCounterBottomRadius: Double = 18.0
+    /// 镂空 A 内部三角顶角内圆角
+    var aCounterPeakRadius: Double = 24.0
+
+    // I 单字结构
+    /// 镂空 I 宽度相对镂空笔画粗细的倍率
+    var iWidthScale: Double = 1.00
+    /// 镂空 I 圆角相对镂空字形圆角的倍率
+    var iCornerScale: Double = 1.00
+    /// 镂空 I 高度微调
+    var iHeightDelta: Double = 0.0
+    /// 镂空 I 垂直微调
+    var iOffsetY: Double = 0.0
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        gap = try c.decodeIfPresent(Double.self, forKey: .gap) ?? 280.0
+        width = try c.decodeIfPresent(Double.self, forKey: .width) ?? 1520.0
+        heightRatio = try c.decodeIfPresent(Double.self, forKey: .heightRatio) ?? 1.00
+        offsetY = try c.decodeIfPresent(Double.self, forKey: .offsetY) ?? 0.0
+        cornerRadius = try c.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 185.0
+        textHeightRatio = try c.decodeIfPresent(Double.self, forKey: .textHeightRatio) ?? 0.68
+        textStrokeScale = try c.decodeIfPresent(Double.self, forKey: .textStrokeScale) ?? 0.60
+        textCornerScale = try c.decodeIfPresent(Double.self, forKey: .textCornerScale) ?? 0.68
+        aiGap = try c.decodeIfPresent(Double.self, forKey: .aiGap) ?? 70.0
+        textOffsetX = try c.decodeIfPresent(Double.self, forKey: .textOffsetX) ?? -20.0
+        textOffsetY = try c.decodeIfPresent(Double.self, forKey: .textOffsetY) ?? 0.0
+        aWidth = try c.decodeIfPresent(Double.self, forKey: .aWidth) ?? 780.0
+        aApexWidthScale = try c.decodeIfPresent(Double.self, forKey: .aApexWidthScale) ?? 1.35
+        aApexCornerRadius = try c.decodeIfPresent(Double.self, forKey: .aApexCornerRadius) ?? 44.0
+        aCrossbarRatio = try c.decodeIfPresent(Double.self, forKey: .aCrossbarRatio) ?? 0.29
+        aCrossbarThicknessScale = try c.decodeIfPresent(Double.self, forKey: .aCrossbarThicknessScale) ?? 1.00
+        aArchInnerRadius = try c.decodeIfPresent(Double.self, forKey: .aArchInnerRadius) ?? 18.0
+        aCounterBottomRadius = try c.decodeIfPresent(Double.self, forKey: .aCounterBottomRadius) ?? 18.0
+        aCounterPeakRadius = try c.decodeIfPresent(Double.self, forKey: .aCounterPeakRadius) ?? 24.0
+        iWidthScale = try c.decodeIfPresent(Double.self, forKey: .iWidthScale) ?? 1.00
+        iCornerScale = try c.decodeIfPresent(Double.self, forKey: .iCornerScale) ?? 1.00
+        iHeightDelta = try c.decodeIfPresent(Double.self, forKey: .iHeightDelta) ?? 0.0
+        iOffsetY = try c.decodeIfPresent(Double.self, forKey: .iOffsetY) ?? 0.0
+    }
+}
+
 struct ExportSpec: Codable, Equatable, Sendable {
     var fillColor: [Double] = [0.0, 0.0, 0.0, 1.0]
     var useCurrentColorInSVG: Bool = false
@@ -244,6 +328,7 @@ struct WordmarkSpec: Codable, Equatable, Sendable {
     var widths: WidthsSpec = WidthsSpec()
     var spacing: SpacingSpec = SpacingSpec()
     var anatomy: AnatomySpec = AnatomySpec()
+    var aiBadge: AIBadgeSpec = AIBadgeSpec()
     var export: ExportSpec = ExportSpec()
 
     init() {}
@@ -257,6 +342,7 @@ struct WordmarkSpec: Codable, Equatable, Sendable {
         widths = try c.decodeIfPresent(WidthsSpec.self, forKey: .widths) ?? WidthsSpec()
         spacing = try c.decodeIfPresent(SpacingSpec.self, forKey: .spacing) ?? SpacingSpec()
         anatomy = try c.decodeIfPresent(AnatomySpec.self, forKey: .anatomy) ?? AnatomySpec()
+        aiBadge = try c.decodeIfPresent(AIBadgeSpec.self, forKey: .aiBadge) ?? AIBadgeSpec()
         export = try c.decodeIfPresent(ExportSpec.self, forKey: .export) ?? ExportSpec()
     }
 
@@ -1245,7 +1331,124 @@ func buildGlyphO(spec: WordmarkSpec) -> (width: Double, contours: [[PathOp]]) {
     return (w, contours)
 }
 
-func buildWordmark(spec: WordmarkSpec) -> BuiltWordmark {
+func buildGlyphAIBadge(spec: WordmarkSpec) -> (width: Double, contours: [[PathOp]]) {
+    let b = spec.aiBadge
+    let capH = max(200.0, spec.metrics.capHeight)
+    let badgeH = max(200.0, capH * b.heightRatio)
+    let badgeW = max(500.0, b.width)
+    let centerY = spec.metrics.capBaseline + capH * 0.5 + b.offsetY
+    let y0 = centerY - badgeH * 0.5
+    let y1 = centerY + badgeH * 0.5
+
+    let sm = spec.corners.cornerSmoothness
+    let gS = spec.corners.effectiveGlyphSmoothness
+    let outerR = max(0.0, b.cornerRadius)
+
+    // 1. Outer badge box (CCW -> +1 nonzero winding)
+    let outerVerts: [CornerVertex] = [
+        CornerVertex(point: Vec2(x: 0, y: y0), radius: outerR, smoothness: sm),
+        CornerVertex(point: Vec2(x: badgeW, y: y0), radius: outerR, smoothness: sm),
+        CornerVertex(point: Vec2(x: badgeW, y: y1), radius: outerR, smoothness: sm),
+        CornerVertex(point: Vec2(x: 0, y: y1), radius: outerR, smoothness: sm),
+    ]
+    var contours: [[PathOp]] = [buildFilletedContour(outerVerts)]
+
+    // 2. Cutout letters "A" & "I" (centered inside badge, inheriting slant, stroke ratio & corner style)
+    let hAI = max(100.0, badgeH * max(0.30, min(0.92, b.textHeightRatio)))
+    let sV = max(24.0, spec.stroke.verticalWidth * max(0.25, min(1.0, b.textStrokeScale)))
+    let sH = max(20.0, sV * spec.stroke.horizontalRatio * max(0.45, min(1.80, b.aCrossbarThicknessScale)))
+
+    let termR = max(0.0, spec.corners.glyphCornerRadius * max(0.0, b.textCornerScale))
+    let apexR = max(0.0, b.aApexCornerRadius)
+    let archInnerR = max(0.0, b.aArchInnerRadius)
+    let counterBotR = max(0.0, b.aCounterBottomRadius)
+    let counterPeakR = max(0.0, b.aCounterPeakRadius)
+
+    let wI = max(24.0, sV * max(0.5, b.iWidthScale))
+    let wA = max(sV * 2.6, b.aWidth)
+    let totalTextW = wA + b.aiGap + wI
+
+    let textX0 = (badgeW - totalTextW) * 0.5 + b.textOffsetX
+    let textY0 = y0 + (badgeH - hAI) * 0.5 + b.textOffsetY
+
+    // --- Letter A (outer CW -> -1 cutout; inner counter CCW -> +1 island) ---
+    let apexW = max(sV * 0.85, min(wA * 0.55, sV * max(0.75, b.aApexWidthScale)))
+    let apexX0 = (wA - apexW) * 0.5
+    let apexX1 = wA - apexX0
+
+    let legSlope = max(0.05, apexX0 / hAI)
+    let legHorizW = min(wA * 0.42, sV * hypot(1.0, legSlope))
+
+    let barCenter = hAI * max(0.14, min(0.62, b.aCrossbarRatio))
+    let barBot = max(14.0, min(hAI - sH - 20.0, barCenter - sH * 0.5))
+    let barTop = min(hAI - 20.0, barBot + sH)
+
+    // Left inner leg x(dy) = legHorizW + dy * legSlope
+    // Right inner leg x(dy) = (wA - legHorizW) - dy * legSlope
+    let xLAtBarBot = legHorizW + barBot * legSlope
+    let xRAtBarBot = (wA - legHorizW) - barBot * legSlope
+    let xLAtBarTop = legHorizW + barTop * legSlope
+    let xRAtBarTop = (wA - legHorizW) - barTop * legSlope
+
+    func ptA(_ lx: Double, _ ly: Double) -> Vec2 {
+        Vec2(x: textX0 + lx, y: textY0 + ly)
+    }
+
+    if xRAtBarBot > xLAtBarBot + 6.0 {
+        // Standard A outer contour (CW in +Y up)
+        let aOuterVerts: [CornerVertex] = [
+            CornerVertex(point: ptA(0, 0), radius: termR, smoothness: gS),
+            CornerVertex(point: ptA(apexX0, hAI), radius: apexR, smoothness: sm),
+            CornerVertex(point: ptA(apexX1, hAI), radius: apexR, smoothness: sm),
+            CornerVertex(point: ptA(wA, 0), radius: termR, smoothness: gS),
+            CornerVertex(point: ptA(wA - legHorizW, 0), radius: termR, smoothness: gS),
+            CornerVertex(point: ptA(xRAtBarBot, barBot), radius: archInnerR, smoothness: sm),
+            CornerVertex(point: ptA(xLAtBarBot, barBot), radius: archInnerR, smoothness: sm),
+            CornerVertex(point: ptA(legHorizW, 0), radius: termR, smoothness: gS),
+        ]
+        contours.append(buildFilletedContour(aOuterVerts))
+    } else {
+        // Fallback solid A silhouette if bar fills the arch
+        let aOuterVerts: [CornerVertex] = [
+            CornerVertex(point: ptA(0, 0), radius: termR, smoothness: gS),
+            CornerVertex(point: ptA(apexX0, hAI), radius: apexR, smoothness: sm),
+            CornerVertex(point: ptA(apexX1, hAI), radius: apexR, smoothness: sm),
+            CornerVertex(point: ptA(wA, 0), radius: termR, smoothness: gS),
+        ]
+        contours.append(buildFilletedContour(aOuterVerts))
+    }
+
+    // Inner triangular counter of A (CCW in +Y up -> restores solid fill!)
+    let yPeak = (wA * 0.5 - legHorizW) / legSlope
+    let safePeak = min(yPeak, hAI - sH * 0.72)
+    if safePeak > barTop + 16.0 && xRAtBarTop > xLAtBarTop + 12.0 {
+        let aCounterVerts: [CornerVertex] = [
+            CornerVertex(point: ptA(xLAtBarTop, barTop), radius: counterBotR, smoothness: sm),
+            CornerVertex(point: ptA(xRAtBarTop, barTop), radius: counterBotR, smoothness: sm),
+            CornerVertex(point: ptA(wA * 0.5, safePeak), radius: counterPeakR, smoothness: sm),
+        ]
+        contours.append(buildFilletedContour(aCounterVerts))
+    }
+
+    // --- Letter I (CW in +Y up -> -1 cutout) ---
+    let iX0 = textX0 + wA + b.aiGap
+    let iX1 = iX0 + wI
+    let iH = max(60.0, hAI + b.iHeightDelta)
+    let iY0 = textY0 + (hAI - iH) * 0.5 + b.iOffsetY
+    let iY1 = iY0 + iH
+    let iTermR = max(0.0, termR * max(0.0, b.iCornerScale))
+    let iVerts: [CornerVertex] = [
+        CornerVertex(point: Vec2(x: iX0, y: iY0), radius: iTermR, smoothness: gS),
+        CornerVertex(point: Vec2(x: iX0, y: iY1), radius: iTermR, smoothness: gS),
+        CornerVertex(point: Vec2(x: iX1, y: iY1), radius: iTermR, smoothness: gS),
+        CornerVertex(point: Vec2(x: iX1, y: iY0), radius: iTermR, smoothness: gS),
+    ]
+    contours.append(buildFilletedContour(iVerts))
+
+    return (badgeW, contours)
+}
+
+func buildWordmark(spec: WordmarkSpec, includeAIBadge: Bool = false) -> BuiltWordmark {
     let slantRad = spec.slantDeg * .pi / 180.0
     let slantTan = tan(slantRad)
 
@@ -1262,13 +1465,19 @@ func buildWordmark(spec: WordmarkSpec) -> BuiltWordmark {
     let xR = xK + rawK.width + tr + spec.spacing.kernKR
     let xO = xR + rawR.width + tr + spec.spacing.kernRO
 
-    let items: [(String, String, Double, Double, [[PathOp]])] = [
+    var items: [(String, String, Double, Double, [[PathOp]])] = [
         ("glyph-P", "P", xP, rawP.width, rawP.contours),
         ("glyph-i", "i", xI, rawI.width, rawI.contours),
         ("glyph-k", "k", xK, rawK.width, rawK.contours),
         ("glyph-r", "r", xR, rawR.width, rawR.contours),
         ("glyph-o", "o", xO, rawO.width, rawO.contours),
     ]
+
+    if includeAIBadge {
+        let rawAI = buildGlyphAIBadge(spec: spec)
+        let xAI = xO + rawO.width + spec.aiBadge.gap
+        items.append(("glyph-ai-badge", "AI", xAI, rawAI.width, rawAI.contours))
+    }
 
     var glyphs: [GlyphLayout] = []
     var minX = Double.greatestFiniteMagnitude
@@ -1349,8 +1558,8 @@ func fmt(_ v: Double) -> String {
     return String(format: "%.2f", rounded)
 }
 
-func generateSVG(spec: WordmarkSpec, forceCurrentColor: Bool = false) -> String {
-    let built = buildWordmark(spec: spec)
+func generateSVG(spec: WordmarkSpec, includeAIBadge: Bool = false, forceCurrentColor: Bool = false) -> String {
+    let built = buildWordmark(spec: spec, includeAIBadge: includeAIBadge)
     let pad = max(0.0, spec.export.padding)
     let vbW = built.width + pad * 2.0
     let vbH = built.height + pad * 2.0
@@ -1373,10 +1582,11 @@ func generateSVG(spec: WordmarkSpec, forceCurrentColor: Bool = false) -> String 
         ? String(format: " fill-opacity=\"%.3f\"", alpha)
         : ""
 
+    let groupId = includeAIBadge ? "pikro-ai-wordmark" : "pikro-wordmark"
     var lines: [String] = []
     lines.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
     lines.append("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 \(fmt(vbW)) \(fmt(vbH))\" width=\"\(fmt(vbW))\" height=\"\(fmt(vbH))\">")
-    lines.append("  <g id=\"pikro-wordmark\" fill=\"\(fillAttr)\"\(opacityAttr) fill-rule=\"nonzero\">")
+    lines.append("  <g id=\"\(groupId)\" fill=\"\(fillAttr)\"\(opacityAttr) fill-rule=\"nonzero\">")
 
     for glyph in built.glyphs {
         var dParts: [String] = []
@@ -1431,10 +1641,11 @@ func makeCGPath(built: BuiltWordmark, transform: (Vec2) -> CGPoint) -> CGPath {
 
 func renderWordmarkPNG(
     spec: WordmarkSpec,
+    includeAIBadge: Bool = false,
     targetHeightPx: Int,
     backgroundColor: CGColor? = nil
 ) throws -> CGImage {
-    let built = buildWordmark(spec: spec)
+    let built = buildWordmark(spec: spec, includeAIBadge: includeAIBadge)
     let pad = max(0.0, spec.export.padding)
     let vbW = built.width + pad * 2.0
     let vbH = built.height + pad * 2.0
@@ -1543,13 +1754,28 @@ enum StageBackground: String, CaseIterable, Identifiable {
     }
 }
 
+enum WordmarkVariant: String, CaseIterable, Identifiable {
+    case standard = "Pikro"
+    case ai = "Pikro AI"
+
+    var id: String { rawValue }
+    var includeAIBadge: Bool { self == .ai }
+    var defaultBaseName: String { self == .ai ? "pikro-ai-wordmark" : "pikro-wordmark" }
+}
+
 enum AnatomyTab: String, CaseIterable, Identifiable {
     case p = "P"
     case i = "i"
     case k = "k"
     case r = "r"
+    case bigA = "A"
+    case bigI = "I"
 
     var id: String { rawValue }
+
+    static var standardCases: [AnatomyTab] { [.p, .i, .k, .r] }
+    static var aiCases: [AnatomyTab] { [.p, .i, .k, .r, .bigA, .bigI] }
+    var isAIOnly: Bool { self == .bigA || self == .bigI }
 }
 
 @MainActor
@@ -1562,6 +1788,13 @@ final class WordmarkStudioModel: ObservableObject {
     @Published var savedSpec: WordmarkSpec
     @Published var hasUnsavedChanges: Bool = false
 
+    @Published var variant: WordmarkVariant = .ai {
+        didSet {
+            if variant == .standard && anatomyTab.isAIOnly {
+                anatomyTab = .k
+            }
+        }
+    }
     @Published var stageBg: StageBackground = .pureWhite
     @Published var autoInvertInkOnDarkStage: Bool = true
     @Published var showGuides: Bool = true
@@ -1582,14 +1815,17 @@ final class WordmarkStudioModel: ObservableObject {
 
     let configURL: URL
     let svgOutputURL: URL
+    let aiSvgOutputURL: URL
     let appIconImage: NSImage?
     private var toastTask: Task<Void, Never>?
 
-    init(spec: WordmarkSpec, configURL: URL, svgOutputURL: URL) {
+    init(spec: WordmarkSpec, configURL: URL, svgOutputURL: URL, aiSvgOutputURL: URL, initialVariant: WordmarkVariant = .ai) {
         self.spec = spec
         self.savedSpec = spec
+        self.variant = initialVariant
         self.configURL = configURL
         self.svgOutputURL = svgOutputURL
+        self.aiSvgOutputURL = aiSvgOutputURL
         self.appIconImage = NSImage(contentsOf: defaultAppIconPreviewURL)
     }
 
@@ -1607,13 +1843,18 @@ final class WordmarkStudioModel: ObservableObject {
     func saveAndGenerate() {
         do {
             try spec.save(to: configURL)
-            let svg = generateSVG(spec: spec)
+            let stdSvg = generateSVG(spec: spec, includeAIBadge: false)
             try FileManager.default.createDirectory(at: svgOutputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try svg.write(to: svgOutputURL, atomically: true, encoding: .utf8)
+            try stdSvg.write(to: svgOutputURL, atomically: true, encoding: .utf8)
+
+            let aiSvg = generateSVG(spec: spec, includeAIBadge: true)
+            try FileManager.default.createDirectory(at: aiSvgOutputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try aiSvg.write(to: aiSvgOutputURL, atomically: true, encoding: .utf8)
+
             savedSpec = spec
             hasUnsavedChanges = false
             errorMessage = nil
-            showToast("已保存参数并生成 \(svgOutputURL.lastPathComponent)")
+            showToast("已保存参数并生成标准版与 AI 版 SVG")
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1640,10 +1881,10 @@ final class WordmarkStudioModel: ObservableObject {
     func exportSVGPanel() {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.svg]
-        panel.nameFieldStringValue = "pikro-wordmark.svg"
+        panel.nameFieldStringValue = "\(variant.defaultBaseName).svg"
         if panel.runModal() == .OK, let url = panel.url {
             do {
-                let svg = generateSVG(spec: spec)
+                let svg = generateSVG(spec: spec, includeAIBadge: variant.includeAIBadge)
                 try svg.write(to: url, atomically: true, encoding: .utf8)
                 showToast("已导出 \(url.lastPathComponent)")
             } catch {
@@ -1655,10 +1896,10 @@ final class WordmarkStudioModel: ObservableObject {
     func exportPNGPanel(heightPx: Int = 640) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "pikro-wordmark-\(heightPx)h.png"
+        panel.nameFieldStringValue = "\(variant.defaultBaseName)-\(heightPx)h.png"
         if panel.runModal() == .OK, let url = panel.url {
             do {
-                let cg = try renderWordmarkPNG(spec: spec, targetHeightPx: heightPx)
+                let cg = try renderWordmarkPNG(spec: spec, includeAIBadge: variant.includeAIBadge, targetHeightPx: heightPx)
                 try savePNG(cg, to: url)
                 showToast("已导出 \(url.lastPathComponent)")
             } catch {
@@ -1786,6 +2027,7 @@ struct ParamSlider: View {
 
 struct WordmarkVectorCanvas: View {
     let spec: WordmarkSpec
+    let includeAIBadge: Bool
     let fillColor: Color
     let showGuides: Bool
     let showWireframe: Bool
@@ -1794,7 +2036,7 @@ struct WordmarkVectorCanvas: View {
 
     var body: some View {
         Canvas { ctx, size in
-            let built = buildWordmark(spec: spec)
+            let built = buildWordmark(spec: spec, includeAIBadge: includeAIBadge)
             let pad = max(80.0, spec.export.padding + 40.0)
             let contentW = built.width + pad * 2.0
             let contentH = built.height + pad * 2.0
@@ -1946,11 +2188,12 @@ struct WordmarkVectorCanvas: View {
 
 struct MiniWordmarkPreview: View {
     let spec: WordmarkSpec
+    let includeAIBadge: Bool
     let heightPx: CGFloat
     let fillColor: Color
 
     var body: some View {
-        let built = buildWordmark(spec: spec)
+        let built = buildWordmark(spec: spec, includeAIBadge: includeAIBadge)
         let aspect = CGFloat(built.width / built.height)
         let widthPx = max(16, heightPx * aspect)
 
@@ -2017,6 +2260,7 @@ struct WordmarkStudioView: View {
                     } else {
                         WordmarkVectorCanvas(
                             spec: model.spec,
+                            includeAIBadge: model.variant.includeAIBadge,
                             fillColor: model.previewFillColor,
                             showGuides: model.showGuides,
                             showWireframe: model.showWireframe,
@@ -2113,6 +2357,17 @@ struct WordmarkStudioView: View {
 
     private var stageToolbar: some View {
         HStack(spacing: 10) {
+            Picker("", selection: $model.variant) {
+                ForEach(WordmarkVariant.allCases) { v in
+                    Text(v.rawValue).tag(v)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 138)
+
+            Divider().frame(height: 15)
+
             HStack(spacing: 6) {
                 ForEach(StageBackground.allCases) { bg in
                     Button {
@@ -2227,6 +2482,7 @@ struct WordmarkStudioView: View {
             }
             MiniWordmarkPreview(
                 spec: model.spec,
+                includeAIBadge: model.variant.includeAIBadge,
                 heightPx: 68 * model.zoomScale,
                 fillColor: model.previewFillColor
             )
@@ -2271,6 +2527,7 @@ struct WordmarkStudioView: View {
                 VStack(spacing: 5) {
                     MiniWordmarkPreview(
                         spec: model.spec,
+                        includeAIBadge: model.variant.includeAIBadge,
                         heightPx: CGFloat(h),
                         fillColor: model.previewFillColor
                     )
@@ -2291,6 +2548,9 @@ struct WordmarkStudioView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 11) {
+                    if model.variant == .ai {
+                        aiBadgeSection
+                    }
                     globalStyleSection
                     cornersSection
                     metricsSection
@@ -2308,6 +2568,38 @@ struct WordmarkStudioView: View {
                 .padding(11)
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var aiBadgeSection: some View {
+        InspectorSection(
+            "AI 标签",
+            trailing: String(format: "%.0f × %.0f", model.spec.aiBadge.width, model.spec.metrics.capHeight * model.spec.aiBadge.heightRatio)
+        ) {
+            HStack(spacing: 10) {
+                ParamSlider("标签间距", value: $model.spec.aiBadge.gap, in: 40...650, step: 2, format: "%.0f")
+                ParamSlider("标签宽度", value: $model.spec.aiBadge.width, in: 950...2200, step: 2, format: "%.0f")
+            }
+            HStack(spacing: 10) {
+                ParamSlider("高度比例", value: $model.spec.aiBadge.heightRatio, in: 0.65...1.25, step: 0.01, format: "%.2f")
+                ParamSlider("垂直偏移", value: $model.spec.aiBadge.offsetY, in: -150...150, step: 1, format: "%+.0f")
+            }
+            ParamSlider("外框圆角 (Apple G2)", value: $model.spec.aiBadge.cornerRadius, in: 0...450, step: 1, format: "%.0f")
+
+            Divider().padding(.vertical, 2)
+
+            HStack(spacing: 10) {
+                ParamSlider("镂空字高比", value: $model.spec.aiBadge.textHeightRatio, in: 0.40...0.88, step: 0.01, format: "%.2f")
+                ParamSlider("笔画粗细比", value: $model.spec.aiBadge.textStrokeScale, in: 0.35...0.90, step: 0.01, format: "%.2f")
+            }
+            HStack(spacing: 10) {
+                ParamSlider("字形圆角比", value: $model.spec.aiBadge.textCornerScale, in: 0.0...1.50, step: 0.02, format: "%.2f")
+                ParamSlider("A ↔ I 间距", value: $model.spec.aiBadge.aiGap, in: -40...260, step: 1, format: "%.0f")
+            }
+            HStack(spacing: 10) {
+                ParamSlider("内字水平微调", value: $model.spec.aiBadge.textOffsetX, in: -150...150, step: 1, format: "%+.0f")
+                ParamSlider("内字垂直微调", value: $model.spec.aiBadge.textOffsetY, in: -120...120, step: 1, format: "%+.0f")
+            }
+        }
     }
 
     private var globalStyleSection: some View {
@@ -2423,9 +2715,10 @@ struct WordmarkStudioView: View {
     }
 
     private var anatomySection: some View {
-        InspectorSection("单字结构细调") {
+        let tabs = model.variant == .ai ? AnatomyTab.aiCases : AnatomyTab.standardCases
+        return InspectorSection("单字结构细调") {
             Picker("", selection: $model.anatomyTab) {
-                ForEach(AnatomyTab.allCases) { tab in
+                ForEach(tabs) { tab in
                     Text(tab.rawValue).tag(tab)
                 }
             }
@@ -2467,6 +2760,32 @@ struct WordmarkStudioView: View {
                 }
             case .r:
                 ParamSlider("内肩圆角倍率", value: $model.spec.anatomy.rInnerRadiusScale, in: 0.40...2.20, step: 0.05, format: "%.2f", suffix: "×")
+            case .bigA:
+                HStack(spacing: 10) {
+                    ParamSlider("A 宽度", value: $model.spec.aiBadge.aWidth, in: 500...1150, step: 2, format: "%.0f")
+                    ParamSlider("顶冠宽比", value: $model.spec.aiBadge.aApexWidthScale, in: 0.80...2.20, step: 0.02, format: "%.2f")
+                }
+                HStack(spacing: 10) {
+                    ParamSlider("顶冠圆角", value: $model.spec.aiBadge.aApexCornerRadius, in: 0...140, step: 1, format: "%.0f")
+                    ParamSlider("横梁高度", value: $model.spec.aiBadge.aCrossbarRatio, in: 0.15...0.55, step: 0.01, format: "%.2f")
+                }
+                HStack(spacing: 10) {
+                    ParamSlider("横梁粗细比", value: $model.spec.aiBadge.aCrossbarThicknessScale, in: 0.50...1.60, step: 0.02, format: "%.2f", suffix: "×")
+                    ParamSlider("横梁下内角", value: $model.spec.aiBadge.aArchInnerRadius, in: 0...120, step: 1, format: "%.0f")
+                }
+                HStack(spacing: 10) {
+                    ParamSlider("三角底内角", value: $model.spec.aiBadge.aCounterBottomRadius, in: 0...120, step: 1, format: "%.0f")
+                    ParamSlider("三角顶内角", value: $model.spec.aiBadge.aCounterPeakRadius, in: 0...120, step: 1, format: "%.0f")
+                }
+            case .bigI:
+                HStack(spacing: 10) {
+                    ParamSlider("I 宽度比", value: $model.spec.aiBadge.iWidthScale, in: 0.65...1.45, step: 0.02, format: "%.2f", suffix: "×")
+                    ParamSlider("I 圆角比", value: $model.spec.aiBadge.iCornerScale, in: 0.0...2.00, step: 0.02, format: "%.2f", suffix: "×")
+                }
+                HStack(spacing: 10) {
+                    ParamSlider("高度微调", value: $model.spec.aiBadge.iHeightDelta, in: -120...120, step: 1, format: "%+.0f")
+                    ParamSlider("垂直微调", value: $model.spec.aiBadge.iOffsetY, in: -80...80, step: 1, format: "%+.0f")
+                }
             }
         }
     }
@@ -2616,10 +2935,23 @@ final class WordmarkAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @MainActor
-func launchWordmarkStudio(spec: WordmarkSpec, configURL: URL, svgOutputURL: URL, referenceImageURL: URL?) {
+func launchWordmarkStudio(
+    spec: WordmarkSpec,
+    configURL: URL,
+    svgOutputURL: URL,
+    aiSvgOutputURL: URL,
+    initialVariant: WordmarkVariant,
+    referenceImageURL: URL?
+) {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
-    let model = WordmarkStudioModel(spec: spec, configURL: configURL, svgOutputURL: svgOutputURL)
+    let model = WordmarkStudioModel(
+        spec: spec,
+        configURL: configURL,
+        svgOutputURL: svgOutputURL,
+        aiSvgOutputURL: aiSvgOutputURL,
+        initialVariant: initialVariant
+    )
     if let referenceImageURL {
         model.loadReferenceImage(url: referenceImageURL)
     }
@@ -2637,8 +2969,10 @@ func printUsage() {
     用法: swift Tools/generate-wordmark.swift [选项]
       --gui / --studio       启动原生 macOS 可视化调参窗口
       --config <path>        源参数 JSON（默认 Assets/wordmark-source.json）
-      --out <path>           输出 SVG 文件（默认 Assets/pikro-wordmark.svg）
-      --render <path>        可选：导出 PNG 预览图
+      --out <path>           输出标准版 SVG 文件（默认 Assets/pikro-wordmark.svg）
+      --ai-out <path>        输出 AI 版 SVG 文件（默认 Assets/pikro-ai-wordmark.svg）
+      --variant <both|standard|ai>  CLI 生成版本或 GUI 初始版本（默认 both；GUI 默认 ai）
+      --render <path>        可选：导出 PNG 预览图（按 --variant，both 时导出标准版）
       --render-height <px>   导出 PNG 高度（默认 640）
       --render-bg <white|transparent>  PNG 背景（默认 transparent）
       --current-color        强制输出 fill="currentColor"
@@ -2660,6 +2994,10 @@ func printUsage() {
 var launchGUI = false
 var configURL = defaultConfigURL
 var svgOutputURL = defaultSVGOutputURL
+var aiSvgOutputURL = defaultAISVGOutputURL
+var explicitOutProvided = false
+var explicitAIOutProvided = false
+var variantArg: String? = nil
 var renderOutPath: String? = nil
 var renderHeightPx = 640
 var renderWhiteBg = false
@@ -2682,6 +3020,14 @@ while idx < rawArgs.count {
         idx += 2
     } else if arg == "--out", idx + 1 < rawArgs.count {
         svgOutputURL = URL(fileURLWithPath: rawArgs[idx + 1])
+        explicitOutProvided = true
+        idx += 2
+    } else if arg == "--ai-out", idx + 1 < rawArgs.count {
+        aiSvgOutputURL = URL(fileURLWithPath: rawArgs[idx + 1])
+        explicitAIOutProvided = true
+        idx += 2
+    } else if arg == "--variant", idx + 1 < rawArgs.count {
+        variantArg = rawArgs[idx + 1].lowercased()
         idx += 2
     } else if arg == "--render", idx + 1 < rawArgs.count {
         renderOutPath = rawArgs[idx + 1]
@@ -2724,7 +3070,7 @@ while idx < rawArgs.count {
     switch arg {
     case "--gui", "--studio", "--current-color", "--save-config":
         idx += 1
-    case "--config", "--out", "--render", "--render-height", "--render-bg", "--reference":
+    case "--config", "--out", "--ai-out", "--variant", "--render", "--render-height", "--render-bg", "--reference":
         idx += 2
     case "--slant": if let v = nextVal(), let d = Double(v) { spec.slantDeg = d }
     case "--stroke": if let v = nextVal(), let d = Double(v) { spec.stroke.verticalWidth = d }
@@ -2742,23 +3088,43 @@ while idx < rawArgs.count {
 }
 
 if launchGUI {
+    let initialVariant: WordmarkVariant = (variantArg == "standard") ? .standard : .ai
     MainActor.assumeIsolated {
-        launchWordmarkStudio(spec: spec, configURL: configURL, svgOutputURL: svgOutputURL, referenceImageURL: referenceImageURL)
+        launchWordmarkStudio(
+            spec: spec,
+            configURL: configURL,
+            svgOutputURL: svgOutputURL,
+            aiSvgOutputURL: aiSvgOutputURL,
+            initialVariant: initialVariant,
+            referenceImageURL: referenceImageURL
+        )
     }
 } else {
     if saveConfigFromCLI || !FileManager.default.fileExists(atPath: configURL.path) {
         try spec.save(to: configURL)
         print("已写入源参数：\(configURL.path)")
     }
-    let svg = generateSVG(spec: spec, forceCurrentColor: forceCurrentColor)
-    try FileManager.default.createDirectory(at: svgOutputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try svg.write(to: svgOutputURL, atomically: true, encoding: .utf8)
-    print("已生成矢量 Logo：\(svgOutputURL.path)")
+    let effectiveVariant = variantArg ?? (explicitOutProvided && !explicitAIOutProvided ? "standard" : "both")
+
+    if effectiveVariant == "both" || effectiveVariant == "standard" {
+        let svg = generateSVG(spec: spec, includeAIBadge: false, forceCurrentColor: forceCurrentColor)
+        try FileManager.default.createDirectory(at: svgOutputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try svg.write(to: svgOutputURL, atomically: true, encoding: .utf8)
+        print("已生成矢量 Logo：\(svgOutputURL.path)")
+    }
+    if effectiveVariant == "both" || effectiveVariant == "ai" {
+        let aiOut = (effectiveVariant == "ai" && explicitOutProvided && !explicitAIOutProvided) ? svgOutputURL : aiSvgOutputURL
+        let aiSvg = generateSVG(spec: spec, includeAIBadge: true, forceCurrentColor: forceCurrentColor)
+        try FileManager.default.createDirectory(at: aiOut.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try aiSvg.write(to: aiOut, atomically: true, encoding: .utf8)
+        print("已生成 AI 版矢量 Logo：\(aiOut.path)")
+    }
 
     if let renderOutPath {
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
         let bg: CGColor? = renderWhiteBg ? CGColor(colorSpace: cs, components: [1, 1, 1, 1]) : nil
-        let cg = try renderWordmarkPNG(spec: spec, targetHeightPx: renderHeightPx, backgroundColor: bg)
+        let renderAI = (effectiveVariant == "ai")
+        let cg = try renderWordmarkPNG(spec: spec, includeAIBadge: renderAI, targetHeightPx: renderHeightPx, backgroundColor: bg)
         let out = URL(fileURLWithPath: renderOutPath)
         try savePNG(cg, to: out)
         print("已导出预览图：\(out.path)")
