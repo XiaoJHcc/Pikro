@@ -46,6 +46,9 @@ internal static partial class AndroidNativeChecks
                 case "input":
                     await RunInputChecksAsync();
                     break;
+                case "reentry":
+                    await RunReentryChecksAsync();
+                    break;
                 case "storage":
                     await RunStorageChecksAsync();
                     break;
@@ -85,6 +88,8 @@ internal static partial class AndroidNativeChecks
         finally
         {
             WriteReport();
+            // 由系统真正销毁 Activity，下一轮从 launcher 重新创建，保持进程存活。
+            if (_mode == "reentry") _activity!.Finish();
         }
     }
 

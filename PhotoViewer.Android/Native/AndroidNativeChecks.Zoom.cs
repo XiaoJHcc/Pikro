@@ -52,7 +52,7 @@ internal static partial class AndroidNativeChecks
             return Task.CompletedTask;
         });
         await RunStepAsync("同尺寸上传与空纹理复用", CheckReusedTextureAsync);
-        await RunStepAsync("26MP HIF", async () =>
+        await RunStepAsync("大尺寸 HIF", async () =>
         {
             string[] folders =
             [
@@ -62,7 +62,7 @@ internal static partial class AndroidNativeChecks
             string? path = folders.Where(Directory.Exists)
                 .SelectMany(folder => Directory.EnumerateFiles(folder))
                 .FirstOrDefault(file => file.EndsWith(".hif", StringComparison.OrdinalIgnoreCase));
-            if (path == null) throw new FileNotFoundException("需要将 26MP HIF 副本放在 files/pv-check-zoom 或 external/pv-check-zoom");
+            if (path == null) throw new FileNotFoundException("需要将至少 6000×4000 的 HIF 副本放在 files/pv-check-zoom 或 external/pv-check-zoom");
             using var ticket = DecodeContext.Enter(DecodePriority.P0_Current);
             var decoder = new AndroidPresentationDecoder();
             var file = new AndroidFileRef(path);
@@ -70,15 +70,34 @@ internal static partial class AndroidNativeChecks
             using var proxy = await decoder.DecodeAsync(file, ProxyDecodeTarget.LongEdge(2496), PixelEncoding.Rgba8, CancellationToken.None)
                 ?? throw new InvalidOperationException("HIF proxy=null");
             double proxyMs = watch.Elapsed.TotalMilliseconds;
+            int hardwareBefore = AndroidHardwareHevcDecoder.DecodedForChecks;
             watch.Restart();
             using var full = await decoder.DecodeAsync(file, ProxyDecodeTarget.Full, PixelEncoding.Rgba8, CancellationToken.None)
                 ?? throw new InvalidOperationException("HIF full=null");
             double fullMs = watch.Elapsed.TotalMilliseconds;
-            Check("HIF 26MP 全分辨率解码", full.Width == full.SourceWidth && full.Height == full.SourceHeight
+            bool hardware = AndroidHardwareHevcDecoder.DecodedForChecks > hardwareBefore;
+            Check("HIF 大图全分辨率解码", full.Width == full.SourceWidth && full.Height == full.SourceHeight
                 && full.Width >= 6000 && full.Height >= 4000,
                 $"{file.Name} proxy={proxy.Width}x{proxy.Height} full={full.Width}x{full.Height}"
                 + $" source={full.SourceWidth}x{full.SourceHeight} orientation={full.Orientation}"
-                + $" encoding={full.Encoding} color={full.ColorSpace} decodeMs={proxyMs:F1}/{fullMs:F1}");
+                + $" encoding={full.Encoding} color={full.ColorSpace} hardware={hardware} decodeMs={proxyMs:F1}/{fullMs:F1}");
+            if (hardware)
+            {
+                try
+                {
+                    AndroidHardwareHevcDecoder.ForceSoftwareForChecks = true;
+                    using var software = await decoder.DecodeAsync(file, ProxyDecodeTarget.Full, PixelEncoding.Rgba8, CancellationToken.None)
+                        ?? throw new InvalidOperationException("HIF software full=null");
+                    var compared = await Task.Run(() => CompareFullDecodes(full, software, full.ColorSpace));
+                    Check("HIF 硬解与软件解码全像素一致", compared.Geometry && compared.Orientation
+                        && compared.Color && compared.Mismatched == 0,
+                        compared.Detail ?? $"{full.Width}x{full.Height} 色彩、方向、全部有效像素一致");
+                }
+                finally
+                {
+                    AndroidHardwareHevcDecoder.ForceSoftwareForChecks = false;
+                }
+            }
             await CheckZoomUploadAsync("HIF", proxy, full, 3);
             await CheckLiveHifZoomAsync(path);
             int parallelism = PhotoViewer.Core.Decoding.Heif.YuvImageConverter.MaxDegreeOfParallelism;
@@ -304,7 +323,7 @@ internal static partial class AndroidNativeChecks
                 shared &= buffer != null && ReferenceEquals(buffer, state.Buffer)
                     && ReferenceEquals(view, state.Floats) && state.Allocations == allocations;
                 uvMatched &= MatchesOrientationUvs(state.Values, orientation);
-                quadValid &= IsCenteredQuad(state.Values);
+                quadValid &= IsFitQuad(state.Values, photo);
                 drawn = $"orientation={orientation} allocations={state.Allocations} floats={state.Values.Length}";
             }
             Check("主图顶点缓冲 8 方向绘制零重分配", shared && allocations == 1 && uvMatched && quadValid,
@@ -344,7 +363,8 @@ internal static partial class AndroidNativeChecks
             double zoomedWidth = zoomed[4] - zoomed[0];
             double zoomedCenterX = (zoomed[0] + zoomed[4]) / 2.0;
             double zoomedCenterY = (zoomed[1] + zoomed[13]) / 2.0;
-            double panX = photo.Viewport.PanX, panY = photo.Viewport.PanY;
+            double panX = photo.Viewport.PanX - photo.Viewport.FitCenterX;
+            double panY = photo.Viewport.PanY - photo.Viewport.FitCenterY;
             bool scaled = fitWidth > 0 && Math.Abs(zoomedWidth / fitWidth - 2) < .02;
             bool panned = (Math.Abs(panX) > 1e-6 || Math.Abs(panY) > 1e-6)
                 && (Math.Abs(panX) < 1e-6 || (zoomedCenterX - fitCenterX) * panX > 0)
@@ -370,7 +390,7 @@ internal static partial class AndroidNativeChecks
                 var rebuildState = renderer.VertexStateForChecks();
                 rebuilt &= rebuildState.Buffer != null && ReferenceEquals(buffer, rebuildState.Buffer)
                     && ReferenceEquals(view, rebuildState.Floats) && rebuildState.Allocations == allocations
-                    && MatchesOrientationUvs(rebuildState.Values, 8) && IsCenteredQuad(rebuildState.Values);
+                    && MatchesOrientationUvs(rebuildState.Values, 8) && IsFitQuad(rebuildState.Values, photo);
                 if (expectedValues == null) expectedValues = rebuildState.Values;
                 else rebuilt &= SameValues(rebuildState.Values, expectedValues);
             }
@@ -485,13 +505,17 @@ internal static partial class AndroidNativeChecks
         return true;
     }
 
-    private static bool IsCenteredQuad(float[] values)
+    private static bool IsFitQuad(float[] values, AndroidPhotoView photo)
     {
         if (values.Length != 16) return false;
         if (values[4] <= values[0] || values[1] <= values[9]) return false;
         if (values[4] != values[12] || values[0] != values[8]) return false;
         if (values[1] != values[5] || values[9] != values[13]) return false;
-        return Math.Abs((values[0] + values[4]) / 2) < 1e-4f && Math.Abs((values[1] + values[13]) / 2) < 1e-4f;
+        // 适应态以栏位避让后的适应区为中心，GL 纵轴向上。此处的纹理尺寸不触发像素吸附。
+        double centerX = 2 * photo.Viewport.FitCenterX * photo.Density / photo.Width;
+        double centerY = -2 * photo.Viewport.FitCenterY * photo.Density / photo.Height;
+        return Math.Abs((values[0] + values[4]) / 2 - centerX) < 1e-4f
+            && Math.Abs((values[1] + values[13]) / 2 - centerY) < 1e-4f;
     }
 
     private static bool SameUvs(float[] first, float[] second)

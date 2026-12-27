@@ -768,13 +768,14 @@ internal sealed partial class AndroidNativeRootView : FrameLayout, ICardRatingPo
     /// <param name="durationMs">时长（ms）。</param>
     internal void ShowStatus(string text, int durationMs)
     {
+        if (_disposed) return;
         _statusLabel.Text = text;
         _statusLabel.Visibility = ViewStates.Visible;
         RequestLayout();
         int token = ++_statusToken;
         PostDelayed(() =>
         {
-            if (token != _statusToken) return;
+            if (_disposed || token != _statusToken) return;
             _statusLabel.Visibility = ViewStates.Gone;
             RequestLayout();
         }, durationMs);
@@ -919,10 +920,9 @@ internal sealed partial class AndroidNativeRootView : FrameLayout, ICardRatingPo
     /// <summary>控制栏立即重建并在一帧后再补一次（文件/选择器返回等异步变更都走这里）。</summary>
     private void RefreshControlBarHard()
     {
-        _controlBar.MarkDirty();
-        _controlBar.Invalidate();
-        RequestLayout();
-        PostDelayed(() => { _controlBar.MarkDirty(); _controlBar.Invalidate(); RequestLayout(); }, 120);
+        if (_disposed) return;
+        RefreshControlBarContent(geometry: true);
+        PostDelayed(() => RefreshControlBarContent(geometry: true), 120);
     }
 
     /// <summary>

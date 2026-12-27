@@ -26,7 +26,8 @@ namespace PhotoViewer.Android.Native;
 /// 经 <see cref="DebugTestDocumentsProvider"/> 的真实
 /// <c>content://</c> 文档树核对 SAF 存储引用与写入链路——文档身份、嵌套目录枚举、缺失 size/mtime、
 /// 外部改动后的属性刷新与写入后的新鲜 revision、内嵌/同名 sidecar XMP 写回（ARW 写内嵌且不创建 sidecar、
-/// 已有 sidecar 随整组同步）、只读与非可定位拒绝、原子替换拒绝、Provider 拒绝访问与恢复，
+/// 已有 sidecar 随整组同步、不透明 documentId 的已知父目录与同名大写 <c>.XMP</c> 整组写回）、
+/// 只读与非可定位拒绝、原子替换与 SAF 原子新建拒绝、Provider 拒绝访问与恢复，
 /// 以及 ACTION_VIEW 经共享通道打开与同 UID 读取，含 <see cref="DebugTestMediaProvider"/> 的数字
 /// documentId 通用 content URI（显示名只能查 <c>_display_name</c>）。Provider 与宿主同 UID，
 /// 不验证第三方临时授权；全部素材只写 App 私有目录，不触碰用户照片；不模拟 MTP/USB 设备。
@@ -76,6 +77,14 @@ internal static partial class AndroidNativeChecks
         DebugTestDocumentsProvider.WritableRoot,
         relative.Replace('/', IOPath.DirectorySeparatorChar));
 
+    /// <summary>Debug Provider opaque 树中某个相对路径的 backing store 绝对路径（验收写夹具用）。</summary>
+    /// <param name="relative">相对 opaque 树根的路径。</param>
+    /// <returns>绝对路径。</returns>
+    private static string PathForOpaque(string relative) => IOPath.Combine(
+        DebugTestDocumentsProvider.StoreRoot(Application.Context),
+        DebugTestDocumentsProvider.OpaqueRoot,
+        relative.Replace('/', IOPath.DirectorySeparatorChar));
+
     /// <summary>存储验收入口：重建 provider backing store 后按顺序核对各组语义。</summary>
     private static async Task RunStorageChecksAsync()
     {
@@ -107,6 +116,8 @@ internal static partial class AndroidNativeChecks
                 await CheckReadonlyAndNonseekableAsync(resolver, activity);
                 await CheckReadonlyPrecheckAsync(resolver, activity);
                 await CheckSidecarAndFileOpsAsync(resolver);
+                await CheckOpaqueNestedAsync(resolver, providerUri);
+                await CheckSafAtomicCreateAsync(resolver);
                 await CheckRevocationAsync(resolver, providerUri);
                 await CheckEmptyFolderAsync(resolver, providerUri);
                 await CheckActionViewAsync(resolver);
@@ -127,7 +138,7 @@ internal static partial class AndroidNativeChecks
         }
     }
 
-    /// <summary>重建三棵树与夹具：同名文件、子目录、缺失元数据文件、属性刷新/版本夹具、最小 TIFF 与只读/管道树。</summary>
+    /// <summary>重建私有测试树，包括不透明文档、只读文档与管道。</summary>
     private static void ResetProviderStore(Activity activity)
     {
         string root = DebugTestDocumentsProvider.StoreRoot(activity);
@@ -154,6 +165,15 @@ internal static partial class AndroidNativeChecks
         string nonseekableRoot = IOPath.Combine(root, DebugTestDocumentsProvider.NonseekableRoot);
         File.Copy(IOPath.Combine(writable, "photo.jpg"),
             IOPath.Combine(nonseekableRoot, "stream.jpg"), overwrite: true);
+
+        // 独立的不透明 documentId 嵌套样本：根与嵌套目录各放同名大写 .XMP，
+        // 嵌套 JPEG 的评分只能写回嵌套侧车，根侧车保持哨兵字节不变。
+        string opaqueRoot = IOPath.Combine(root, DebugTestDocumentsProvider.OpaqueRoot);
+        string opaqueNested = IOPath.Combine(opaqueRoot, "nested");
+        Directory.CreateDirectory(opaqueNested);
+        WriteCheckJpeg(IOPath.Combine(opaqueNested, "photo.jpg"), 480, 320, rating: 0, xmpPadding: 2048);
+        File.WriteAllBytes(IOPath.Combine(opaqueRoot, "photo.XMP"), BuildXmpPacket(5, 1024));
+        File.WriteAllBytes(IOPath.Combine(opaqueNested, "photo.XMP"), BuildXmpPacket(1, 1024));
     }
 
     /// <summary>1) 身份：同一 document 经不同 tree URI 同 StorageId；同名不同文档必须不同。</summary>
@@ -286,12 +306,19 @@ internal static partial class AndroidNativeChecks
             return;
         }
 
+        // 只统计这一份私有夹具，排除渲染、数据库与系统并发打开的其他文件。
+        static int CountHandles() => new DirectoryInfo("/proc/self/fd").EnumerateFiles()
+            .Count(entry => entry.LinkTarget?.EndsWith("/pv-debug-provider/writable/revision.jpg",
+                StringComparison.Ordinal) == true);
         const long extra = 1024;
+        int writing, reading;
         await using (var session = await target.OpenRandomAccessAsync(StorageAccessMode.ReadWrite))
         {
+            writing = CountHandles();
             await session.SetLengthAsync(original + extra);
             await session.FlushAsync();
         }
+        int written = CountHandles();
 
         long expected = original + extra;
         var after = await target.GetBasicPropertiesAsync();
@@ -299,9 +326,14 @@ internal static partial class AndroidNativeChecks
         long? freshRevision = null;
         await using (var session = await target.OpenRandomAccessAsync(StorageAccessMode.Read))
         {
+            reading = CountHandles();
             freshLength = session.Length;
             freshRevision = session.Revision?.Size;
         }
+        int closed = CountHandles();
+        Check("storage 随机会话释放后立即关闭文件及其副本",
+            writing > 0 && written == 0 && reading > 0 && closed == 0,
+            $"rw={writing}->{written} r={reading}->{closed}");
 
         long onDisk = new FileInfo(PathForWritable("revision.jpg")).Length;
         Check("storage 写后 fresh revision",
@@ -598,6 +630,207 @@ internal static partial class AndroidNativeChecks
             $"error={atomic.Error?.ToString() ?? "none"} bytes={before.Length}->{after.Length} names={string.Join(",", names)}");
     }
 
+    /// <summary>
+    /// 5b) 不透明且无路径语义的 documentId 独立嵌套样本：真实枚举与 FindFile 能找到文件，
+    /// 经已知直接父目录返回正确嵌套目录，独立同 URI 不猜树根；根与嵌套目录同名大写 .XMP 侧车中，
+    /// 嵌套 JPEG 经 RatingService 整组写回并读回，根哨兵字节不变；撤权时拒绝且原字节不变。
+    /// </summary>
+    private static async Task CheckOpaqueNestedAsync(ContentResolver resolver, AndroidUri providerUri)
+    {
+        var treeRoot = TreeUri(DebugTestDocumentsProvider.OpaqueRoot);
+        var rootFolder = new AndroidFolderRef(resolver, treeRoot, null);
+        var rootItems = await ReadItemsAsync(rootFolder);
+        var nestedFolder = rootItems.OfType<IFolderRef>()
+            .FirstOrDefault(folder => folder.Name == "nested");
+        var rootSidecar = rootItems.OfType<IFileRef>()
+            .FirstOrDefault(file => file.Name == "photo.XMP");
+        if (nestedFolder == null || rootSidecar == null)
+        {
+            Check("storage 不透明文档枚举与 FindFile 命中", false,
+                $"rootCount={rootItems.Count} nested={nestedFolder?.Name ?? "null"} "
+                + $"sentinel={rootSidecar?.Name ?? "null"}");
+            return;
+        }
+
+        var rootLookup = await rootFolder.FindFileAsync("photo.jpg");
+        var nestedItems = await ReadItemsAsync(nestedFolder);
+        var enumeratedPhoto = nestedItems.OfType<IFileRef>()
+            .FirstOrDefault(file => file.Name == "photo.jpg");
+        var nestedSidecar = nestedItems.OfType<IFileRef>()
+            .FirstOrDefault(file => file.Name == "photo.XMP");
+        var foundPhoto = await nestedFolder.FindFileAsync("photo.jpg");
+        var foundSidecar = await nestedFolder.FindFileAsync("photo.XMP");
+
+        string? nestedFolderId = DocumentIdOf(nestedFolder);
+        string? rootSidecarId = DocumentIdOf(rootSidecar);
+        string? enumeratedPhotoId = enumeratedPhoto == null ? null : DocumentIdOf(enumeratedPhoto);
+        string? nestedSidecarId = nestedSidecar == null ? null : DocumentIdOf(nestedSidecar);
+        string? foundPhotoId = foundPhoto == null ? null : DocumentIdOf(foundPhoto);
+        string? foundSidecarId = foundSidecar == null ? null : DocumentIdOf(foundSidecar);
+        bool enumerationOk = rootItems.Count == 2 && rootLookup == null
+            && nestedItems.Count == 2
+            && enumeratedPhoto != null && nestedSidecar != null
+            && foundPhoto != null && foundPhoto.Name == "photo.jpg"
+            && foundSidecar != null && foundSidecar.Name == "photo.XMP"
+            && IsOpaqueDocumentId(nestedFolderId)
+            && IsOpaqueDocumentId(rootSidecarId)
+            && IsOpaqueDocumentId(enumeratedPhotoId)
+            && IsOpaqueDocumentId(nestedSidecarId)
+            && nestedFolderId == DebugTestDocumentsProvider.OpaqueNestedDirectoryId
+            && rootSidecarId == DebugTestDocumentsProvider.OpaqueRootSidecarId
+            && enumeratedPhotoId == DebugTestDocumentsProvider.OpaquePhotoId
+            && nestedSidecarId == DebugTestDocumentsProvider.OpaqueNestedSidecarId
+            && foundPhotoId == enumeratedPhotoId
+            && foundSidecarId == nestedSidecarId
+            && foundPhoto.StorageId == enumeratedPhoto.StorageId
+            && foundSidecar.StorageId == nestedSidecar.StorageId;
+        Check("storage 不透明文档枚举与 FindFile 命中", enumerationOk,
+            $"rootCount={rootItems.Count} rootLookup={rootLookup?.Name ?? "null"} "
+            + $"nestedCount={nestedItems.Count} nestedId={nestedFolderId ?? "null"} "
+            + $"rootSidecarId={rootSidecarId ?? "null"} photoId={enumeratedPhotoId ?? "null"} "
+            + $"nestedSidecarId={nestedSidecarId ?? "null"} foundPhotoId={foundPhotoId ?? "null"} "
+            + $"foundSidecarId={foundSidecarId ?? "null"}");
+        if (enumeratedPhoto == null || nestedSidecar == null || foundPhoto == null || foundSidecar == null)
+            return;
+
+        var enumeratedParent = await enumeratedPhoto.GetParentAsync();
+        var foundParent = await foundPhoto.GetParentAsync();
+        var independent = new AndroidFileRef(
+            resolver, DocumentUri(treeRoot, DebugTestDocumentsProvider.OpaquePhotoId), treeRoot);
+        var independentParent = await independent.GetParentAsync();
+        Check("storage 不透明文件经已知父目录返回嵌套目录且独立 URI 不猜树根",
+            enumeratedParent != null && foundParent != null
+            && enumeratedParent.StorageId == nestedFolder.StorageId
+            && foundParent.StorageId == nestedFolder.StorageId
+            && enumeratedParent.Name == "nested" && foundParent.Name == "nested"
+            && independent.StorageId == enumeratedPhoto.StorageId
+            && independentParent == null,
+            $"enumeratedParent={enumeratedParent?.Name ?? "null"}/{enumeratedParent?.StorageId.Value ?? "null"} "
+            + $"foundParent={foundParent?.Name ?? "null"}/{foundParent?.StorageId.Value ?? "null"} "
+            + $"nested={nestedFolder.Name}/{nestedFolder.StorageId.Value} "
+            + $"independentId={independent.StorageId.Value} independentParent={independentParent?.Name ?? "null"}");
+
+        var photo = foundPhoto;
+        string nestedPhotoPath = PathForOpaque("nested/photo.jpg");
+        string nestedSidecarPath = PathForOpaque("nested/photo.XMP");
+        string rootSentinelPath = PathForOpaque("photo.XMP");
+        byte[] rootSentinelBefore = File.ReadAllBytes(rootSentinelPath);
+        var image = new ImageFile(photo);
+        var group = PhotoGroupMap.Build([image], false, [new PhotoFormatRule("jpg", "JPG", [".jpg"])])
+            .GroupFor(image)!;
+        var writeResult = await new RatingService().SetRatingAsync(group, 4, safeMode: true);
+        var embeddedAfter = (await XmpRatingReader.ReadEmbeddedAsync(photo)).ValueOrZero;
+        var sidecarAfter = (await XmpRatingReader.ReadSidecarAsync(photo))?.ValueOrZero ?? -1;
+        var sourcesAfter = await RatingSourceReader.ReadAsync(photo, null);
+        byte[] rootSentinelAfter = File.ReadAllBytes(rootSentinelPath);
+        int nestedSidecarDiskRating = XmpRatingReader
+            .ReadPacket(File.ReadAllBytes(nestedSidecarPath), XmpRatingSource.Sidecar).ValueOrZero;
+        int rootSentinelDiskRating = XmpRatingReader
+            .ReadPacket(rootSentinelAfter, XmpRatingSource.Sidecar).ValueOrZero;
+        bool rootSentinelUnchanged = rootSentinelBefore.AsSpan().SequenceEqual(rootSentinelAfter);
+        bool sidecarScopeOk = sourcesAfter.Sources.Count == 2
+            && sourcesAfter.Sources.Any(source => source.Source == XmpRatingSource.Sidecar
+                && source.File.StorageId == nestedSidecar.StorageId)
+            && sourcesAfter.Sources.All(source => source.File.StorageId != rootSidecar.StorageId);
+        Check("storage 嵌套大写 .XMP 经 RatingService 整组写回且根哨兵不变",
+            writeResult.IsApplied && writeResult.Outcome == RatingWriteOutcome.Applied
+            && embeddedAfter == 4 && sidecarAfter == 4
+            && nestedSidecarDiskRating == 4
+            && rootSentinelUnchanged && rootSentinelDiskRating == 5
+            && sidecarScopeOk
+            && writeResult.Files.Count == 1
+            && writeResult.Files[0].Sources.Count == 2
+            && writeResult.Files[0].Sources.Any(source => source.Source == XmpRatingSource.Sidecar
+                && source.File.StorageId == nestedSidecar.StorageId),
+            $"outcome={writeResult.Outcome} embedded={embeddedAfter} sidecar={sidecarAfter} "
+            + $"diskSidecar={nestedSidecarDiskRating} sentinel={rootSentinelDiskRating} "
+            + $"sentinelBytes={rootSentinelBefore.Length}->{rootSentinelAfter.Length} unchanged={rootSentinelUnchanged} "
+            + $"sources={sourcesAfter.Sources.Count} sidecarScope={sidecarScopeOk} "
+            + $"files={writeResult.Files.Count}/{writeResult.Files.FirstOrDefault()?.Sources.Count ?? 0} "
+            + $"reason={writeResult.FailureReason ?? "none"}");
+
+        byte[] nestedPhotoBefore = File.ReadAllBytes(nestedPhotoPath);
+        byte[] nestedSidecarBefore = File.ReadAllBytes(nestedSidecarPath);
+        byte[] rootSentinelBeforeRevoke = File.ReadAllBytes(rootSentinelPath);
+        resolver.Call(providerUri, "revoke", DebugTestDocumentsProvider.OpaqueRoot, null);
+        try
+        {
+            var sidecarDiscovery = await CatchStorageAsync(() => RatingSourceReader.FindSidecarsAsync(photo));
+            var deniedWrite = await new RatingService().SetRatingAsync(group, 2, safeMode: true);
+            byte[] nestedPhotoAfter = File.ReadAllBytes(nestedPhotoPath);
+            byte[] nestedSidecarAfter = File.ReadAllBytes(nestedSidecarPath);
+            byte[] rootSentinelAfterRevoke = File.ReadAllBytes(rootSentinelPath);
+            Check("storage 不透明目录撤权拒绝评分且原字节不变",
+                sidecarDiscovery.Error == StorageError.AccessDenied
+                && !deniedWrite.IsApplied && !deniedWrite.AnyFileModified
+                && deniedWrite.Outcome == RatingWriteOutcome.RolledBack
+                && nestedPhotoBefore.AsSpan().SequenceEqual(nestedPhotoAfter)
+                && nestedSidecarBefore.AsSpan().SequenceEqual(nestedSidecarAfter)
+                && rootSentinelBeforeRevoke.AsSpan().SequenceEqual(rootSentinelAfterRevoke),
+                $"discovery={sidecarDiscovery.Error?.ToString() ?? "none"} outcome={deniedWrite.Outcome} "
+                + $"modified={deniedWrite.AnyFileModified} reason={deniedWrite.FailureReason ?? "none"} "
+                + $"photo={nestedPhotoBefore.Length}->{nestedPhotoAfter.Length} "
+                + $"sidecar={nestedSidecarBefore.Length}->{nestedSidecarAfter.Length} "
+                + $"sentinel={rootSentinelBeforeRevoke.Length}->{rootSentinelAfterRevoke.Length}");
+        }
+        finally
+        {
+            resolver.Call(providerUri, "grant", null, null);
+        }
+    }
+
+    /// <summary>
+    /// SAF 目录明确声明 <see cref="StorageCapabilities.AtomicCreate"/> 为 Unsupported，
+    /// <see cref="IFolderRef.CreateFileWithContentAsync"/> 在写回调与建档前直接拒绝，不留下可见文件或临时半成品。
+    /// </summary>
+    private static async Task CheckSafAtomicCreateAsync(ContentResolver resolver)
+    {
+        var treeRoot = TreeUri(DebugTestDocumentsProvider.WritableRoot);
+        var folder = new AndroidFolderRef(resolver, treeRoot, null);
+        bool projected = false;
+        try
+        {
+            await WaitAsync(() => folder.Capabilities.CreateChild != StorageCapability.Unknown,
+                "SAF 目录能力投影", 3000);
+            projected = true;
+        }
+        catch (TimeoutException)
+        {
+        }
+
+        var capabilities = folder.Capabilities;
+        const string name = "atomic-create.jpg";
+        string path = PathForWritable(name);
+        string writableDir = IOPath.GetDirectoryName(path)!;
+        string[] entriesBefore = Directory.GetFileSystemEntries(writableDir)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+        bool callbackRan = false;
+        var result = await CatchStorageAsync(() => folder.CreateFileWithContentAsync(name,
+            async (stream, token) =>
+            {
+                callbackRan = true;
+                await stream.WriteAsync(new byte[] { 1, 2, 3 }, token);
+            }));
+        string[] entriesAfter = Directory.GetFileSystemEntries(writableDir)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+        var found = await folder.FindFileAsync(name);
+        bool exists = File.Exists(path);
+        Check("storage SAF AtomicCreate 为 Unsupported 且拒绝原子新建不留文件",
+            projected
+            && capabilities.AtomicCreate == StorageCapability.Unsupported
+            && capabilities.CreateChild == StorageCapability.Supported
+            && result.Error == StorageError.Unsupported
+            && !callbackRan
+            && !exists
+            && found == null
+            && entriesBefore.AsSpan().SequenceEqual(entriesAfter),
+            $"projected={projected} atomicCreate={capabilities.AtomicCreate} createChild={capabilities.CreateChild} "
+            + $"error={result.Error?.ToString() ?? "none"} callback={callbackRan} exists={exists} "
+            + $"found={found?.Name ?? "null"} entries={entriesBefore.Length}->{entriesAfter.Length} {result.Message}");
+    }
+
     /// <summary>6) Debug Provider 注入拒绝访问后所有访问都是 typed AccessDenied；恢复后测试环境还原（不是系统 persisted grant 撤销）。</summary>
     private static async Task CheckRevocationAsync(ContentResolver resolver, AndroidUri providerUri)
     {
@@ -717,8 +950,11 @@ internal static partial class AndroidNativeChecks
                 $"showRating={main.Settings.ShowRating} popup={popupOpened}");
 
             resolver.Call(providerUri, "revoke", DebugTestDocumentsProvider.WritableRoot, null);
+            // 网络文件档要连续两次探活失败才判失联，等候窗口覆盖两个完整周期及回调。
+            int probes = folder.Profile.Tier == StorageAccessTier.NetworkFile ? 2 : 1;
+            int timeoutMs = checked((int)folder.Profile.HealthCheckInterval.TotalMilliseconds * probes + 3000);
             await WaitAsync(() => main.FolderVM.IsFolderUnavailable,
-                "STATE-05 目录访问检查判定不可用", 15000);
+                "STATE-05 目录访问检查判定不可用", timeoutMs);
             await WaitAsync(() => root.FolderStatusVisibleForChecks, "STATE-05 持续状态上屏", 3000);
             await Task.Delay(200);
 
@@ -994,6 +1230,24 @@ internal static partial class AndroidNativeChecks
 
     private static AndroidUri DocumentUri(AndroidUri treeUri, string documentId) =>
         DocumentsContract.BuildDocumentUriUsingTree(treeUri, documentId)!;
+
+    /// <summary>从枚举/查找得到的 Android 引用取真实文档 ID（树内文档 URI）。</summary>
+    private static string? DocumentIdOf(IStorageItemRef item)
+    {
+        AndroidUri? uri = item switch
+        {
+            AndroidFileRef file => file.DocumentUri,
+            AndroidFolderRef folder => folder.DocumentUri,
+            _ => null,
+        };
+        return uri == null ? null : AndroidStorageSupport.GetDocumentId(uri);
+    }
+
+    /// <summary>不透明 documentId：不含路径分隔符、卷前缀，也不以树根前缀开头。</summary>
+    private static bool IsOpaqueDocumentId(string? documentId) =>
+        !string.IsNullOrEmpty(documentId)
+        && documentId.IndexOfAny(['/', ':']) < 0
+        && !documentId.StartsWith(DebugTestDocumentsProvider.OpaqueRoot, StringComparison.Ordinal);
 
     private static async Task<List<IStorageItemRef>> ReadItemsAsync(IFolderRef folder)
     {

@@ -94,6 +94,39 @@ Apple 证据放在 XJH-M5 隔离工作区的本轮报告根。评分、设置、
 - **照片细节**。有对角镜像标记的照片（EXIF 5 或 7）在非中心位置查看细节时，预览取样位置与主图对齐。Apple ImageIO 的整幅与缩略输出也按同一显示方向处理。其他标记的行为保持原样。
 - **iOS 与 iPadOS 读屏**。按 RATING-07@ios，胶片栏已有的选片按钮显式成为读屏元素。由卡片打开评分弹窗，关闭且原入口仍有效可见时，VoiceOver 可回到该按钮。无新增控件、文案、手势或视觉布局。模拟器评分套件 iPhone 36 项、iPad 31 项通过。真机 VoiceOver 朗读仍待实听。
 
+## Android 真机验收
+
+在小米 13（Android 13 / API 33，arm64）上用独立应用数据和样片副本验证标准版与 AI 版。主屏综合套件通过标准版 144 项、AI 版 145 项，异常场景分别通过 51 项、49 项。标准版另用临时验收包锁定横屏，设置页 94 项通过。收起态滚动到底时按扣除尾部留白后的实际空间选取末项，检查整张末尾卡片未被裁剪。构建使用 .NET 10 和 Android SDK 工作负载 36.1.135。macOS 宿主机复跑 Release 共享契约，[标准版](../artifacts/acceptance/android-099/core-standard.log) 4,919 项通过、[AI 版](../artifacts/acceptance/android-099/core-ai.log) 5,016 项通过，均 0 失败、各跳过 5 项 Windows 本地路径与身份检查。原始报告保存在本机 [Android 验收目录](../artifacts/acceptance/android-099/)。
+
+### 文件访问、写回与生命周期
+
+- 仅释放托管 JNI 引用时，随机读写会话关闭后仍有两个文件描述符存活，管道写端也不能及时送达 EOF。改为显式关闭 Java 资源后再释放引用，覆盖查询游标、读写通道、打开中断、EXIF 描述符及验收管道。两版各 51 项存储检查通过，同一文件的读写句柄从 2 降至 0，只读句柄从 1 降至 0。验收 Provider 的不透明文档 ID、已知父目录、根目录与子目录同名大写 XMP、撤权回滚、无原子新建能力均已覆盖。
+- 用 Sony ARW、HEIC、JPEG 和已有 XMP 的副本按同名组成三组，两版各通过 11 项连续改星、转场首写及跨组并行检查。逐来源读回一致，没有出现瞬时假冲突。样片来自不同文件，组关系由验收夹具构造。
+- 标准版另用临时验收包从系统 DocumentsUI 选择本轮独立目录，操作系统授予持久读写权限。改为 4 星后强停重启，三个内嵌评分、已有 XMP 和主屏均读回 4 星。将四个副本拉回主机逐字节比对，每个文件只有一处评分数字发生变化，长度相同。释放持久授权并再启后枚举返回 `AccessDenied`。样片核对后已清理。见[首写](../artifacts/acceptance/android-099/saf-10.txt)、[重启](../artifacts/acceptance/android-099/saf-11.txt)、[字节差异](../artifacts/acceptance/android-099/saf-diff.txt)与[撤权结果](../artifacts/acceptance/android-099/saf-13.txt)。
+- 跨 UID 验证通过。标准版用 `ACTION_VIEW` 临时只读授权发送独立 JPEG，AI 版冷启动经入口 Activity 转发，未取得持久权限仍可正确显示 960×640 图像，首卡绑定目标照片。验收采用同机两个应用 ID，未测试第三方相册的批量分享。
+- 连续退出暴露了两个独立崩溃。系统分离窗口时仍回调已释放的胶片栏视图，状态提示到期后又会对旧根视图请求布局。现先完成视图分离，延迟刷新在根视图释放后退出。双版均在同一 PID 内完成三轮 Activity 销毁重建，保持平台装配冻结，逐次经 launcher 转发内容 URI，读回上次评分并写回 1、2、3 星。末次退出再等 5 秒，进程仍存活。
+- 普通 Release 包各完成 4 次冷启动及 4 次同进程恢复（Home 返回一次、Back 退出再启动三次）。[标准版](../artifacts/acceptance/android-099/standard-release-cycle.log)安装后首次冷启动 865 ms，随后三次冷启动 668–672 ms，同进程恢复 591–605 ms。[AI 版](../artifacts/acceptance/android-099/ai-release-cycle.log)分别为 904 ms、687–702 ms 和 587–608 ms。用时取 Android 的 `TotalTime`。
+- 两版均经系统投递前台低内存、严重低内存和后台回收通知，实测进入 Caution、Warning、Critical，回前台后逐级回到 Normal。手机由外接电源供电，未模拟系统实际耗尽内存。
+
+### 大图解码与翻页
+
+24 MP 的 4:2:0 HEIF 由仓内 P3 大图转码，另用 6192×4128 合成纹理验证上传。原硬解路径用 `ByteBuffer.Get(byte[], offset, length)` 逐行传入整幅暂存数组。现在只在持有 MediaCodec 输出 Image 时读取直接缓冲区，按平面 limit、行距、裁剪及像素步长验证范围，逐行复制有效像素，继续沿用原有软件回落和超时。硬解改动前，两版色彩专项各通过 121 项。改动后两版缩放检查各通过 45 项，均命中硬解。6000×4000 全图与软件解码的像素、方向、色彩标签均一致。完整色彩专项尚待复跑。
+
+可调试的标准版 Release AOT 压测使用 18 个文件（JPEG、ARW、HEIF 各一份样片的 6 个副本），`browse` 模式、种子 42、每翻停留 160 ms，三次逐项核对文件及动作顺序一致。计时截止于像素就绪，总时长含停留时间，P95 仅统计成功样本。
+
+| 60 次翻页 | 超过 15 秒 | 总时长 | 成功样本 P95 | 进程峰值 RSS |
+|---|---:|---:|---:|---:|
+| [修复前](../artifacts/acceptance/android-099/standard-before-stress.jsonl) | 6 次，均为 HEIF | 118.1 秒 | 1471.0 ms | 1476 MiB |
+| [修复后](../artifacts/acceptance/android-099/standard-after-stress.jsonl) | 0 | 14.9 秒 | 688.4 ms | 1092 MiB |
+| [复跑](../artifacts/acceptance/android-099/standard-repeat-stress.jsonl) | 0 | 14.5 秒 | 676.8 ms | 1030 MiB |
+
+AI 版两轮 Release AOT 的 60 次连翻分别用时 16.3 秒、15.3 秒，P95 为 699.7 ms、730.9 ms，均无超时。相同样本和停留时间下，[600 次连续翻页](../artifacts/acceptance/android-099/ai-soak-stress.jsonl)用时 107.8 秒，0 次超时，像素就绪 P95 为 10.6 ms，进程峰值 RSS 为 1173 MiB。压测关闭了后台相似索引。600 次翻页在 18 个文件间循环，缓存命中率 98.8%，首次显示均为代理图。该结果仅反映小样本重复浏览，无法推断大图库冷解码速度或界面帧率。
+
+### 版本隔离和推理
+
+- 两版均验证原图即时 CV 写入并可从库恢复，增强和诊断未覆盖原图 CV 或改变源文件。AI 版即时计算未写 CLS 或 patch，显式提取后才有完整记录。设备上的 ONNX Runtime 1.24.4 在注册 NNAPI 时报告不支持，实测走 CPU 回落。标准版发行 APK 未包含 DINO 模型或 ONNX 运行时。
+- Debug 启用程序集预加载，标准版使用 Assembly Store，AI 版使用独立程序集。AI Debug 开启 Assembly Store 时反复在启动阶段因 Mono 的 `FileNotFoundException` 断言退出。使用独立程序集后，两次直接启动混合目录压测仍收到 SIGSEGV，缺少定位原因的调用栈，见[首次](../artifacts/acceptance/android-099/ai-after-stress-exit.log)和[再次退出记录](../artifacts/acceptance/android-099/ai-direct-exit.txt)。AI Release AOT 翻页压测与普通 Release 冷启动、返回重进均未复现。正式 Release 沿用原有 AOT 和 Assembly Store 配置，两版构建均 0 警告、0 错误，原生日志门禁通过。
+
 ## 先前集成验收证据
 
 ### 共享层整改复测
@@ -147,7 +180,7 @@ R2 新增的重点确定性回归（全部包含在上述双版 `CoreContractChe
 - **发布前复核**。独占 Windows 桌面重跑双版原生冒烟。Mac 在解锁且可捕获窗口的桌面复核设置重绘、分析、相似面板和工具栏指针评分。Mac AI 版需在低内存设备与真实混合图库复核 CoreML 高占用、长批次耗电和卸载后的常驻开销。HEIF 内嵌小图需使用带 `thmb` 的实拍样本。
 - **无本机运行/真机条件的未验项（明确未验）**：
   - **macOS / iOS / iPadOS**。Mac 当前卷不区分大小写，大小写敏感卷、外置盘、跨屏和多进程长事务仍需专项验证。iOS 与 iPadOS 仍需真机验证 Files 和第三方文件提供器的实际授权、后台执行时间耗尽、内存压力终止及恢复。
-  - **Android 真机/模拟器**：本机无连接设备，仅完成双版 `Compile` 与共享层行为镜像回归；同进程 Activity 销毁重进（同 PID）、真实 SAF Provider（含不透明 documentId 已知父目录、大小写敏感卷、访问撤权与非原子新建拒绝）、慢介质、息屏退后台与低内存真机仍待实体机签收。
+  - **Android**。还需其他厂商与低内存机型、外置慢介质及第三方云盘、实拍 10 位与 4:2:2 HIF、息屏恢复、写回中断电或强杀、长时间发热和耗电测试。AI 版需核实 NNAPI 支持及 CPU 回落下的长期性能，另查 Debug 直接启动混合图库压测时的原生退出。
   - **Windows 真多屏/HDR/ACM 切换与硬件设备恢复**：需物理显示器与系统配置实测。
 - **按口径保留的有证据待验项（未擅自改算法、UI 或阈值）**：
   - 多品牌独立实拍 RAW 样本矩阵（NEF/CR2/CR3/DNG/RAF/ORF/RW2）与低预算 RAW 首帧/正式图策略取舍；

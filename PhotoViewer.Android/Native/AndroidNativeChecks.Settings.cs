@@ -758,7 +758,7 @@ internal static partial class AndroidNativeChecks
             + $" atEnd={atEnd} tailVisible={tailVisible}");
     }
 
-    /// <summary>最后一个能整体放进可见高度的条目：从内容末尾逐层下钻，跳过高于视口的分组容器。</summary>
+    /// <summary>滚到底时，从末尾逐层寻找能整体放入视口的条目，扣除每级容器尾部的留白。</summary>
     private static View? LastSheetItem(ViewGroup content, int viewport)
     {
         View? current = content;
@@ -766,6 +766,7 @@ internal static partial class AndroidNativeChecks
         {
             var last = group.GetChildAt(group.ChildCount - 1);
             if (last == null) return current;
+            viewport -= group.Height - last.Bottom;
             if (last.Height <= viewport || last is not ViewGroup lastGroup || lastGroup.ChildCount == 0)
                 return last;
             current = last;

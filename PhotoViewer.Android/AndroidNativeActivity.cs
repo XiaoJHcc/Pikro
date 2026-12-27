@@ -160,6 +160,9 @@ public sealed class AndroidNativeActivity : AppCompatActivity
     protected override void OnDestroy()
     {
         Native.AndroidNativeShell.FilePickerForResults?.CancelPending();
+        // 系统在 OnDestroy 返回后才拆窗口。先让整棵视图树完成原生 detach 回调，再释放托管视图。
+        if (_root?.Parent is ViewGroup parent) parent.RemoveView(_root);
+        _root = null;
         if (!IsChangingConfigurations) Native.AndroidNativeShell.DisposeMain();
         base.OnDestroy();
     }

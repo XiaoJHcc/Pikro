@@ -71,7 +71,7 @@ Release 正式构建不编译端内验收、性能探针与压测驱动：Releas
 
 原生库产物在 `PhotoViewer.Android/NativeLibs/arm64-v8a/`：`PhotoViewer.Android/build-native-android-raw.sh` 生成 `libpvraw.so`（LibRaw 静态编入，附 `pvraw.txt` 与 LibRaw 许可证），`PhotoViewer.Android/build-native-android-hevc.sh` 生成 `libpvhevc.so`（仅 HEVC 解码的静态 FFmpeg，附 `pvhevc.txt` 与 FFmpeg 许可证），`PhotoViewer.Android/build-native-android-libheif.ps1` 生成 `libheif.so`（静态 `libde265` + 共享 `libheif`）；均已随仓入库。缺 `.so` 时对应路径自动回退（RAW 停用、HEIF 回落共享 libheif），不阻塞构建。
 
-运行 `storage` / `rating-perf` 时，构建 Debug 包需额外传 `-p:PhotoViewerAndroidStorageChecks=true`，以注册验收专用 Provider。产物和中间文件分别位于 `bin/<edition>/checks/`、`obj/<edition>/checks/`；该参数仅支持 Debug。
+运行 `storage`、`rating-perf` 或 `reentry` 时，构建 Debug 包需额外传 `-p:PhotoViewerAndroidStorageChecks=true`，以注册验收专用 Provider。产物和中间文件分别位于 `bin/<edition>/checks/`、`obj/<edition>/checks/`；该参数仅支持 Debug。
 
 原生验收夹具先推到 `/data/local/tmp`，再用 `run-as <实际ApplicationId>` 复制到对应应用的 `files/pv-fixtures`。启动组件的前半段是实际 ApplicationId，后半段 Java 类名固定为 `cc.xiaojh.pikro.AndroidBootstrapActivity`：
 
@@ -82,10 +82,11 @@ adb shell am start -n cc.xiaojh.pikro/cc.xiaojh.pikro.AndroidBootstrapActivity -
 adb shell am start -n cc.xiaojh.pikro.ai/cc.xiaojh.pikro.AndroidBootstrapActivity --es pv-open @files/pv-fixtures --es pv-check main
 ```
 
-`pv-check` 入口统一为 `--es pv-check <mode>`，报告写应用内部 `files/PhotoViewer/android-checks-<mode>-<standard|ai>.txt`（首行 `PASS n / FAIL m`）；每轮先 `am force-stop`，设备需解锁且屏幕可见。模式：
+`pv-check` 入口统一为 `--es pv-check <mode>`，报告写应用内部 `files/Pikro/android-checks-<mode>-<standard|ai>.txt`。首行是版本、模式和时间，第二行是 `PASS n / FAIL m`。设备保持解锁且屏幕可见，每组独立测试前先对目标包执行 `am force-stop`。
 
 - 基线：`all`（连跑 `main`+`analysis`+`similarity`+`settings`+`tools`），以及单独运行的同名五项，其中 `similarity` 仅 AI 版。
-- 独立（自带素材、不并入 `all`）：`edition`、`faults`、`form`、`layout`、`input`、`storage`、`filter`、`zoom`、`color`、`perf`、`background`、`gesture-perf`、`rating-perf`、`glass`。
+- 独立（部分需要另放素材）：`edition`、`faults`、`form`、`layout`、`input`、`storage`、`filter`、`zoom`、`color`、`perf`、`background`、`gesture-perf`、`rating-perf`、`glass`。
+- 同进程重进用 `--es pv-check reentry --ei pv-pass 1`，等报告更新且 Activity 退出，再将序号依次替换为 `2`、`3` 启动。只在第一轮之前停进程。逐轮保存报告并核对同一 PID、上轮星级及本轮写回，末轮退出后再等状态提示超时并确认进程存活。
 
 素材放应用内部：通用夹具 `files/pv-fixtures`，另按模式放 `files/pv-check-zoom/`、`files/pv-check-raw/`（真实 ARW）、`files/pv-color-fixtures/`（`Fixtures/jpeg/color-*.jpg`、`Fixtures/heif/color-*.heic`、`Fixtures/jpeg-large/color-p3-large.jpg`）、`files/pv-rating-fixtures/`。`color` 需广色域真机，`--ez pv-srgb true` 或 `--ez pv-p3 false` 强制 sRGB 对照。架构与代码入口见 [Android 模块手册](PhotoViewer.Android/AGENTS.md)。
 

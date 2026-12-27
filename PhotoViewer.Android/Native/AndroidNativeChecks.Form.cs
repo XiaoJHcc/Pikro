@@ -856,8 +856,8 @@ internal static partial class AndroidNativeChecks
             bool insideCombo = first.X >= comboFrame.X - .6 && first.MaxX <= comboFrame.MaxX + .6
                 && second.X >= comboFrame.X - .6 && second.MaxX <= comboFrame.MaxX + .6;
             Check($"{phase} 筛选/更多合体尺寸取共享几何且为原生分段",
-                Near(slots.FilterMoreGroup.Width, MobileFilterLayout.GroupWidth)
-                && Near(slots.FilterMoreGroup.Height, MobileFilterLayout.Segment)
+                Near(slots.FilterMoreGroup.Width, 2 * DesignTokens.ShellGlassButtonSize)
+                && Near(slots.FilterMoreGroup.Height, DesignTokens.ShellGlassButtonSize)
                 && SameFrame(comboFrame, slots.FilterMoreGroup),
                 $"group={slots.FilterMoreGroup} combo={comboFrame} filter={slots.Filter} more={slots.More}");
             // FILTER-07：刘海在右镜像后两段位置随真实槽位交换，既分隔线也没有越出胶囊的多余装饰。

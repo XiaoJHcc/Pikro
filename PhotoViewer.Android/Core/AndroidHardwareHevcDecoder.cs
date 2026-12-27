@@ -54,6 +54,12 @@ internal sealed class AndroidHardwareHevcDecoder : IHeifHardwareTileDecoder, IMe
     private ProbeResult? _probe;
     private bool _disposed;
 
+#if DEBUG || PHOTOVIEWER_ACCEPTANCE
+    private static int _decodedForChecks;
+    internal static int DecodedForChecks => Volatile.Read(ref _decodedForChecks);
+    internal static bool ForceSoftwareForChecks { get; set; }
+#endif
+
     /// <summary>登记进统一内存管家；硬件会话随压力释放。</summary>
     public AndroidHardwareHevcDecoder()
     {
@@ -93,6 +99,9 @@ internal sealed class AndroidHardwareHevcDecoder : IHeifHardwareTileDecoder, IMe
     /// <returns>可交给 <see cref="TryDecodeTiles"/> 时为 true。</returns>
     public bool CanDecode(HeifContainer container)
     {
+#if DEBUG || PHOTOVIEWER_ACCEPTANCE
+        if (ForceSoftwareForChecks) return false;
+#endif
         try
         {
             var probe = EnsureProbed();
@@ -231,6 +240,9 @@ internal sealed class AndroidHardwareHevcDecoder : IHeifHardwareTileDecoder, IMe
             lease = new StagingLease(pin, staging);
             pin = default;
             staging = null;
+#if DEBUG || PHOTOVIEWER_ACCEPTANCE
+            Interlocked.Increment(ref _decodedForChecks);
+#endif
             return true;
         }
         catch (OperationCanceledException)
@@ -565,76 +577,66 @@ internal sealed class AndroidHardwareHevcDecoder : IHeifHardwareTileDecoder, IMe
 
         var layout = TileLayoutFor(tileWidth, tileHeight, bitDepth, semiPlanar);
         int tileOffset = checked(tileIndex * layout.PerTileBytes);
-        var yBuffer = yPlane.Buffer;
-        var cbBuffer = cbPlane.Buffer;
-        var crBuffer = crPlane.Buffer;
-        if (yBuffer == null || cbBuffer == null || crBuffer == null)
+        // Image 关闭前平面缓冲一直有效。每个平面只跨一次 JNI 取地址，逐行只复制有效像素。
+        using var yBuffer = yPlane.Buffer;
+        using var cbBuffer = cbPlane.Buffer;
+        using var crBuffer = crPlane.Buffer;
+        int yStride = yPlane.RowStride;
+        int chromaStride = cbPlane.RowStride;
+        int chromaLeftBytes = checked(crop.Left / 2 * chromaPixelStride);
+        int chromaRowBytes = checked((layout.ChromaWidth - 1) * chromaPixelStride + bytesPerSample);
+        if (!TryGetPlane(yBuffer, crop.Top, checked(crop.Left * bytesPerSample), yStride,
+                tileHeight, layout.YStride, out var luma)
+            || !TryGetPlane(cbBuffer, crop.Top / 2, chromaLeftBytes, chromaStride,
+                layout.ChromaHeight, chromaRowBytes, out var cb)
+            || !TryGetPlane(crBuffer, crop.Top / 2, chromaLeftBytes, chromaStride,
+                layout.ChromaHeight, chromaRowBytes, out var cr))
         {
-            reason = "硬件解码输出缺少有效平面缓冲";
+            reason = "硬件解码输出平面不可直接读取或裁剪范围越界";
             return false;
         }
 
+        var tile = staging.AsSpan(tileOffset, layout.PerTileBytes);
         for (int y = 0; y < tileHeight; y++)
-        {
-            int source = (crop.Top + y) * yPlane.RowStride + crop.Left * yPlane.PixelStride;
-            if (!TryCopyRow(yBuffer, source, staging, tileOffset + y * layout.YStride, layout.YStride,
-                    "亮度", out reason)) return false;
-        }
+            luma.Slice(y * yStride, layout.YStride).CopyTo(tile.Slice(y * layout.YStride));
 
-        int chromaTop = crop.Top / 2;
-        int chromaLeft = crop.Left / 2;
-        if (semiPlanar)
+        for (int y = 0; y < layout.ChromaHeight; y++)
         {
-            int rowBytes = (layout.ChromaWidth - 1) * chromaPixelStride + bytesPerSample;
-            var rowCb = new byte[rowBytes];
-            var rowCr = new byte[rowBytes];
-            for (int y = 0; y < layout.ChromaHeight; y++)
+            var rowCb = cb.Slice(y * chromaStride, chromaRowBytes);
+            var rowCr = cr.Slice(y * chromaStride, chromaRowBytes);
+            int rowOffset = y * layout.ChromaStride;
+            if (!semiPlanar)
             {
-                int source = (chromaTop + y) * cbPlane.RowStride + chromaLeft * chromaPixelStride;
-                if (!TryCopyRow(cbBuffer, source, rowCb, 0, rowBytes, "Cb", out reason)) return false;
-                if (!TryCopyRow(crBuffer, source, rowCr, 0, rowBytes, "Cr", out reason)) return false;
-                int destination = tileOffset + layout.ChromaBOffset + y * layout.ChromaStride;
-                for (int x = 0; x < layout.ChromaWidth; x++)
-                {
-                    int from = x * chromaPixelStride;
-                    int to = destination + x * 2 * bytesPerSample;
-                    for (int b = 0; b < bytesPerSample; b++) staging[to + b] = rowCb[from + b];
-                    for (int b = 0; b < bytesPerSample; b++) staging[to + bytesPerSample + b] = rowCr[from + b];
-                }
+                rowCb.CopyTo(tile.Slice(layout.ChromaBOffset + rowOffset));
+                rowCr.CopyTo(tile.Slice(layout.ChromaCOffset + rowOffset));
+                continue;
             }
-        }
-        else
-        {
-            int rowBytes = layout.ChromaWidth * bytesPerSample;
-            for (int y = 0; y < layout.ChromaHeight; y++)
+
+            // 两个色度平面可能共用底层内存，末样本之后没有可读填充字节的保证。
+            var row = tile.Slice(layout.ChromaBOffset + rowOffset, layout.ChromaStride);
+            for (int offset = 0; offset < chromaRowBytes; offset += chromaPixelStride)
             {
-                int source = (chromaTop + y) * cbPlane.RowStride + chromaLeft * chromaPixelStride;
-                if (!TryCopyRow(cbBuffer, source, staging,
-                        tileOffset + layout.ChromaBOffset + y * layout.ChromaStride, rowBytes, "Cb", out reason))
-                    return false;
-                if (!TryCopyRow(crBuffer, source, staging,
-                        tileOffset + layout.ChromaCOffset + y * layout.ChromaStride, rowBytes, "Cr", out reason))
-                    return false;
+                rowCb.Slice(offset, bytesPerSample).CopyTo(row.Slice(offset));
+                rowCr.Slice(offset, bytesPerSample).CopyTo(row.Slice(offset + bytesPerSample));
             }
         }
         return true;
     }
 
-    /// <summary>
-    /// 从平面缓冲拷一行到 staging。绝对下标读取在全部 Android 版本可用；
-    /// 先按 limit 校验，避免 <c>BufferUnderflowException</c>。
-    /// </summary>
-    private static bool TryCopyRow(ByteBuffer source, int sourceIndex, byte[] destination, int destinationIndex,
-        int count, string plane, out string? reason)
+    /// <summary>按 ByteBuffer 的 limit 验证首个像素至末行末样本，视图仅在持有对应 Image 时使用。</summary>
+    private static unsafe bool TryGetPlane(ByteBuffer? buffer, int top, int leftBytes, int stride,
+        int rows, int rowBytes, out ReadOnlySpan<byte> data)
     {
-        if (sourceIndex < 0 || count < 0 || sourceIndex > source.Limit() - count)
-        {
-            reason = $"{plane} 平面读取越界：offset={sourceIndex} count={count} limit={source.Limit()}";
-            return false;
-        }
-        source.Position(sourceIndex);
-        source.Get(destination, destinationIndex, count);
-        reason = null;
+        data = default;
+        if (buffer == null || top < 0 || leftBytes < 0 || rows <= 0 || rowBytes <= 0
+            || stride < rowBytes || leftBytes > stride - rowBytes) return false;
+        long start = (long)top * stride + leftBytes;
+        long length = (long)(rows - 1) * stride + rowBytes;
+        int limit = buffer.Limit();
+        if (start > limit || length > limit - start) return false;
+        var address = buffer.GetDirectBufferAddress();
+        if (address == IntPtr.Zero) return false;
+        data = new ReadOnlySpan<byte>((byte*)address + (int)start, (int)length);
         return true;
     }
 

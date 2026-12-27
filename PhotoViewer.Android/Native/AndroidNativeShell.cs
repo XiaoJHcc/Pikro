@@ -170,16 +170,14 @@ public static class AndroidNativeShell
         // ARCH-07：数据根就绪后立即装配 Logcat 与私有滚动日志文件。
         // 进程级一次性装配：进程存活期间日志门面不关闭（Activity 重建/退出后重进都沿用同一输出端）。
         if (!AppLog.IsInitialized) AppLog.InitializePlatform(AppDataRoot.LogsDirectory, new AndroidLogProvider());
-        if (rootOverride != null)
+#if DEBUG || PHOTOVIEWER_ACCEPTANCE || PHOTOVIEWER_BENCHMARK
+        // 同进程重进验收只隔离文件，必须保留正式启动的装配冻结检查。
+        if (automated && !string.Equals(checkMode, "reentry", StringComparison.OrdinalIgnoreCase))
         {
             // 验收/压测是隔离运行：允许装配自检后按需替换端口（APP-07），产品路径不打开该窗口。
             if (!AppBootstrap.IsAcceptanceIsolationActive) _ = AppBootstrap.BeginAcceptanceIsolation("Android 隔离运行");
         }
-#if DEBUG || PHOTOVIEWER_ACCEPTANCE || PHOTOVIEWER_BENCHMARK
-        string? isolatedCheck = null;
-#if DEBUG || PHOTOVIEWER_ACCEPTANCE
-        isolatedCheck = intent?.GetStringExtra("pv-check");
-#endif
+        string? isolatedCheck = checkMode;
         bool isolatedStress = false;
 #if DEBUG || PHOTOVIEWER_BENCHMARK
         isolatedStress = !string.IsNullOrWhiteSpace(intent?.GetStringExtra("pv-stress"));
@@ -197,6 +195,11 @@ public static class AndroidNativeShell
         }
         else if (string.Equals(isolatedCheck, "rating-perf", StringComparison.OrdinalIgnoreCase))
             AndroidSettingsStorage.UseIsolatedProfile("rating-perf");
+        else if (string.Equals(isolatedCheck, "reentry", StringComparison.OrdinalIgnoreCase))
+        {
+            AndroidSettingsStorage.UseIsolatedProfile("reentry");
+            AndroidShellPreferences.UseIsolatedProfile("reentry");
+        }
         // 液态玻璃验收要核对真实存在的栏底与 EXIF 块：独立档从默认栏位显隐起跑，用户设置不参与。
         else if (string.Equals(isolatedCheck, "glass", StringComparison.OrdinalIgnoreCase))
         {
@@ -303,7 +306,7 @@ public static class AndroidNativeShell
 
 #if DEBUG || PHOTOVIEWER_ACCEPTANCE
     /// <summary>
-    /// 性能探针：目标长边取屏幕物理长边 × 2（无主图视口可比），跑完写 <c>files/PhotoViewer/perf-probe.txt</c>
+    /// 性能探针：目标长边取屏幕物理长边 × 2（无主图视口可比），跑完写 <c>files/Pikro/perf-probe.txt</c>
     /// 并结束进程；返回一个占位视图交给 <c>SetContentView</c>，不构建用户界面。
     /// </summary>
     /// <param name="activity">宿主 Activity。</param>

@@ -163,11 +163,18 @@ internal static class AndroidStorageSupport
     {
         try
         {
-            using var cursor = resolver.Query(uri, ProjectionColumns, null, null, null)
+            var cursor = resolver.Query(uri, ProjectionColumns, null, null, null)
                 ?? throw new StorageException(StorageError.ObjectGone, Strings.Reason.ObjectGone);
-            if (!cursor.MoveToFirst())
-                throw new StorageException(StorageError.ObjectGone, Strings.Reason.ObjectGone);
-            return ReadMetadata(cursor);
+            try
+            {
+                if (!cursor.MoveToFirst())
+                    throw new StorageException(StorageError.ObjectGone, Strings.Reason.ObjectGone);
+                return ReadMetadata(cursor);
+            }
+            finally
+            {
+                CloseAndDispose(cursor);
+            }
         }
         catch (StorageException)
         {
@@ -187,14 +194,21 @@ internal static class AndroidStorageSupport
     {
         try
         {
-            using var cursor = resolver.Query(uri, ["_display_name", "_size", "date_modified"], null, null, null);
-            if (cursor == null || !cursor.MoveToFirst()) return default;
-            return new AndroidDocumentMetadata(
-                ReadString(cursor, "_display_name"),
-                null,
-                ReadSize(cursor, "_size"),
-                ReadModified(cursor, "date_modified"),
-                null);
+            var cursor = resolver.Query(uri, ["_display_name", "_size", "date_modified"], null, null, null);
+            try
+            {
+                if (cursor == null || !cursor.MoveToFirst()) return default;
+                return new AndroidDocumentMetadata(
+                    ReadString(cursor, "_display_name"),
+                    null,
+                    ReadSize(cursor, "_size"),
+                    ReadModified(cursor, "date_modified"),
+                    null);
+            }
+            finally
+            {
+                CloseAndDispose(cursor);
+            }
         }
         catch (Exception)
         {
@@ -278,19 +292,19 @@ internal static class AndroidStorageSupport
     }
 
     /// <summary>
-    /// 释放枚举游标：已经交出的行保持有效，关闭阶段的 Provider 失败不改写枚举结果，
-    /// 也不覆盖调用方自己的失败原因；目录可达性由零行回查与下一次访问负责。
+    /// Java Close 释放提供器的游标、通道或文件描述符，Dispose 释放托管 JNI 引用。
+    /// 清理失败时保留原操作结果，继续关闭同一会话持有的其他资源。
     /// </summary>
-    internal static void CloseCursor(ICursor cursor)
+    internal static void CloseAndDispose(Java.IO.ICloseable? resource)
     {
+        if (resource == null) return;
         try
         {
-            // Dispose 等价于 Close 并释放 JNI 引用：只调 Close 会把托管 peer 留到 GC。
-            cursor.Dispose();
+            using (resource) resource.Close();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
-            // 见 summary：关闭失败不能反过来判定已经读到的枚举结果无效。
+            Logger.LogWarning(exception, "[Storage] 关闭 Android 存储资源失败");
         }
     }
 
@@ -1052,9 +1066,10 @@ public sealed class AndroidFolderRef : IFolderRef
                 EnsureDocumentReachable();
                 return;
             }
-            using var cursor = _resolver.Query(BuildChildrenUri(), AndroidStorageSupport.ProjectionColumns,
+            var cursor = _resolver.Query(BuildChildrenUri(), AndroidStorageSupport.ProjectionColumns,
                 null, null, null) ?? throw new StorageException(
                 StorageError.ObjectGone, Strings.Reason.ObjectGone);
+            AndroidStorageSupport.CloseAndDispose(cursor);
         }, cancellationToken);
     }
 
@@ -1129,7 +1144,7 @@ public sealed class AndroidFolderRef : IFolderRef
         }
         finally
         {
-            AndroidStorageSupport.CloseCursor(cursor);
+            AndroidStorageSupport.CloseAndDispose(cursor);
         }
     }
 
@@ -1198,23 +1213,29 @@ public sealed class AndroidFolderRef : IFolderRef
                 }
             }
 
-            using var cursor = _resolver.Query(BuildChildrenUri(), AndroidStorageSupport.ProjectionColumns,
+            var cursor = _resolver.Query(BuildChildrenUri(), AndroidStorageSupport.ProjectionColumns,
                 null, null, null) ?? throw new StorageException(
                 StorageError.ObjectGone, Strings.Reason.ObjectGone);
-            while (AndroidStorageSupport.MoveToNext(cursor, operation))
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (AndroidStorageSupport.ReadChildRow(cursor, operation) is not { } child) continue;
-                if (!string.Equals(
-                        child.Metadata.DisplayName ?? AndroidStorageSupport.NameFromDocumentId(child.DocumentId),
-                        name, StringComparison.Ordinal)) continue;
-                if (string.Equals(child.Metadata.MimeType, DocumentsContract.Document.MimeTypeDir,
-                        StringComparison.Ordinal)) continue;
-                if (BuildDocumentUri(child.DocumentId) is { } documentUri)
-                    return new AndroidFileRef(_resolver, documentUri, _treeUri, child.Metadata, true,
-                        fromEnumeration: true, profile: _profile, knownParent: this);
+                while (AndroidStorageSupport.MoveToNext(cursor, operation))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (AndroidStorageSupport.ReadChildRow(cursor, operation) is not { } child) continue;
+                    if (!string.Equals(
+                            child.Metadata.DisplayName ?? AndroidStorageSupport.NameFromDocumentId(child.DocumentId),
+                            name, StringComparison.Ordinal)) continue;
+                    if (string.Equals(child.Metadata.MimeType, DocumentsContract.Document.MimeTypeDir,
+                            StringComparison.Ordinal)) continue;
+                    if (BuildDocumentUri(child.DocumentId) is { } documentUri)
+                        return new AndroidFileRef(_resolver, documentUri, _treeUri, child.Metadata, true,
+                            fromEnumeration: true, profile: _profile, knownParent: this);
+                }
             }
-
+            finally
+            {
+                AndroidStorageSupport.CloseAndDispose(cursor);
+            }
             // 未命中只有在目录仍可访问时才等于「没有这个文件」：
             // Provider 对不可达目录返回空游标时不能静默返回 null。
             cancellationToken.ThrowIfCancellationRequested();

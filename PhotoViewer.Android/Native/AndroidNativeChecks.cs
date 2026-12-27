@@ -27,7 +27,7 @@ namespace PhotoViewer.Android.Native;
 /// <summary>
 /// Android 原生壳程序化自检（验收专用）：<c>--es pv-check &lt;mode&gt;</c> 在首图上屏后核对主屏分区、
 /// 安全区、筛选条/卡片/控制栏几何、Fit↔100% 往返、分析栏/设置/工具页开合（相似面板仅 AI 版），并把报告写到
-/// App 内部 <c>files/PhotoViewer/android-checks-&lt;mode&gt;-&lt;edition&gt;.txt</c>，供 <c>adb exec-out run-as ... cat</c> 取回。
+/// App 内部 <c>files/Pikro/android-checks-&lt;mode&gt;-&lt;edition&gt;.txt</c>，供 <c>adb exec-out run-as ... cat</c> 取回。
 /// 仅测试路径调用，不改变产品行为。
 /// </summary>
 /// <remarks>
@@ -767,7 +767,7 @@ internal static partial class AndroidNativeChecks
         WriteReport();
     }
 
-    /// <summary>把本次检查的逐条结果写到 App 内部 <c>files/PhotoViewer/android-checks-&lt;mode&gt;-&lt;edition&gt;.txt</c>。</summary>
+    /// <summary>把本次检查的逐条结果写到 App 内部 <c>files/Pikro/android-checks-&lt;mode&gt;-&lt;edition&gt;.txt</c>。</summary>
     private static void WriteReport()
     {
         if (_root != null) _root.KeepScreenOn = false;
@@ -1228,5 +1228,5 @@ internal static partial class AndroidNativeChecks
     /// <summary>
     /// 独立模式按精确模式名匹配，不并入 <c>all</c>；素材入口见模块手册。
     /// </summary>
-    private static bool IsStandaloneMode => _mode is "faults" or "form" or "layout" or "input" or "storage" or "filter" or "zoom" or "color" or "perf" or "background" or "edition" or "rating-perf" or "glass" or "gesture-perf";
+    private static bool IsStandaloneMode => _mode is "faults" or "form" or "layout" or "input" or "storage" or "reentry" or "filter" or "zoom" or "color" or "perf" or "background" or "edition" or "rating-perf" or "glass" or "gesture-perf";
 }

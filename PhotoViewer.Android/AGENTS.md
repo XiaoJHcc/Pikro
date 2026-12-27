@@ -22,7 +22,7 @@ Android 原生壳属 **B4 层**原生宿主：`TextureView` + EGL14/GLES 主图�
 |---|---|
 | [App](AndroidApp.cs) · [BootstrapActivity](AndroidBootstrapActivity.cs) · [NativeActivity](AndroidNativeActivity.cs) | 进程入口、唯一 launcher 与壳 Activity。 |
 | [SystemBars](AndroidSystemBars.cs) | 横屏隐系统栏与手势条，竖屏恢复。 |
-| [NativeShell](Native/AndroidNativeShell.cs) | 应用数据根（沙盒 `files/PhotoViewer`，验收独立覆盖根）、向 B3 `AppBootstrap` 注册平台能力、日志输出端、外部打开桥接登记、`VerifyAssemblyComplete` 装配自检与冻结及缓存预算收口。进程级装配（数据根/日志门面/平台门面/请求通道）只做一次；Activity 重建只重绑文件选择器并重建视图，端口一律复用已登记实例（等值注册幂等）；日志门面由 OS 随进程回收，不在 Activity 销毁时关闭。 |
+| [NativeShell](Native/AndroidNativeShell.cs) | 应用数据根（沙盒 `files/Pikro`，验收独立覆盖根）、向 B3 `AppBootstrap` 注册平台能力、日志输出端、外部打开桥接登记、`VerifyAssemblyComplete` 装配自检与冻结及缓存预算收口。进程级装配（数据根/日志门面/平台门面/请求通道）只做一次；Activity 重建只重绑文件选择器并重建视图，端口一律复用已登记实例（等值注册幂等）；日志门面由 OS 随进程回收，不在 Activity 销毁时关闭。 |
 | [AndroidLogProvider.cs](Core/AndroidLogProvider.cs) | 平台日志输出端：按级别写 Logcat，与数据根私有滚动日志文件一起构成 `Core.Diagnostics` 的输出端。 |
 | [NativeRootView](Native/AndroidNativeRootView.cs) · [Layout](Native/AndroidNativeRootView.Layout.cs) · [Menus](Native/AndroidNativeRootView.Menus.cs) · [Input](Native/AndroidNativeRootView.Input.cs) | 主屏根视图：形态落位与覆盖层、菜单/弹层协调、按键与材质失效订阅。 |
 | [MainScreenLayout](Native/AndroidMainScreenLayout.cs) · [ScreenForm](Native/AndroidScreenForm.cs) | Insets/安全区派生与形态判定输入。 |

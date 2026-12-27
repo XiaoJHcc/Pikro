@@ -12,8 +12,9 @@ namespace PhotoViewer.Android.Core;
 
 /// <summary>
 /// 验收专用 DocumentsProvider：用 App 私有目录做 backing store，提供真实 <c>content://</c> 文档树。
-/// 三棵固定树 —— <c>writable</c>（随机读写/新建/删除）、<c>readonly</c>（rw 拒绝）、
-/// <c>nonseekable</c>（只给不可定位的管道 fd）。只在 <c>-p:PhotoViewerAndroidStorageChecks=true</c>
+/// 四棵固定树 —— <c>writable</c>（随机读写/新建/删除）、<c>readonly</c>（rw 拒绝）、
+/// <c>nonseekable</c>（只给不可定位的管道 fd）、<c>opaque</c>（不具路径语义的 documentId 的
+/// 独立嵌套样本，根与嵌套目录各放同名大写 <c>.XMP</c> 侧车）。只在 <c>-p:PhotoViewerAndroidStorageChecks=true</c>
 /// 的 Debug 验收构建注册，避免系统文件选择器在日常运行时枚举验收文档树。
 /// DocumentsProvider 要求 <c>exported=true</c> + <c>grantUriPermissions</c> + <c>MANAGE_DOCUMENTS</c>
 /// 读写权限（同 UID 访问不受该权限限制，只有本应用与系统 DocumentsUI 能读写这棵测试树）。
@@ -45,8 +46,30 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
     internal const string WritableRoot = "writable";
     internal const string ReadonlyRoot = "readonly";
     internal const string NonseekableRoot = "nonseekable";
+    internal const string OpaqueRoot = "opaque";
 
-    private static readonly string[] Roots = [WritableRoot, ReadonlyRoot, NonseekableRoot];
+    /// <summary><c>opaque</c> 树嵌套目录的不透明 documentId（无路径分隔符或卷前缀）。</summary>
+    internal const string OpaqueNestedDirectoryId = "node-7f3a91";
+
+    /// <summary><c>opaque</c> 树嵌套 JPEG 的不透明 documentId。</summary>
+    internal const string OpaquePhotoId = "file-4c2e18";
+
+    /// <summary><c>opaque</c> 树根目录同名大写 <c>.XMP</c> 哨兵的不透明 documentId。</summary>
+    internal const string OpaqueRootSidecarId = "file-9d5b02";
+
+    /// <summary><c>opaque</c> 树嵌套目录同名大写 <c>.XMP</c> 侧车的不透明 documentId。</summary>
+    internal const string OpaqueNestedSidecarId = "file-1e8c77";
+
+    private static readonly string[] Roots = [WritableRoot, ReadonlyRoot, NonseekableRoot, OpaqueRoot];
+
+    /// <summary>不透明 documentId → 相对 <c>opaque</c> 树根的 backing store 路径。</summary>
+    private static readonly Dictionary<string, string> OpaqueRelativePaths = new(StringComparer.Ordinal)
+    {
+        [OpaqueNestedDirectoryId] = "nested",
+        [OpaquePhotoId] = "nested/photo.jpg",
+        [OpaqueRootSidecarId] = "photo.XMP",
+        [OpaqueNestedSidecarId] = "nested/photo.XMP",
+    };
 
     private static readonly object RevocationGate = new();
     private static readonly HashSet<string> RevokedRoots = new(StringComparer.Ordinal);
@@ -98,7 +121,7 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
         return path;
     }
 
-    /// <summary>建立三棵树目录；重复调用安全。</summary>
+    /// <summary>建立四棵树目录；重复调用安全。</summary>
     internal static void EnsureStore(Context context)
     {
         foreach (string root in Roots)
@@ -203,12 +226,12 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
             throw new Java.IO.FileNotFoundException($"目录不存在：{parentDocumentId}");
 
         var cursor = new MatrixCursor(columns);
-        string prefix = relative == null ? rootId : rootId + "/" + relative;
         foreach (string entry in Directory.EnumerateFileSystemEntries(parentPath))
         {
             string name = Path.GetFileName(entry);
             bool isDirectory = Directory.Exists(entry);
-            cursor.AddRow(BuildDocumentRow(columns, rootId, prefix + "/" + name, entry, isDirectory));
+            string childRelative = relative == null ? name : relative + "/" + name;
+            cursor.AddRow(BuildDocumentRow(columns, rootId, DocumentIdFor(rootId, childRelative), entry, isDirectory));
         }
         return cursor;
     }
@@ -227,7 +250,8 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
         {
             string name = Path.GetFileName(entry);
             if (name.IndexOf(query ?? string.Empty, StringComparison.OrdinalIgnoreCase) < 0) continue;
-            string docId = rootId + "/" + Path.GetRelativePath(rootPath, entry).Replace(Path.DirectorySeparatorChar, '/');
+            string relative = Path.GetRelativePath(rootPath, entry).Replace(Path.DirectorySeparatorChar, '/');
+            string docId = DocumentIdFor(rootId, relative);
             cursor.AddRow(BuildDocumentRow(columns, rootId, docId, entry, Directory.Exists(entry)));
         }
         return cursor;
@@ -285,7 +309,7 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
         EnterDocument(parentDocumentId);
         if (!TrySplit(parentDocumentId, out string rootId, out string? relative))
             throw new Java.IO.FileNotFoundException($"未知目录：{parentDocumentId}");
-        if (!string.Equals(rootId, WritableRoot, StringComparison.Ordinal))
+        if (!IsWritableRoot(rootId))
             throw new Java.Lang.SecurityException("只读树不接受新建");
 
         ValidateDisplayName(displayName);
@@ -304,9 +328,7 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
         }
 
         // DocumentsProvider.insert 把返回值当作文档 ID 再拼 URI，这里必须只返回 ID，不能返回完整 Uri。
-        return relative == null
-            ? rootId + "/" + displayName
-            : rootId + "/" + relative + "/" + displayName;
+        return DocumentIdFor(rootId, relative == null ? displayName : relative + "/" + displayName);
     }
 
     /// <inheritdoc />
@@ -316,7 +338,7 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
         EnterDocument(documentId);
         if (!TrySplit(documentId, out string rootId, out string? relative) || relative == null)
             throw new Java.IO.FileNotFoundException($"不能删除树根：{documentId}");
-        if (!string.Equals(rootId, WritableRoot, StringComparison.Ordinal))
+        if (!IsWritableRoot(rootId))
             throw new Java.Lang.SecurityException("只读树不接受删除");
 
         string path = PathFor(Context!, documentId);
@@ -367,7 +389,11 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
                 catch (Exception exception)
                 {
                     Console.Error.WriteLine($"[DebugProvider] 管道写入失败：{exception.Message}");
-                    try { writeEnd.Dispose(); } catch (Exception) { }
+                }
+                finally
+                {
+                    // 释放托管 peer 不会给管道读端发送 EOF，必须关闭写端。
+                    AndroidStorageSupport.CloseAndDispose(writeEnd);
                 }
             });
             return readEnd;
@@ -387,6 +413,10 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
             catch (Exception)
             {
                 // 对端关闭即结束。
+            }
+            finally
+            {
+                AndroidStorageSupport.CloseAndDispose(readEnd);
             }
         });
         return writeEnd;
@@ -423,10 +453,10 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
         }
 
         int flags = isDirectory
-            ? (int)(string.Equals(rootId, WritableRoot, StringComparison.Ordinal)
+            ? (int)(IsWritableRoot(rootId)
                 ? DocumentContractFlags.DirSupportsCreate | DocumentContractFlags.SupportsDelete
                 : DocumentContractFlags.SupportsDelete)
-            : string.Equals(rootId, WritableRoot, StringComparison.Ordinal)
+            : IsWritableRoot(rootId)
                 ? (int)(DocumentContractFlags.SupportsWrite | DocumentContractFlags.SupportsDelete)
                 : 0;
 
@@ -459,11 +489,12 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
         WritableRoot => "Writable (debug)",
         ReadonlyRoot => "Readonly (debug)",
         NonseekableRoot => "Nonseekable (debug)",
+        OpaqueRoot => "Opaque (debug)",
         _ => rootId,
     };
 
     private static int RootFlags(string rootId) =>
-        (int)(string.Equals(rootId, WritableRoot, StringComparison.Ordinal)
+        (int)(IsWritableRoot(rootId)
             ? DocumentRootFlags.SupportsCreate | DocumentRootFlags.SupportsIsChild | DocumentRootFlags.LocalOnly
             : DocumentRootFlags.LocalOnly);
 
@@ -515,22 +546,37 @@ public sealed class DebugTestDocumentsProvider : DocumentsProvider
                 return true;
             }
         }
+        if (OpaqueRelativePaths.TryGetValue(documentId, out string? opaqueRelative))
+        {
+            rootId = OpaqueRoot;
+            relative = opaqueRelative;
+            return true;
+        }
         return false;
     }
+
+    /// <summary>不透明样本按固定登记表给出无路径语义的文档 ID；其它条目沿用树根前缀路径。</summary>
+    private static string DocumentIdFor(string rootId, string relative)
+    {
+        if (string.Equals(rootId, OpaqueRoot, StringComparison.Ordinal))
+        {
+            foreach (var pair in OpaqueRelativePaths)
+            {
+                if (string.Equals(pair.Value, relative, StringComparison.Ordinal))
+                    return pair.Key;
+            }
+        }
+        return rootId + "/" + relative;
+    }
+
+    private static bool IsWritableRoot(string rootId) =>
+        string.Equals(rootId, WritableRoot, StringComparison.Ordinal)
+        || string.Equals(rootId, OpaqueRoot, StringComparison.Ordinal);
 
     /// <summary>拒绝访问注入：测试开关打开时 Provider 抛 SecurityException（客户端应归类为 AccessDenied）。</summary>
     private static void EnterDocument(string documentId)
     {
-        string rootId = documentId;
-        foreach (string root in Roots)
-        {
-            if (string.Equals(documentId, root, StringComparison.Ordinal)
-                || documentId.StartsWith(root + "/", StringComparison.Ordinal))
-            {
-                rootId = root;
-                break;
-            }
-        }
+        string rootId = TrySplit(documentId, out string resolvedRoot, out _) ? resolvedRoot : documentId;
         lock (RevocationGate)
         {
             if (RevokedRoots.Contains(rootId))

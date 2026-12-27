@@ -259,8 +259,8 @@ internal static partial class AndroidNativeChecks
             double density = AndroidUiTheme.Density(root.Context!);
             var items = main.RatingSources.Items;
             bool twoSources = items.Count == 2
-                && items[0].Name == "conflict.jpg" && items[0].Kind == "JPG" && items[0].Status == "2星"
-                && items[1].Name == "conflict.xmp" && items[1].Kind == "XMP" && items[1].Status == "4星"
+                && items[0].Name == "conflict.jpg" && items[0].Kind == "JPG" && items[0].Status == Strings.Format.StarCount(2)
+                && items[1].Name == "conflict.xmp" && items[1].Kind == "XMP" && items[1].Status == Strings.Format.StarCount(4)
                 && popup.ModeForChecks == RatingPopupMode.Sources;
             // 打开浮窗不写评分、不切图：主图身份与两个来源的磁盘字节都必须原样保留。
             bool unchanged = ReferenceEquals(main.CurrentFile, file) && file.Rating == 2
@@ -721,8 +721,18 @@ internal static partial class AndroidNativeChecks
             SetViewModelProperty(panel, nameof(panel.SimilarItems), new[] { new SimilarityItem(current, 0.9) });
             SetViewModelProperty(panel, nameof(panel.UnindexedCount), 1);
             SetViewModelProperty(panel, nameof(panel.IndexError), "注入的提取失败");
-            main.FileVM.FilterBar.IsSimilarityPanelOpen = true;
-            await Task.Delay(700);
+            // 手机形态不挂载相似面板，不会分派 Post。直接核对其列表态控件，并单验宿主隐藏规则。
+            if (root.Form == ScreenForm.Wide)
+            {
+                main.FileVM.FilterBar.IsSimilarityPanelOpen = true;
+                await WaitAsync(() => root.SimilarityPane.Visibility == ViewStates.Visible, "宽形态相似面板显示");
+            }
+            else
+            {
+                Check("SIM-10 手机形态不显示相似面板",
+                    root.SimilarityPane.Visibility != ViewStates.Visible, $"pane={root.SimilarityPane.Visibility}");
+                root.SimilarityPane.Refresh();
+            }
             Check("SIM-10 列表态错误标签",
                 root.SimilarityPane.DockErrorVisibleForChecks && root.SimilarityPane.DockErrorTextForChecks == "注入的提取失败",
                 $"visible={root.SimilarityPane.DockErrorVisibleForChecks} text={root.SimilarityPane.DockErrorTextForChecks} "
@@ -864,9 +874,10 @@ internal static partial class AndroidNativeChecks
 
 #if PHOTOVIEWER_DINO
     /// <summary>
-    /// SCOPE-03（AI 版）：只有用户显式批量提取才写特征库。即时计算与「雾天增强」的产物只进进程缓存——
-    /// 不入库、不写 XMP sidecar、不改照片字节；显式提取后三路齐备；清库同时清进程缓存，
-    /// 诊断瓦片回到「未提取」而不再现算。
+    /// SCOPE-03（AI 版）：分析栏对全分辨率原图的 CV 现算按 AI-03 回写 photos.cv_grid（规格与尺寸正确），
+    /// DINO CLS/patch 与雾天增强、诊断页产物只进进程缓存；增强与诊断不得覆盖原图已存记录、不写 XMP sidecar、
+    /// 不改照片字节；关闭即时计算后原图 CV 仍可从库读回；抖动徽标依照原图入库结果；显式提取后三路齐备；
+    /// 清库同时清进程缓存，诊断瓦片回到「未提取」而不再现算。
     /// </summary>
     private static async Task CheckScopeBoundaryAsync()
     {
@@ -878,6 +889,8 @@ internal static partial class AndroidNativeChecks
         bool previousCv = main.Settings.AnalysisImmediateCvCompute;
         bool previousVisible = main.IsAnalysisViewVisible;
         var (folder, first, second) = EnsureScopeFixture(activity);
+        byte[] firstBefore = File.ReadAllBytes(first);
+        byte[] secondBefore = File.ReadAllBytes(second);
         try
         {
             // EDITION-03：两侧是独立开关；本步核对两类现算产物的入库边界，因此显式都开启。
@@ -895,13 +908,16 @@ internal static partial class AndroidNativeChecks
             string fingerprint = group.Fingerprint;
             if (string.IsNullOrEmpty(fingerprint)) throw new InvalidOperationException("指纹为空");
 
-            var diagnostics = root.AnalysisPresenterForChecks.Tiles
+            var presenter = root.AnalysisPresenterForChecks;
+            var diagnostics = presenter.Tiles
                 .Where(tile => tile.Kind == AnalysisTileKind.Diagnostic).ToList();
             try
             {
                 await WaitAsync(() => diagnostics.Count > 0
                     && diagnostics.All(tile => tile.Placeholder == null)
-                    && diagnostics.Count(tile => tile.Source != null) >= 3,
+                    && diagnostics.Count(tile => tile.Source != null) >= 3
+                    && presenter.PcaTile.Source != null && presenter.CosineTile.Source != null
+                    && presenter.SharpnessTile.Source != null && presenter.ShakeTile.ShakeField != null,
                     "即时计算诊断瓦片出图", 90000);
             }
             catch (TimeoutException exception)
@@ -914,17 +930,26 @@ internal static partial class AndroidNativeChecks
             }
             Console.WriteLine($"[NativeCheck] SCOPE-03 诊断瓦片出图 [{DescribeDiagnostics(diagnostics)}]");
 
-            byte[] firstBefore = File.ReadAllBytes(first);
-            byte[] secondBefore = File.ReadAllBytes(second);
+            var originalImage = session.Image ?? throw new InvalidOperationException("缺少原图展示");
+            var originalRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
             var (photosImmediate, featuresImmediate, patchesImmediate) = await CountFingerprintRowsAsync(fingerprint);
+            bool bytesImmediateSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
             bool xmpImmediate = HasXmpSidecar(first) || HasXmpSidecar(second);
-            Check("SCOPE-03 即时计算不入库",
-                photosImmediate == 0 && featuresImmediate == 0 && patchesImmediate == 0 && !xmpImmediate,
+            Check("SCOPE-03 原图 CV 持久化且 CLS/patch 无即时写入",
+                photosImmediate == 1 && featuresImmediate == 0 && patchesImmediate == 0
+                && IsCurrentCvGrid(originalRecord, originalImage.Width, originalImage.Height)
+                && bytesImmediateSame && !xmpImmediate,
                 $"photos={photosImmediate} features={featuresImmediate} patches={patchesImmediate} "
-                + $"xmp={xmpImmediate} tiles=[{DescribeDiagnostics(diagnostics)}] fp={fingerprint}");
+                + $"cv={DescribeCvGrid(originalRecord)} expected={originalImage.Width}x{originalImage.Height} "
+                + $"bytesSame={bytesImmediateSame} xmp={xmpImmediate} "
+                + $"tiles=[{DescribeDiagnostics(diagnostics)}] fp={fingerprint}");
             Console.WriteLine("[NativeCheck] SCOPE-03 即时计算边界完成");
 
-            // 雾天增强对增强图实时重算：产物同样只进进程缓存。
+            var (shakeOk, shakeHasRecord, shakeDetail) =
+                await WaitShakeMatchesDatabaseAsync(groups, main.FolderVM.AllFiles);
+            Check("SCOPE-03 抖动徽标依照原图入库结果", shakeOk && shakeHasRecord, shakeDetail);
+
+            // 雾天增强对增强图实时重算：产物只进进程缓存，不覆盖原图已存 CV 记录。
             Console.WriteLine("[NativeCheck] SCOPE-03 增强开始");
             session.ToggleEnhanced();
             await WaitAsync(() => session.IsEnhanced, "开启增强", 15000);
@@ -936,18 +961,62 @@ internal static partial class AndroidNativeChecks
                 if (on) enhancedSeen = true;
                 return on;
             }, "增强图上屏", 90000);
-            await WaitAsync(() => diagnostics.All(tile => tile.Placeholder == null), "增强图诊断瓦片出图", 90000);
+            string enhancedKey = AnalysisResultCache.ImmediateKey(
+                current.File.StorageId.Value, enhanced: true, dino: true, cv: true);
+            bool enhancedReady = await TryWaitAsync(() =>
+            {
+                var immediate = AnalysisResultCache.TryGetImmediate(enhancedKey);
+                return session.EnhancedDisplay && immediate?.SharpnessBmp != null && immediate.Patches != null
+                    && diagnostics.All(tile => tile.Placeholder == null);
+            }, "增强图诊断瓦片出图", 90000);
             var (photosEnhanced, featuresEnhanced, patchesEnhanced) = await CountFingerprintRowsAsync(fingerprint);
+            var enhancedRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
             bool xmpEnhanced = HasXmpSidecar(first) || HasXmpSidecar(second);
-            bool bytesSame = File.ReadAllBytes(first).SequenceEqual(firstBefore)
-                && File.ReadAllBytes(second).SequenceEqual(secondBefore);
-            Check("SCOPE-03 增强产物不入库不写 XMP",
-                enhancedSeen && photosEnhanced == 0 && featuresEnhanced == 0 && patchesEnhanced == 0
-                && !xmpEnhanced && bytesSame,
+            bool bytesEnhancedSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
+            Check("SCOPE-03 增强不覆盖原图入库记录不写 XMP",
+                enhancedSeen && enhancedReady
+                && photosEnhanced == 1 && featuresEnhanced == 0 && patchesEnhanced == 0
+                && SameCvGrid(originalRecord, enhancedRecord)
+                && !xmpEnhanced && bytesEnhancedSame,
                 $"photos={photosEnhanced} features={featuresEnhanced} patches={patchesEnhanced} "
-                + $"xmp={xmpEnhanced} bytesSame={bytesSame} enhancedSeen={enhancedSeen} "
+                + $"cv={DescribeCvGrid(enhancedRecord)} original={DescribeCvGrid(originalRecord)} "
+                + $"xmp={xmpEnhanced} bytesSame={bytesEnhancedSame} enhancedSeen={enhancedSeen} ready={enhancedReady} "
                 + $"enhancedNow={session.EnhancedDisplay} tiles=[{DescribeDiagnostics(diagnostics)}]");
             Console.WriteLine("[NativeCheck] SCOPE-03 增强边界完成");
+
+            // 关闭即时计算并收起再打开分析栏，清掉内存缓存后只能从库读回原图 CV；未即时写入的 DINO 仍为未提取。
+            main.Settings.AnalysisImmediateCompute = false;
+            main.Settings.AnalysisImmediateCvCompute = false;
+            if (session.IsEnhanced)
+            {
+                session.ToggleEnhanced();
+                await WaitAsync(() => !session.IsEnhanced && !session.EnhancedDisplay, "关闭增强恢复原图", 15000);
+            }
+            main.IsAnalysisViewVisible = false;
+            bool cleared = await TryWaitAsync(() => diagnostics.All(tile => tile.Placeholder == Strings.Analysis.StateNotExtracted
+                && tile.Source == null && tile.ShakeField == null)
+                && presenter.SharpnessTile.Source == null && presenter.ShakeTile.ShakeField == null,
+                "收起清空诊断瓦片", 15000);
+            AnalysisResultCache.InvalidateAll();
+            main.IsAnalysisViewVisible = true;
+            bool reloadedCv = await TryWaitAsync(() => presenter.SharpnessTile.Source != null
+                && presenter.ShakeTile.ShakeField != null
+                && presenter.SharpnessTile.Placeholder == null && presenter.ShakeTile.Placeholder == null,
+                "关闭即时后从库恢复原图 CV", 30000);
+            var reloadedRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
+            bool dinoStillMissing = presenter.PcaTile.Source == null
+                && presenter.PcaTile.Placeholder == Strings.Analysis.StateNotExtracted
+                && presenter.CosineTile.Source == null
+                && presenter.CosineTile.Placeholder == Strings.Analysis.StateNotExtracted;
+            bool bytesReloadSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
+            Check("SCOPE-03 关闭即时后原图 CV 从库恢复",
+                cleared && reloadedCv && dinoStillMissing
+                && SameCvGrid(originalRecord, reloadedRecord)
+                && bytesReloadSame && !HasXmpSidecar(first) && !HasXmpSidecar(second),
+                $"cleared={cleared} reloaded={reloadedCv} dinoUnextracted={dinoStillMissing} "
+                + $"cv={DescribeCvGrid(reloadedRecord)} original={DescribeCvGrid(originalRecord)} "
+                + $"bytesSame={bytesReloadSame} immediate={main.Settings.AnalysisImmediateCompute}/"
+                + $"{main.Settings.AnalysisImmediateCvCompute} tiles=[{DescribeDiagnostics(diagnostics)}]");
 
             // 显式批量提取（共享 indexer）才写库：三路齐备，且没有缺失。
             Console.WriteLine("[NativeCheck] SCOPE-03 显式提取开始");
@@ -961,6 +1030,38 @@ internal static partial class AndroidNativeChecks
                 $"missing=cls{missing.NeedCls}/patch{missing.NeedPatches}/cv{missing.NeedCv} "
                 + $"photos={photosIndexed} features={featuresIndexed} patches={patchesIndexed} "
                 + $"error={indexer.LastError ?? "none"}");
+
+            // 诊断页读取已入库记录并现算页面产物，不覆盖原图记录、不改照片或侧车。
+            Console.WriteLine("[NativeCheck] SCOPE-03 诊断页开始");
+            var indexedRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
+            main.OpenToolsWindow();
+            await WaitAsync(() => AndroidToolsPresenter.IsOpen, "诊断工具页打开", 15000);
+            main.Tools.OpenDiagnostic();
+            await WaitAsync(() => AndroidToolsPresenter.CurrentPageForChecks == "diagnostic", "进入诊断页", 15000);
+            var dinoPresenter = main.Tools.DinoPresenter;
+            bool diagnosisReady = await TryWaitAsync(() => dinoPresenter.Tiles.Count == 5
+                && dinoPresenter.PcaTile.Source != null && dinoPresenter.SharpnessTile.Source != null
+                && dinoPresenter.ShakeTile.ShakeField != null && !dinoPresenter.IsBusy
+                && dinoPresenter.Status == current.Name,
+                "AI 诊断五瓦片出图", 90000);
+            var (photosDiagnosis, featuresDiagnosis, patchesDiagnosis) = await CountFingerprintRowsAsync(fingerprint);
+            var diagnosisRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
+            bool bytesDiagnosisSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
+            bool xmpDiagnosis = HasXmpSidecar(first) || HasXmpSidecar(second);
+            Check("SCOPE-03 诊断页不覆盖原图记录不改照片",
+                diagnosisReady
+                && photosDiagnosis == photosIndexed && featuresDiagnosis == featuresIndexed
+                && patchesDiagnosis == patchesIndexed
+                && SameCvGrid(indexedRecord, diagnosisRecord)
+                && bytesDiagnosisSame && !xmpDiagnosis,
+                $"ready={diagnosisReady} row={photosDiagnosis}/{featuresDiagnosis}/{patchesDiagnosis} "
+                + $"indexed={photosIndexed}/{featuresIndexed}/{patchesIndexed} "
+                + $"cv={DescribeCvGrid(diagnosisRecord)} original={DescribeCvGrid(indexedRecord)} "
+                + $"bytesSame={bytesDiagnosisSame} xmp={xmpDiagnosis} status={dinoPresenter.Status}");
+            main.Tools.ShowList();
+            AndroidToolsPresenter.HandleBack();
+            await TryWaitAsync(() => !AndroidToolsPresenter.IsOpen && main.Tools.CurrentTool == null,
+                "关闭诊断工具页", 10000);
 
             // 产品清库入口：删库 + 清 DinoFeatureCache / ShakeFlagService / AnalysisResultCache，不重启应用。
             main.Settings.AnalysisImmediateCompute = false;
@@ -987,9 +1088,12 @@ internal static partial class AndroidNativeChecks
             Check("SCOPE-03 清库后诊断瓦片回到未提取", recomputed == 0,
                 $"placeholders=[{DescribeDiagnostics(diagnostics)}] recomputes={recomputed} "
                 + $"immediate={main.Settings.AnalysisImmediateCompute}");
+            var (shakeCleared, shakeClearedHasRecord, shakeClearedDetail) =
+                await WaitShakeMatchesDatabaseAsync(groups, main.FolderVM.AllFiles);
             bool anyShake = main.FolderVM.AllFiles.Any(file => file.IsShake == true);
-            Check("SCOPE-03 清库后抖动徽标消失", !anyShake,
-                $"shake={anyShake} flags=[{string.Join("/", main.FolderVM.AllFiles.Select(file => file.IsShake?.ToString() ?? "null"))}]");
+            Check("SCOPE-03 清库后抖动徽标消失",
+                shakeCleared && !shakeClearedHasRecord && !anyShake,
+                $"{shakeClearedDetail} shake={anyShake}");
         }
         finally
         {
@@ -998,7 +1102,13 @@ internal static partial class AndroidNativeChecks
             if (session.IsEnhanced)
             {
                 session.ToggleEnhanced();
-                await WaitAsync(() => !session.IsEnhanced, "关闭增强", 10000);
+                await TryWaitAsync(() => !session.IsEnhanced && !session.EnhancedDisplay, "关闭增强", 10000);
+            }
+            if (AndroidToolsPresenter.IsOpen)
+            {
+                main.Tools.ShowList();
+                AndroidToolsPresenter.HandleBack();
+                await TryWaitAsync(() => !AndroidToolsPresenter.IsOpen, "关闭工具页", 5000);
             }
             main.IsAnalysisViewVisible = previousVisible;
             await Task.Delay(300);
@@ -1006,8 +1116,10 @@ internal static partial class AndroidNativeChecks
     }
 #else
     /// <summary>
-    /// SCOPE-03（标准版）：只允许只读既有库与当前照片的显式现算。CV 分析栏与 CV 诊断页的产物只进进程缓存，
-    /// 不写 photos/photo_features/photo_patches、不写 XMP、不改照片字节，也不扩成后台批量索引；全程无 DINO 任务。
+    /// SCOPE-03（标准版）：分析栏对全分辨率原图的 CV 现算按 SCOPE-03 回写 photos.cv_grid（规格与尺寸正确），
+    /// 不写 photo_features/photo_patches、不写 XMP、不改照片字节，也不扩成后台批量索引；CV 诊断页与雾天增强
+    /// 只进进程缓存，不得覆盖原图已存记录；关闭即时计算后原图 CV 仍可从库读回；抖动徽标依照原图入库结果；
+    /// 全程无 DINO 任务。
     /// 指纹分组走共享 <see cref="FingerprintGrouping"/>，不引用 AI 批量索引器。
     /// </summary>
     private static async Task CheckScopeBoundaryAsync()
@@ -1019,6 +1131,8 @@ internal static partial class AndroidNativeChecks
         bool previousCv = main.Settings.AnalysisImmediateCvCompute;
         bool previousVisible = main.IsAnalysisViewVisible;
         var (folder, first, second) = EnsureScopeFixture(activity);
+        byte[] firstBefore = File.ReadAllBytes(first);
+        byte[] secondBefore = File.ReadAllBytes(second);
         try
         {
             main.Settings.AnalysisImmediateCvCompute = true;
@@ -1033,7 +1147,8 @@ internal static partial class AndroidNativeChecks
             string fingerprint = group.Fingerprint;
             if (string.IsNullOrEmpty(fingerprint)) throw new InvalidOperationException("指纹为空");
 
-            var diagnostics = root.AnalysisPresenterForChecks.Tiles
+            var presenter = root.AnalysisPresenterForChecks;
+            var diagnostics = presenter.Tiles
                 .Where(tile => tile.Kind == AnalysisTileKind.Diagnostic).ToList();
             Check("SCOPE-03 标准版只有 CV 诊断瓦片",
                 diagnostics.Count == 2
@@ -1041,68 +1156,147 @@ internal static partial class AndroidNativeChecks
                     || tile.ShortLabel.StartsWith("Cosine", StringComparison.Ordinal)),
                 $"{diagnostics.Count} labels=[{string.Join("/", diagnostics.Select(tile => tile.ShortLabel))}]");
             await WaitAsync(() => diagnostics.Count == 2 && diagnostics.All(tile => tile.Placeholder == null)
-                && diagnostics.All(tile => tile.Source != null || tile.ShakeField != null),
+                && diagnostics.All(tile => tile.Source != null || tile.ShakeField != null)
+                && presenter.SharpnessTile.Source != null && presenter.ShakeTile.ShakeField != null,
                 "标准版 CV 诊断瓦片出图", 90000);
             Check("SCOPE-03 标准版 CV 现算出图",
                 diagnostics.All(tile => tile.Source != null || tile.ShakeField != null),
                 $"tiles=[{DescribeDiagnostics(diagnostics)}] cv={main.Settings.AnalysisImmediateCvCompute}");
 
-            byte[] firstBefore = File.ReadAllBytes(first);
-            byte[] secondBefore = File.ReadAllBytes(second);
+            var originalImage = session.Image ?? throw new InvalidOperationException("缺少原图展示");
+            var originalRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
             var (photos, features, patches) = await CountFingerprintRowsAsync(fingerprint);
+            bool bytesSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
             bool xmp = HasXmpSidecar(first) || HasXmpSidecar(second);
-            Check("SCOPE-03 标准版 CV 现算不写库",
-                photos == 0 && features == 0 && patches == 0 && !xmp,
-                $"photos={photos} features={features} patches={patches} xmp={xmp} fp={fingerprint}");
+            Check("SCOPE-03 标准版原图 CV 持久化且不写 DINO",
+                photos == 1 && features == 0 && patches == 0
+                && IsCurrentCvGrid(originalRecord, originalImage.Width, originalImage.Height)
+                && bytesSame && !xmp,
+                $"photos={photos} features={features} patches={patches} "
+                + $"cv={DescribeCvGrid(originalRecord)} expected={originalImage.Width}x{originalImage.Height} "
+                + $"bytesSame={bytesSame} xmp={xmp} fp={fingerprint}");
 
-            // 显式打开 CV 诊断页：三瓦片对当前照片现算，仍然只进进程缓存。
+            var (shakeOk, shakeHasRecord, shakeDetail) =
+                await WaitShakeMatchesDatabaseAsync(groups, main.FolderVM.AllFiles);
+            Check("SCOPE-03 抖动徽标依照原图入库结果", shakeOk && shakeHasRecord, shakeDetail);
+
+            // 显式打开 CV 诊断页：读取已入库记录并现算派生层，仍然只进进程内存，不覆盖原图记录。
             Console.WriteLine("[NativeCheck] SCOPE-03 标准版 CV 诊断页开始");
             main.OpenToolsWindow();
-            await Task.Delay(600);
+            await WaitAsync(() => AndroidToolsPresenter.IsOpen, "标准版 CV 诊断工具页打开", 15000);
             main.Tools.OpenDiagnostic();
-            await Task.Delay(300);
-            var presenter = main.Tools.CvPresenter;
-            Check("SCOPE-03 CV 诊断页三瓦片", presenter.Tiles.Count == 3, $"{presenter.Tiles.Count}");
-            await WaitAsync(() => presenter.ThumbnailTile.Source != null && presenter.SharpnessTile.Source != null
-                && presenter.ShakeTile.ShakeField != null, "CV 诊断页三瓦片出图", 90000);
+            await WaitAsync(() => AndroidToolsPresenter.CurrentPageForChecks == "diagnostic", "进入 CV 诊断页", 15000);
+            var cvPresenter = main.Tools.CvPresenter;
+            Check("SCOPE-03 CV 诊断页三瓦片", cvPresenter.Tiles.Count == 3, $"{cvPresenter.Tiles.Count}");
+            await WaitAsync(() => cvPresenter.ThumbnailTile.Source != null && cvPresenter.SharpnessTile.Source != null
+                && cvPresenter.ShakeTile.ShakeField != null, "CV 诊断页三瓦片出图", 90000);
             var (photosTool, featuresTool, patchesTool) = await CountFingerprintRowsAsync(fingerprint);
-            bool bytesSame = File.ReadAllBytes(first).SequenceEqual(firstBefore)
-                && File.ReadAllBytes(second).SequenceEqual(secondBefore);
-            Check("SCOPE-03 CV 诊断页不写库不改照片",
-                photosTool == 0 && featuresTool == 0 && patchesTool == 0 && bytesSame
-                && !HasXmpSidecar(first) && !HasXmpSidecar(second),
-                $"photos={photosTool} features={featuresTool} patches={patchesTool} bytesSame={bytesSame} "
-                + $"status={presenter.Status}");
+            var toolRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
+            bool bytesToolSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
+            bool xmpTool = HasXmpSidecar(first) || HasXmpSidecar(second);
+            Check("SCOPE-03 CV 诊断页不覆盖原图记录不改照片",
+                photosTool == 1 && featuresTool == 0 && patchesTool == 0
+                && SameCvGrid(originalRecord, toolRecord)
+                && bytesToolSame && !xmpTool,
+                $"photos={photosTool} features={featuresTool} patches={patchesTool} "
+                + $"cv={DescribeCvGrid(toolRecord)} original={DescribeCvGrid(originalRecord)} "
+                + $"bytesSame={bytesToolSame} xmp={xmpTool} "
+                + $"status={cvPresenter.Status}");
             main.Tools.ShowList();
-            await Task.Delay(200);
             AndroidToolsPresenter.HandleBack();
-            await Task.Delay(300);
+            await TryWaitAsync(() => !AndroidToolsPresenter.IsOpen && main.Tools.CurrentTool == null,
+                "关闭 CV 诊断工具页", 10000);
 
             // 标准版不得把现算扩成后台批量索引：收敛后持续观察仍无库行。
             int writes = 0;
+            string laterDetail = "";
             for (int sample = 0; sample < 10; sample++)
             {
                 await Task.Delay(100);
                 var (laterPhotos, laterFeatures, laterPatches) = await CountFingerprintRowsAsync(fingerprint);
-                if (laterPhotos != 0 || laterFeatures != 0 || laterPatches != 0) writes++;
+                var laterRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
+                laterDetail = $"row={laterPhotos}/{laterFeatures}/{laterPatches} cv={DescribeCvGrid(laterRecord)}";
+                if (laterPhotos != 1 || laterFeatures != 0 || laterPatches != 0
+                    || !SameCvGrid(originalRecord, laterRecord)) writes++;
             }
             Check("SCOPE-03 标准版无后台批量写库", writes == 0,
-                $"writes={writes} tiles=[{DescribeDiagnostics(diagnostics)}]");
-            // 缩略图“抖”徽标只读既有 CV 数据；现算产物未入库，不得凭空出现徽标。
-            bool anyShake = main.FolderVM.AllFiles.Any(file => file.IsShake == true);
-            Check("SCOPE-03 现算不生成抖动徽标", !anyShake,
-                $"shake={anyShake} flags=[{string.Join("/", main.FolderVM.AllFiles.Select(file => file.IsShake?.ToString() ?? "null"))}]");
+                $"writes={writes} {laterDetail} tiles=[{DescribeDiagnostics(diagnostics)}]");
+
+            // 雾天增强重算只进进程缓存，不得覆盖原图 CV 记录。
+            session.ToggleEnhanced();
+            await WaitAsync(() => session.IsEnhanced, "标准版开启增强", 15000);
+            bool enhancedSeen = false;
+            await WaitAsync(() =>
+            {
+                bool on = session.EnhancedDisplay;
+                if (on) enhancedSeen = true;
+                return on;
+            }, "标准版增强图上屏", 90000);
+            string enhancedKey = AnalysisResultCache.ImmediateKey(
+                current.File.StorageId.Value, enhanced: true, dino: false, cv: true);
+            bool enhancedReady = await TryWaitAsync(() =>
+            {
+                var immediate = AnalysisResultCache.TryGetImmediate(enhancedKey);
+                return session.EnhancedDisplay && immediate?.SharpnessBmp != null && immediate.ShakeField != null
+                    && diagnostics.All(tile => tile.Placeholder == null);
+            }, "标准版增强图 CV 诊断出图", 90000);
+            var (photosEnhanced, featuresEnhanced, patchesEnhanced) = await CountFingerprintRowsAsync(fingerprint);
+            var enhancedRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
+            bool bytesEnhancedSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
+            bool xmpEnhanced = HasXmpSidecar(first) || HasXmpSidecar(second);
+            Check("SCOPE-03 标准版增强不覆盖原图入库记录不写 XMP",
+                enhancedSeen && enhancedReady
+                && photosEnhanced == 1 && featuresEnhanced == 0 && patchesEnhanced == 0
+                && SameCvGrid(originalRecord, enhancedRecord)
+                && bytesEnhancedSame && !xmpEnhanced,
+                $"photos={photosEnhanced} features={featuresEnhanced} patches={patchesEnhanced} "
+                + $"cv={DescribeCvGrid(enhancedRecord)} original={DescribeCvGrid(originalRecord)} "
+                + $"bytesSame={bytesEnhancedSame} xmp={xmpEnhanced} enhancedSeen={enhancedSeen} "
+                + $"ready={enhancedReady} enhancedNow={session.EnhancedDisplay} "
+                + $"tiles=[{DescribeDiagnostics(diagnostics)}]");
+
+            // 关闭即时计算并收起再打开分析栏，清掉内存缓存后原图 CV 只能从库读回。
+            main.Settings.AnalysisImmediateCvCompute = false;
+            if (session.IsEnhanced)
+            {
+                session.ToggleEnhanced();
+                await WaitAsync(() => !session.IsEnhanced && !session.EnhancedDisplay, "关闭增强恢复原图", 15000);
+            }
+            main.IsAnalysisViewVisible = false;
+            bool cleared = await TryWaitAsync(() => diagnostics.All(tile => tile.Placeholder == Strings.Analysis.StateNotExtracted
+                && tile.Source == null && tile.ShakeField == null)
+                && presenter.SharpnessTile.Source == null && presenter.ShakeTile.ShakeField == null,
+                "收起清空诊断瓦片", 15000);
+            AnalysisResultCache.InvalidateAll();
+            main.IsAnalysisViewVisible = true;
+            bool reloadedCv = await TryWaitAsync(() => presenter.SharpnessTile.Source != null
+                && presenter.ShakeTile.ShakeField != null
+                && presenter.SharpnessTile.Placeholder == null && presenter.ShakeTile.Placeholder == null,
+                "关闭即时后从库恢复原图 CV", 30000);
+            var reloadedRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
+            bool bytesReloadSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
+            Check("SCOPE-03 关闭即时后原图 CV 从库恢复",
+                cleared && reloadedCv
+                && SameCvGrid(originalRecord, reloadedRecord)
+                && bytesReloadSame && !HasXmpSidecar(first) && !HasXmpSidecar(second),
+                $"cleared={cleared} reloaded={reloadedCv} cv={DescribeCvGrid(reloadedRecord)} "
+                + $"original={DescribeCvGrid(originalRecord)} bytesSame={bytesReloadSame} "
+                + $"immediate={main.Settings.AnalysisImmediateCvCompute} "
+                + $"tiles=[{DescribeDiagnostics(diagnostics)}]");
         }
         finally
         {
-            main.Tools.ShowList();
-            await Task.Delay(100);
-            AndroidToolsPresenter.HandleBack();
             main.Settings.AnalysisImmediateCvCompute = previousCv;
             if (session.IsEnhanced)
             {
                 session.ToggleEnhanced();
-                await WaitAsync(() => !session.IsEnhanced, "关闭增强", 10000);
+                await TryWaitAsync(() => !session.IsEnhanced && !session.EnhancedDisplay, "关闭增强", 10000);
+            }
+            if (AndroidToolsPresenter.IsOpen)
+            {
+                main.Tools.ShowList();
+                AndroidToolsPresenter.HandleBack();
+                await TryWaitAsync(() => !AndroidToolsPresenter.IsOpen, "关闭工具页", 5000);
             }
             main.IsAnalysisViewVisible = previousVisible;
             await Task.Delay(300);
@@ -1269,6 +1463,93 @@ internal static partial class AndroidNativeChecks
         long features = await CountAsync("photo_features");
         long patches = await CountAsync("photo_patches");
         return (photos, features, patches);
+    }
+
+    /// <summary>比较文件当前字节与进入步骤时的快照（SCOPE-03：显示态与入库均不得改写原图）。</summary>
+    private static bool FileBytesEqual(string path, byte[] expected)
+        => File.ReadAllBytes(path).AsSpan().SequenceEqual(expected);
+
+    /// <summary>原图 CV 记录是否已按当前规格与实际解码尺寸持久化且 BLOB 可解码。</summary>
+    private static bool IsCurrentCvGrid(CvGridRecord? record, int width, int height)
+        => record is { } value
+           && value.Spec == CvGridResult.CurrentVersion
+           && value.ImageWidth == width && value.ImageHeight == height
+           && CvGridResult.Decode(value.Blob, value.Spec) != null;
+
+    /// <summary>两条 CV 记录的规格、解码尺寸与原始 BLOB 完全一致（增强/诊断不得覆盖原图记录）。</summary>
+    private static bool SameCvGrid(CvGridRecord? left, CvGridRecord? right)
+        => left is { } a && right is { } b
+           && a.Spec == b.Spec
+           && a.ImageWidth == b.ImageWidth && a.ImageHeight == b.ImageHeight
+           && a.Blob.AsSpan().SequenceEqual(b.Blob);
+
+    /// <summary>CV 记录摘要，供报告核对入库规格与尺寸。</summary>
+    private static string DescribeCvGrid(CvGridRecord? record)
+        => record is { } value
+            ? $"{value.Spec}@{value.ImageWidth}x{value.ImageHeight}/{value.Blob.Length}B"
+            : "none";
+
+    /// <summary>按抖动判定纯函数从已入库的原图 CV 记录推导徽标状态；规格/尺寸无效或库缺失返回 null。</summary>
+    private static bool? ExpectedShakeFlag(CvGridRecord? record)
+    {
+        if (record is not { } value) return null;
+        var cv = CvGridResult.Decode(value.Blob, value.Spec);
+        if (cv == null || value.ImageWidth <= 0 || value.ImageHeight <= 0) return null;
+        float diagonal = MathF.Sqrt((float)value.ImageWidth * value.ImageWidth
+            + (float)value.ImageHeight * value.ImageHeight);
+        var field = CvHeatmap.BuildShakeField(cv, diagonal);
+        var rigid = CvHeatmap.FitRigidMotion(field);
+        return ShakeClassifier.IsShake(ShakeClassifier.Classify(rigid, diagonal));
+    }
+
+    /// <summary>把目录内文件的抖动徽标压成一行供报告人工复核。</summary>
+    private static string DescribeShakeFlags(IReadOnlyList<ImageFile> files)
+        => string.Join("/", files.Select(file => file.IsShake?.ToString() ?? "null"));
+
+    /// <summary>
+    /// SCOPE-03：等待目录内每张照片的抖动徽标与特征库当前 CV 记录推导结果一致（原图入库驱动，
+    /// 增强与诊断不参与；不靠固定延时）。
+    /// </summary>
+    private static async Task<(bool Ok, bool HasRecordVerdict, string Detail)> WaitShakeMatchesDatabaseAsync(
+        IReadOnlyList<FingerprintGroup> groups, IReadOnlyList<ImageFile> files)
+    {
+        var expectations = new Dictionary<string, bool?>();
+        foreach (var group in groups)
+        {
+            expectations[group.Fingerprint] =
+                ExpectedShakeFlag(await PhotoDatabase.ReadCvGridAsync(group.Fingerprint));
+        }
+        bool hasVerdict = expectations.Values.Any(value => value.HasValue);
+        bool Matches()
+        {
+            foreach (var file in files)
+            {
+                var group = groups.FirstOrDefault(candidate => candidate.Files.Contains(file));
+                bool? expected = group != null && expectations.TryGetValue(group.Fingerprint, out var value)
+                    ? value : null;
+                if (file.IsShake != expected) return false;
+            }
+            return true;
+        }
+
+        bool ok = await TryWaitAsync(Matches, "抖动徽标依照入库 CV 记录", 15000);
+        string expectedText = string.Join(",", expectations.Select(pair =>
+            $"{pair.Key}:{pair.Value?.ToString() ?? "null"}"));
+        return (ok, hasVerdict, $"expected=[{expectedText}] flags=[{DescribeShakeFlags(files)}]");
+    }
+
+    /// <summary>有限等待条件成立；超时返回 false 而不抛出，便于继续记录失败并执行该步骤后续断言。</summary>
+    private static async Task<bool> TryWaitAsync(Func<bool> condition, string label, int timeoutMs)
+    {
+        try
+        {
+            await WaitAsync(condition, label, timeoutMs);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

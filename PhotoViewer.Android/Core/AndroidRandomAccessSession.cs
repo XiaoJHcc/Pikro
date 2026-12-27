@@ -195,9 +195,6 @@ internal sealed class AndroidRandomAccessSession : IStorageRandomAccessSession
             if (length == null && knownSize is { } projected)
                 length = projected > long.MaxValue ? long.MaxValue : (long)projected;
 
-            // AutoClose* 流接管描述符（含 dup 出的输入描述符）的关闭。
-            descriptor = null;
-            readDescriptor = null;
             cancellationToken.ThrowIfCancellationRequested();
             // Revision 是变更检测令牌，必须与 GetBasicPropertiesAsync 返回的同一组属性可比：
             // 尺寸取新鲜投影（缺失则 null），描述符真实长度只用于 Length，不用来伪造 revision。
@@ -210,10 +207,12 @@ internal sealed class AndroidRandomAccessSession : IStorageRandomAccessSession
         }
         catch
         {
-            try { output?.Dispose(); } catch (Exception) { }
-            try { input?.Dispose(); } catch (Exception) { }
-            try { readDescriptor?.Dispose(); } catch (Exception) { }
-            try { descriptor?.Dispose(); } catch (Exception) { }
+            // AutoClose 流构造成功即接管其描述符。构造失败时直接关闭尚未移交的那一端。
+            AndroidStorageSupport.CloseAndDispose(output);
+            AndroidStorageSupport.CloseAndDispose(input);
+            if (input == null) AndroidStorageSupport.CloseAndDispose(readDescriptor);
+            if (mode == StorageAccessMode.Read ? input == null : output == null)
+                AndroidStorageSupport.CloseAndDispose(descriptor);
             throw;
         }
     }
@@ -337,8 +336,8 @@ internal sealed class AndroidRandomAccessSession : IStorageRandomAccessSession
         {
             if (_disposed) return default;
             _disposed = true;
-            try { _input?.Dispose(); } catch (Exception) { }
-            try { _output?.Dispose(); } catch (Exception) { }
+            AndroidStorageSupport.CloseAndDispose(_input);
+            AndroidStorageSupport.CloseAndDispose(_output);
         }
         return default;
     }

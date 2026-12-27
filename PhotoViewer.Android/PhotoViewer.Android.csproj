@@ -29,12 +29,14 @@
          可直接安装运行，代价是包体积略大、构建稍慢。 -->
     <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
         <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
-        <!-- 标准 Debug 保留逐程序集 DSO，避开此组合的 Assembly Store 启动等待。 -->
-        <AndroidUseAssemblyStore>$(PhotoViewerEnableDino)</AndroidUseAssemblyStore>
+        <!-- 预加载减少首次使用时的并发映射。AI Debug 用独立程序集，避开 Assembly Store 加载失败。 -->
+        <AndroidUseAssemblyStore>true</AndroidUseAssemblyStore>
+        <AndroidUseAssemblyStore Condition="'$(PhotoViewerEnableDino)' == 'true'">false</AndroidUseAssemblyStore>
+        <AndroidEnablePreloadAssemblies>true</AndroidEnablePreloadAssemblies>
     </PropertyGroup>
 
     <!--
-      storage / rating-perf 专用构建：显式注册 Provider，放入独立的 checks 目录。
+      storage / rating-perf / reentry 专用构建：显式注册 Provider，放入独立的 checks 目录。
       清单合并不跟踪覆盖层增删，独立中间目录可防止普通包复用验收清单。
     -->
     <PropertyGroup Condition="'$(PhotoViewerAndroidStorageChecks)' == 'true' And '$(Configuration)' == 'Debug'">

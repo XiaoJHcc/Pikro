@@ -661,10 +661,17 @@ public sealed class AndroidPresentationDecoder : IPresentationImageDecoder, IQui
                 if (resolver == null) return 1;
                 var contentUri = AndroidUri.Parse(path.AbsoluteUri);
                 if (contentUri == null) return 1;
-                using var descriptor = resolver.OpenFileDescriptor(contentUri, "r");
-                if (descriptor?.FileDescriptor == null) return 1;
-                using var exif = new ExifInterface(descriptor.FileDescriptor);
-                orientation = exif.GetAttributeInt(ExifInterface.TagOrientation, 1);
+                var descriptor = resolver.OpenFileDescriptor(contentUri, "r");
+                try
+                {
+                    if (descriptor?.FileDescriptor == null) return 1;
+                    using var exif = new ExifInterface(descriptor.FileDescriptor);
+                    orientation = exif.GetAttributeInt(ExifInterface.TagOrientation, 1);
+                }
+                finally
+                {
+                    AndroidStorageSupport.CloseAndDispose(descriptor);
+                }
             }
             else return 1;
             return NormalizeOrientation(orientation);
