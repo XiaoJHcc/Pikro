@@ -282,16 +282,16 @@ public class FilterBarViewModel : ReactiveObject
         _folder.RatingsLoadedChanged
             .Subscribe(_ => this.RaisePropertyChanged(nameof(AreRatingsLoaded)));
 
-        this.WhenAnyValue(x => x.SortMode, x => x.SortOrder)
+        this.ObserveProperties(nameof(SortMode), static x => x.SortMode, nameof(SortOrder), static x => x.SortOrder)
             .Skip(1)
             .Subscribe(_ => SortChanged?.Invoke());
 
-        this.WhenAnyValue(x => x.SelectedRatingFilters)
+        this.ObserveProperty(nameof(SelectedRatingFilters), static x => x.SelectedRatingFilters)
             .Skip(1)
             .Subscribe(_ => FilterChanged?.Invoke());
 
         // 当 Settings 里的值被外部（如 ApplyModel）改变时，同步通知 UI
-        _host.Settings.WhenAnyValue(x => x.SimilarityPanelExpanded)
+        _host.Settings.ObserveProperty(nameof(SettingsViewModel.SimilarityPanelExpanded), static x => x.SimilarityPanelExpanded)
             .Subscribe(_ => this.RaisePropertyChanged(nameof(IsSimilarityPanelOpen)));
     }
 

@@ -225,11 +225,16 @@ internal static class NativeSimilarityAcceptance
             await main.FolderVM.OpenImageAsync(new LocalFileRef(first));
             await WaitAsync(() => main.CurrentFile?.Name == Path.GetFileName(first), "探针 A 成为当前照片");
             var similarity = main.FileVM.SimilarityPanel;
+            if (window.HasIndexingActivity) throw new InvalidOperationException("浏览相似项时已持有批量活动");
             similarity.StartIndexingCommand();
+            if (!similarity.IsStateIndexing || !window.HasIndexingActivity)
+                throw new InvalidOperationException("显式批量提取未登记系统活动");
             var pool = main.FolderVM.AllFiles;
             await WaitAsync(() => similarity.SimilarItems.Count >= 2
                 && similarity.SimilarItems.All(entry => pool.Contains(entry.File)), "探针目录的相似项出现");
             await VerifyRowListWidthsAsync(main, window, similarity, checks);
+            if (window.HasIndexingActivity) throw new InvalidOperationException("提取结束后仍持有批量活动");
+            checks.Add("indexing: explicit extraction owns the system activity until completion");
             await WaitAsync(() => similarity.SimilarItems.Count >= 2, "两个相似项就绪");
 
             var anchor = main.CurrentFile!;

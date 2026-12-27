@@ -3,6 +3,7 @@ using PhotoViewer.Core.Diagnostics;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reactive.Disposables;
 using System.Reactive.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -49,7 +50,7 @@ public class MainViewModel : ViewModelBase, IDisposable,
     private bool _shakeEvaluationPending;
     private bool _shakeEvaluationImmediate;
     private bool _shakeEvaluationRunning;
-    private IDisposable? _ratingDatabaseSubscription;
+    private readonly CompositeDisposable _subscriptions = new();
     private readonly SettingsRatingPolicySource _ratingPolicy;
 
     public SettingsRepository SettingsRepository => Settings.Repository
@@ -165,26 +166,27 @@ public class MainViewModel : ViewModelBase, IDisposable,
         OpenCoordinator = new OpenCoordinator(this);
 
         // 监听布局模式变化
-        Settings.WhenAnyValue(s => s.LayoutMode)
-            .Subscribe(_ => UpdateLayoutFromSettings());
+        _subscriptions.Add(Settings.ObserveProperty(nameof(SettingsViewModel.LayoutMode), static s => s.LayoutMode)
+            .Subscribe(_ => UpdateLayoutFromSettings()));
 
         // 当前图片切换、或 ExifData / EXIF 加载完成时，同步刷新工具状态。
         // 无 EXIF 的照片加载完成时 ExifData 仍为 null（值未变化），必须同时监听 IsExifLoaded 才能区分“加载中”和“无 EXIF”。
-        this.WhenAnyValue(m => m.CurrentFile)
+        _subscriptions.Add(this.ObserveProperty(nameof(CurrentFile), static m => m.CurrentFile)
             .Select(file => file == null
                 ? Observable.Return<ImageFile?>(null)
-                : file.WhenAnyValue(f => f.ExifData, f => f.IsExifLoaded).Select(_ => file))
+                : file.ObserveProperties(
+                    nameof(ImageFile.ExifData), static f => f.ExifData,
+                    nameof(ImageFile.IsExifLoaded), static f => f.IsExifLoaded).Select(_ => file))
             .Switch()
-            .Subscribe(_ => Tools.SyncCurrentFile(CurrentFile));
+            .Subscribe(_ => Tools.SyncCurrentFile(CurrentFile)));
 
         // 文件夹加载完成后,按指纹批量评估抖动判定 — 数据来自 features.db 已有的 cv_grid + 尺寸,
         // 不触发任何图像解码或 ONNX 推理。未入库的文件 IsShake 保持 null(不挂徽标)。
         FolderVM.AllFilesChanged += TriggerShakeEvaluation;
 
         // 星级数据库开启时补齐数据库来源；关闭时绝不访问 library.db，并清掉内存中的旧快照。
-        _ratingDatabaseSubscription = Settings.WhenAnyValue(s => s.EnableRatingDatabase)
-            .DistinctUntilChanged()
-            .Subscribe(enabled => RatingCoordinator.SetDatabaseEnabled(enabled));
+        _subscriptions.Add(Settings.ObserveProperty(nameof(SettingsViewModel.EnableRatingDatabase), static s => s.EnableRatingDatabase)
+            .Subscribe(enabled => RatingCoordinator.SetDatabaseEnabled(enabled)));
         FolderVM.AllFilesChanged += OnAllFilesChangedForRating;
 
         // AI 设置页清空特征数据库后,触发对当前文件列表的重新评估,徽标即时消失。
@@ -302,8 +304,7 @@ public class MainViewModel : ViewModelBase, IDisposable,
             _shakeEvaluateCts?.Dispose();
             _shakeEvaluateCts = null;
         }
-        _ratingDatabaseSubscription?.Dispose();
-        _ratingDatabaseSubscription = null;
+        _subscriptions.Dispose();
         ShakeFlagService.RecheckRequested -= TriggerShakeEvaluation;
         ShakeFlagService.FingerprintRecheckRequested -= OnFingerprintRecheckRequested;
         Settings.PresentationChanged -= OnSettingsPresentationChanged;
@@ -580,13 +581,13 @@ public class MainViewModel : ViewModelBase, IDisposable,
     #region CompositionPorts
 
     IObservable<bool> IFilePaneHost.IsRowLayoutChanged
-        => this.WhenAnyValue(model => model.IsRowLayout);
+        => this.ObserveProperty(nameof(IsRowLayout), static model => model.IsRowLayout);
 
     IObservable<ImageFile?> IFilePaneHost.CurrentFileChanged
-        => this.WhenAnyValue(model => model.CurrentFile);
+        => this.ObserveProperty(nameof(CurrentFile), static model => model.CurrentFile);
 
     IObservable<bool> IFilePaneHost.ThumbnailViewVisibilityChanged
-        => this.WhenAnyValue(model => model.IsThumbnailViewVisible);
+        => this.ObserveProperty(nameof(IsThumbnailViewVisible), static model => model.IsThumbnailViewVisible);
 
     bool IFilePaneHost.IsRowLayout => IsRowLayout;
 
@@ -597,7 +598,7 @@ public class MainViewModel : ViewModelBase, IDisposable,
     void IFilePaneHost.SetCurrentImageKeepAnchor(ImageFile? file) => SetCurrentImageKeepAnchor(file);
 
     IObservable<ImageFile?> IToolsHost.CurrentFileChanged
-        => this.WhenAnyValue(model => model.CurrentFile);
+        => this.ObserveProperty(nameof(CurrentFile), static model => model.CurrentFile);
 
     bool IToolsHost.SafeSetRating => Settings.SafeSetRating;
 

@@ -43,7 +43,7 @@ public static class DinoFeatureExtractor
 
     /// <summary>
     /// 当前 ONNX 会话是否成功注册了平台 GPU Execution Provider（诊断/验收用）。
-    /// GPU EP 注册抛错或推理失败回退 CPU 后为 false。
+    /// 会话尚未就绪、已卸载或已回退 CPU 时为 false。
     /// </summary>
     public static bool UsesGpuExecutionProvider { get; private set; }
 
@@ -80,83 +80,79 @@ public static class DinoFeatureExtractor
         lock (_sessionLock)
         {
             if (_session != null) return _session;
-            // 先在本地校验再发布：元数据不符时不留一个坏会话。
-            var session = CreateSession(useGpu: !_gpuFailed);
+            var (session, usesGpu, modelLength) = CreateSession();
             try
             {
+                // 模型契约与加速后端无关，校验成功后才发布会话及其占用。
                 EnsureDualOutputSchema(session);
                 DetectInputSize(session);
             }
             catch
             {
                 session.Dispose();
-                _sessionFootprintBytes = 0;
                 throw;
             }
+
+            UsesGpuExecutionProvider = usesGpu;
+            _sessionFootprintBytes = modelLength + SessionWorkspaceBytes;
             _session = session;
-            return _session;
+            return session;
         }
     }
 
-    /// <summary>
-    /// GPU 推理失败后丢弃当前 session，标记 GPU 不可用，下次 GetSession 重建 CPU session。
-    /// </summary>
-    private static void InvalidateSessionForGpuFallback()
+    private static (InferenceSession Session, bool UsesGpu, int ModelLength) CreateSession()
     {
-        lock (_sessionLock)
-        {
-            _gpuFailed = true;
-            UsesGpuExecutionProvider = false;
-            _session?.Dispose();
-            _session = null;
-        }
-    }
+        if (_modelBytesOverride is { } model)
+            return CreateFromBytes(model);
 
-    private static InferenceSession CreateSession(bool useGpu)
-    {
-        var bytes = _modelBytesOverride ?? DinoModelResources.TryLoadModelBytes();
-        if (bytes is null)
+        using var stream = DinoModelResources.OpenModelAsset();
+        if (stream == null)
         {
-            Log.LogError(
-                $"[DinoFeatureExtractor] DINOv3 ONNX 模型未找到：{DinoModelResources.ModelAssetPath}。" +
-                "按 DEV.md「DINOv3 ONNX 模型」从独立仓 PhotoViewer-Training 导出到 PhotoViewer/Assets/Models/ 后重新构建。");
+            Log.LogError("[DinoFeatureExtractor] DINOv3 ONNX 模型未找到");
             throw new FileNotFoundException(Strings.Reason.AiModelMissing);
         }
 
-        // 批量作用域内为本次构建申请准入:几 MB 的缩略图 root 盖不住模型 + 工作区。
-        // 模型 blob 在 TryLoadModelBytes 返回时已分配(该 API 不暴露 size),故按"模型 + 工作区"整体入账;
-        // 许可只覆盖构建与建会话,不常驻在途账本,常驻占用由 MemoryClient 的 footprint 跟踪。
-        using var permit = AdmitSession(bytes.Length);
+        // 流式资源只能读完后计量。可寻址的包内模型在大数组分配前准入，读取沿用同一长度。
+        if (DinoModelResources.RemainingLength(stream) is not int length)
+            return CreateFromBytes(DinoModelResources.ReadModelBytes(stream, null));
 
-        var options = CreateSessionOptions();
-        try
-        {
-            if (useGpu && _configureSession != null)
-            {
-                try
-                {
-                    _configureSession(options);
-                    UsesGpuExecutionProvider = true;
-                }
-                catch (Exception ex)
-                {
-                    Log.LogWarning(ex, "[DinoFeatureExtractor] GPU EP 注册失败，回退 CPU");
-                    _gpuFailed = true;
-                    UsesGpuExecutionProvider = false;
-                    options.Dispose();
-                    options = CreateSessionOptions();
-                }
-            }
+        using var permit = AdmitSession(length);
+        return BuildSession(DinoModelResources.ReadModelBytes(stream, length));
 
-            // 内存账本:模型字节 + 会话工作区估算(低估可接受,供压力快照判读数量级)
-            _sessionFootprintBytes = bytes.Length + SessionWorkspaceBytes;
-            return new InferenceSession(bytes, options);
-        }
-        finally
+        static (InferenceSession, bool, int) CreateFromBytes(byte[] bytes)
         {
-            options.Dispose();
+            using var permit = AdmitSession(bytes.Length);
+            return BuildSession(bytes);
         }
     }
+
+    private static (InferenceSession Session, bool UsesGpu, int ModelLength) BuildSession(byte[] bytes)
+    {
+        if (!_gpuFailed && _configureSession is { } configure)
+        {
+            using var options = CreateSessionOptions();
+            try
+            {
+                configure(options);
+                return (new InferenceSession(bytes, options), true, bytes.Length);
+            }
+            catch (Exception ex) when (CanFallbackToCpu(ex))
+            {
+                Log.LogWarning(ex, "[DinoFeatureExtractor] GPU EP 注册或会话创建失败，回退 CPU");
+                _gpuFailed = true;
+            }
+        }
+
+        // 加速器可能已改写会话选项。CPU 重试独立配置，复用同一份模型和准入许可。
+        using var cpuOptions = CreateSessionOptions();
+        return (new InferenceSession(bytes, cpuOptions), false, bytes.Length);
+    }
+
+    private static bool CanFallbackToCpu(Exception ex)
+        => ex is not OperationCanceledException
+            && ex is not MemoryAdmissionException
+            && ex is not OutOfMemoryException
+            && ex is not TaskSchedulerException;
 
     /// <summary>批量作用域内为本次建会话申请模型 + 工作区准入;真实内存不足抛 <see cref="MemoryAdmissionException"/>。</summary>
     private static MemoryGovernor.AdmissionPermit? AdmitSession(long modelBytes)
@@ -206,6 +202,7 @@ public static class DinoFeatureExtractor
             _session?.Dispose();
             _session = null;
             _sessionFootprintBytes = 0;
+            UsesGpuExecutionProvider = false;
         }
     }
 
@@ -228,8 +225,10 @@ public static class DinoFeatureExtractor
                     using var lease = await _runGate.AcquireAsync(background: true, ct).ConfigureAwait(false);
                     if (_session == null)
                         await Task.Run(() => GetSession(), ct).ConfigureAwait(false);
-                    // 显式批量准备已确保可用会话：清除先前压力遗留的卸载意图，避免首次推理后又立刻卸载重建。
-                    Interlocked.Exchange(ref _unloadPending, UnloadPendingNone);
+                    // 预热期间也可能升级内存压力。Critical 在交闸前执行，Warning 由最后一个后台请求退出时处理。
+                    if (Interlocked.CompareExchange(ref _unloadPending, UnloadPendingNone, UnloadPendingCritical)
+                        == UnloadPendingCritical)
+                        UnloadSessionCore();
                     return;
                 }
                 catch (MemoryAdmissionException ex)
@@ -436,13 +435,11 @@ public static class DinoFeatureExtractor
         {
             outputs = RunSession(session, inputs);
         }
-        catch (Exception ex) when (!_gpuFailed
-            && ex is not OperationCanceledException
-            && ex is not MemoryAdmissionException
-            && ex is not TaskSchedulerException)
+        catch (Exception ex) when (UsesGpuExecutionProvider && CanFallbackToCpu(ex))
         {
             Log.LogWarning(ex, "[DinoFeatureExtractor] GPU 推理失败，回退 CPU 重试");
-            InvalidateSessionForGpuFallback();
+            _gpuFailed = true;
+            UnloadSessionCore();
             session = GetSession();
             outputs = RunSession(session, inputs);
         }

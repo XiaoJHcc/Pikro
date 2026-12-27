@@ -109,6 +109,7 @@ internal static class Program
             StringCatalogChecks.Run(checks);
             TooltipTextChecks.Run(checks);
             SettingsPresentationChecks.Run(checks);
+            PropertyObservationChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             PhotoMenuCatalogChecks.Run(checks);
             PhotoHintTextChecks.Run(checks);
             RatingSourcesLayoutChecks.Run(checks);

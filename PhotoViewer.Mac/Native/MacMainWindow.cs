@@ -472,6 +472,7 @@ public sealed partial class MacMainWindow : IDisposable
         _main.FileVM.FilterBar.PropertyChanged += OnFilterChanged;
 #if PHOTOVIEWER_DINO
         _main.FileVM.SimilarityPanel.PropertyChanged += OnSimilarityPanelChanged;
+        SetIndexingActivity(_main.FileVM.SimilarityPanel.IsStateIndexing);
 #endif
         _main.ControlVM.PropertyChanged += OnControlChanged;
         _main.FileVM.ThumbnailList.ScrollToCurrentRequested += ScrollToCurrent;
@@ -1455,6 +1456,7 @@ public sealed partial class MacMainWindow : IDisposable
         _main.FileVM.FilterBar.PropertyChanged -= OnFilterChanged;
 #if PHOTOVIEWER_DINO
         _main.FileVM.SimilarityPanel.PropertyChanged -= OnSimilarityPanelChanged;
+        SetIndexingActivity(false);
 #endif
         _main.FileVM.ThumbnailList.ScrollToCurrentRequested -= ScrollToCurrent;
         if (_observedFile != null) _observedFile.PropertyChanged -= OnCurrentFileChanged;

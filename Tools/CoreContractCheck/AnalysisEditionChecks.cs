@@ -12,6 +12,7 @@ using PhotoViewer.Core.Identity;
 using PhotoViewer.Core.Image;
 using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Library;
+using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Platform;
 using PhotoViewer.Core.Storage;
 using SkiaSharp;
@@ -1179,7 +1180,7 @@ internal static class AnalysisEditionChecks
         public PixelEncoding Select(ImageSizeClass sizeClass, PhotoViewer.Core.Memory.PressureLevel pressure) => encoding;
     }
 
-    private sealed class CountingResourceProvider : IAppResourceProvider
+    private sealed class CountingResourceProvider(Stream? model = null) : IAppResourceProvider
     {
         private int _modelRequests;
 
@@ -1187,13 +1188,86 @@ internal static class AnalysisEditionChecks
 
         public Stream? OpenAsset(string logicalPath)
         {
-            if (logicalPath.EndsWith("dinov3_vits16.onnx", StringComparison.Ordinal))
-                Interlocked.Increment(ref _modelRequests);
-            return null;
+            if (!logicalPath.EndsWith("dinov3_vits16.onnx", StringComparison.Ordinal)) return null;
+            Interlocked.Increment(ref _modelRequests);
+            return model;
         }
 
         public void Reset() => Interlocked.Exchange(ref _modelRequests, 0);
     }
+
+#if PHOTOVIEWER_DINO
+    /// <summary>在内存准入套件的 64 MiB 预算下运行，拒绝发生在读取模型和调用原生 ORT 之前。</summary>
+    internal static async Task RunModelResourceReadChecksAsync(Checks c)
+    {
+        c.Section("DINO 模型读取与批量准入");
+        var injection = ResourceInjection.Capture();
+        try
+        {
+            byte[] payload = Enumerable.Range(0, 257).Select(i => (byte)i).ToArray();
+            var stream = new ModelReadStream(payload) { Position = 17 };
+            injection.Install(new CountingResourceProvider(stream));
+            c.Bytes("可寻址流从当前偏移开始，短读补齐", payload[17..], DinoModelResources.TryLoadModelBytes()!);
+            c.True("模型跨多次读取", stream.ReadCalls > 1);
+
+            injection.Install(new CountingResourceProvider(new ModelReadStream(payload, seekable: false)));
+            c.Bytes("不可寻址的模型流保留全部字节", payload, DinoModelResources.TryLoadModelBytes()!);
+
+            injection.Install(new CountingResourceProvider(new ModelReadStream(payload, length: payload.Length + 1)));
+            c.ThrowsExact<EndOfStreamException>("模型截断时拒绝残缺数据", () => DinoModelResources.TryLoadModelBytes());
+            foreach (long invalid in new long[] { -1, (long)Array.MaxLength + 1 })
+            {
+                var invalidStream = new ModelReadStream(payload, length: invalid);
+                c.ThrowsExact<InvalidDataException>($"拒绝非法模型长度 {invalid}", () => DinoModelResources.RemainingLength(invalidStream));
+            }
+
+            using var scope = BatchAnalysisContext.Enter();
+            var model = new ModelReadStream(payload);
+            var provider = new CountingResourceProvider(model);
+            injection.Install(provider);
+            using var image = new DecodedImage([0, 0, 0, 255], 1, 1, 4, PixelEncoding.Bgra32, ImageColorSpace.Srgb);
+            await c.ThrowsExactAsync<MemoryAdmissionException>("预算不足时拒绝创建会话",
+                () => DinoFeatureExtractor.ExtractDualAsync(image, includePatches: false));
+            c.Equal("预算不足时只打开一次资源", 1, provider.ModelRequests);
+            c.Equal("预算不足时未读取模型字节", 0, model.ReadCalls);
+        }
+        finally
+        {
+            injection.Restore();
+        }
+    }
+
+    private sealed class ModelReadStream(byte[] data, bool seekable = true, long? length = null) : Stream
+    {
+        private int _position;
+        public int ReadCalls { get; private set; }
+        public override bool CanRead => true;
+        public override bool CanSeek => seekable;
+        public override bool CanWrite => false;
+        public override long Length => seekable ? length ?? data.Length : throw new NotSupportedException();
+        public override long Position
+        {
+            get => seekable ? _position : throw new NotSupportedException();
+            set => _position = checked((int)value);
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            ReadCalls++;
+            int count = Math.Min(31, Math.Min(buffer.Length, data.Length - _position));
+            data.AsSpan(_position, count).CopyTo(buffer);
+            _position += count;
+            return count;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+#endif
 
     /// <summary>捕获并还原展示解码器 / 编码策略 / 缩略图兜底解码器的静态注入。</summary>
     private sealed class PresentationInjection

@@ -93,20 +93,20 @@ public partial class SettingsViewModel
         RefreshDeviceCacheCapability();
 
         // 监听内存上限变化同步到 BitmapLoader；可编辑平台的两档张数与警告都按用户上限立即重算。
-        this.WhenAnyValue(v => v.BitmapCacheMaxMemory)
+        _runtimeSubscriptions.Add(this.ObserveProperty(nameof(BitmapCacheMaxMemory), static v => v.BitmapCacheMaxMemory)
             .Subscribe(v =>
             {
                 if (_applyRuntimeSettings) BitmapLoader.MaxCacheSize = v * 1024L * 1024L;
                 RefreshDeviceCacheCapability();
-            });
+            }));
 
         // 性能模式变化时同步罕见 libheif 回落并发；调度器与预取窗口由 PrefetchSettingsSource 订阅响应。
-        this.WhenAnyValue(v => v.PerformanceMode)
+        _runtimeSubscriptions.Add(this.ObserveProperty(nameof(PerformanceMode), static v => v.PerformanceMode)
             .Subscribe(_ =>
             {
                 if (_applyRuntimeSettings)
                     HeifLoader.SetCpuDecodeParallelism(ResolvedPerformanceProfile.HeifFallbackParallelism);
-            });
+            }));
 
         // 设备内存读数与视口代理尺寸随周期探测变化，探测本身 2s 一轮，这里再限流一次避免提示行抖动。
         _runtimeSubscriptions.Add(Observable

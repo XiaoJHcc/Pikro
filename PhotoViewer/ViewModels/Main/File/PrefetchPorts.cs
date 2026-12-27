@@ -48,7 +48,7 @@ internal sealed class PrefetchSettingsSource : IPrefetchSettingsSource, IDisposa
     public PrefetchSettingsSource(SettingsViewModel settings)
     {
         _settings = settings;
-        _modeSubscription = _settings.WhenAnyValue(s => s.PerformanceMode)
+        _modeSubscription = _settings.ObserveProperty(nameof(SettingsViewModel.PerformanceMode), static s => s.PerformanceMode)
             .Subscribe(_ => PerformanceSettingsChanged?.Invoke());
     }
 

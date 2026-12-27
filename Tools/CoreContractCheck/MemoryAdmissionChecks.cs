@@ -65,6 +65,10 @@ internal static class MemoryAdmissionChecks
             RunPressureTrimChecks(c, provider);
             RunRecoveryHoldChecks(c, provider);
             RunBatchAnalysisAdmissionChecks(c, provider);
+#if PHOTOVIEWER_DINO
+            DriveToLevel(provider, PressureLevel.Normal);
+            AnalysisEditionChecks.RunModelResourceReadChecksAsync(c).GetAwaiter().GetResult();
+#endif
             RunBatchAnalysisFlowChecks(c, provider);
             RunAnalysisSchedulerChecks(c);
             RunShutdownChecks(c, provider);

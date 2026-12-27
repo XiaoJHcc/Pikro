@@ -2,6 +2,7 @@ using ReactiveUI;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reactive.Disposables;
 using System.Reactive.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -64,6 +65,7 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
 
     private readonly BitmapPrefetcher _bitmapPrefetcher;
     private readonly PrefetchSettingsSource _prefetchSettingsSource;
+    private readonly CompositeDisposable _subscriptions = new();
     private bool _disposed;
 
     /// <summary>本列表的缩略图会话令牌；停止加载时取消并换新，只影响自身提交的工作。</summary>
@@ -108,32 +110,27 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
 
         _filter.BindFilteredCountProvider(() => _filteredFiles.Count);
 
-        _host.IsRowLayoutChanged
-            .Subscribe(_ => this.RaisePropertyChanged(nameof(IsRowLayout)));
+        _subscriptions.Add(_host.IsRowLayoutChanged
+            .Subscribe(_ => this.RaisePropertyChanged(nameof(IsRowLayout))));
 
-        _host.Settings.WhenAnyValue(s => s.SelectedFormats)
-            .Subscribe(_ => ApplyFilter());
-        _host.Settings.WhenAnyValue(s => s.SameNameAsOnePhoto)
-            .Subscribe(_ => ApplyFilter());
-        _host.Settings.WhenAnyValue(s => s.EnableRatingDatabase)
+        _subscriptions.Add(_host.Settings.ObserveProperty(nameof(SettingsViewModel.SelectedFormats), static s => s.SelectedFormats)
+            .Subscribe(_ => ApplyFilter()));
+        _subscriptions.Add(_host.Settings.ObserveProperty(nameof(SettingsViewModel.SameNameAsOnePhoto), static s => s.SameNameAsOnePhoto)
+            .Subscribe(_ => ApplyFilter()));
+        _subscriptions.Add(_host.Settings.ObserveProperty(nameof(SettingsViewModel.EnableRatingDatabase), static s => s.EnableRatingDatabase)
             .Skip(1)
-            .Subscribe(_ => ApplyFilter());
-        _host.Settings.WhenAnyValue(s => s.RatingDatabaseWriteMode)
+            .Subscribe(_ => ApplyFilter()));
+        _subscriptions.Add(_host.Settings.ObserveProperty(nameof(SettingsViewModel.RatingDatabaseWriteMode), static s => s.RatingDatabaseWriteMode)
             .Skip(1)
-            .Subscribe(_ => ApplyFilter());
+            .Subscribe(_ => ApplyFilter()));
         _host.Settings.PresentationChanged += OnSettingsPresentationChanged;
 
         _filter.FilterChanged += OnFilterChanged;
         _filter.SortChanged += ApplySort;
 
-        _folder.AllFilesChanged += () =>
-        {
-            ResetMetadataVisibleCache();
-            InvalidateGroupingCache();
-            ApplyFilter();
-        };
-        _folder.ScrollToCurrentRequested += () => ScrollToCurrentRequested?.Invoke();
-        _folder.PriorityThumbnailRequested += file => QueueThumbnailLoad(file, priority: true);
+        _folder.AllFilesChanged += OnAllFilesChanged;
+        _folder.ScrollToCurrentRequested += OnScrollToCurrentRequested;
+        _folder.PriorityThumbnailRequested += OnPriorityThumbnailRequested;
 
         BitmapLoader.CacheStatusChanged += OnCacheStatusChanged;
 
@@ -143,7 +140,7 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
             _prefetchSettingsSource,
             new PrefetchAnalysisPrewarmer());
 
-        _host.CurrentFileChanged
+        _subscriptions.Add(_host.CurrentFileChanged
             .Subscribe(file =>
             {
                 // FILTER-05：切图后锚点失效，翻页重新以当前照片的列表索引为准。
@@ -163,8 +160,18 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
                     _retainedFile = null;
                     ApplyRatingFilterOnly();
                 }
-            });
+            }));
     }
+
+    private void OnAllFilesChanged()
+    {
+        ResetMetadataVisibleCache();
+        InvalidateGroupingCache();
+        ApplyFilter();
+    }
+
+    private void OnScrollToCurrentRequested() => ScrollToCurrentRequested?.Invoke();
+    private void OnPriorityThumbnailRequested(ImageFile file) => QueueThumbnailLoad(file, priority: true);
 
     /// <summary>
     /// 最近一次 CurrentFile 变化的列表索引差符号（+1 / −1）；无历史时为正向。
@@ -852,6 +859,13 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _subscriptions.Dispose();
+        _host.Settings.PresentationChanged -= OnSettingsPresentationChanged;
+        _filter.FilterChanged -= OnFilterChanged;
+        _filter.SortChanged -= ApplySort;
+        _folder.AllFilesChanged -= OnAllFilesChanged;
+        _folder.ScrollToCurrentRequested -= OnScrollToCurrentRequested;
+        _folder.PriorityThumbnailRequested -= OnPriorityThumbnailRequested;
         BitmapLoader.CacheStatusChanged -= OnCacheStatusChanged;
         _bitmapPrefetcher.Dispose();
         _prefetchSettingsSource.Dispose();

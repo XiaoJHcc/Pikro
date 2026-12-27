@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using PhotoViewer.Core.Platform;
 
 namespace PhotoViewer.Core.AI;
@@ -55,17 +57,50 @@ public static class DinoModelResources
     /// </summary>
     public static byte[]? TryLoadModelBytes()
     {
+        using var stream = OpenModelAsset();
+        return stream == null ? null : ReadModelBytes(stream, RemainingLength(stream));
+    }
+
+    /// <summary>打开模型打包资源；资源不存在返回 null，由调用方决定缺失口径与错误文案。</summary>
+    internal static Stream? OpenModelAsset()
+    {
         try
         {
-            using var stream = AppResources.OpenAsset(ModelAssetPath);
-            if (stream == null) return null;
-            using var ms = new System.IO.MemoryStream();
-            stream.CopyTo(ms);
-            return ms.ToArray();
+            return AppResources.OpenAsset(ModelAssetPath);
         }
-        catch (System.IO.FileNotFoundException)
+        catch (FileNotFoundException)
         {
             return null;
         }
+    }
+
+    /// <summary>可寻址模型流的剩余字节数（Length - Position）；非法长度提前拒绝。</summary>
+    internal static int? RemainingLength(Stream stream)
+    {
+        if (!stream.CanSeek) return null;
+        long remaining = stream.Length - stream.Position;
+        if (remaining < 0)
+            throw new InvalidDataException("模型资源流位置超出声明长度");
+        if (remaining > Array.MaxLength)
+            throw new InvalidDataException("模型资源超出单次可分配上限");
+        return (int)remaining;
+    }
+
+    /// <summary>
+    /// 读取模型字节：已知长度的可寻址流按 Length - Position 一次分配并 ReadExactly（截断抛 EndOfStreamException），
+    /// 非可寻址流保留通用 CopyTo。
+    /// </summary>
+    internal static byte[] ReadModelBytes(Stream stream, int? length)
+    {
+        if (length is int count)
+        {
+            var bytes = new byte[count];
+            stream.ReadExactly(bytes);
+            return bytes;
+        }
+
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        return buffer.ToArray();
     }
 }

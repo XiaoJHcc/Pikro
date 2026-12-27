@@ -137,7 +137,7 @@ public class ControlViewModel : ReactiveObject
         OnToggleAnalysisView = ReactiveCommand.Create(Main.ToggleAnalysisView);
 
         // 监听当前文件变化，通知 EXIF 数据更新
-        Main.WhenAnyValue(vm => vm.CurrentFile)
+        Main.ObserveProperty(nameof(MainViewModel.CurrentFile), static vm => vm.CurrentFile)
             .Subscribe(currentFile =>
             {
                 this.RaisePropertyChanged(nameof(CurrentExifData));
@@ -168,14 +168,14 @@ public class ControlViewModel : ReactiveObject
                 }
             });
 
-        this.WhenAnyValue(vm => vm.CurrentExifData)
+        this.ObserveProperty(nameof(CurrentExifData), static vm => vm.CurrentExifData)
             .Subscribe(_ => UpdateEnabledExifItems());
         
         // 监听设置变化
-        Main.Settings.WhenAnyValue(s => s.ShowRating)
+        Main.Settings.ObserveProperty(nameof(SettingsViewModel.ShowRating), static s => s.ShowRating)
             .Subscribe(_ => this.RaisePropertyChanged(nameof(ShowRating)));
             
-        Main.Settings.WhenAnyValue(s => s.SafeSetRating)
+        Main.Settings.ObserveProperty(nameof(SettingsViewModel.SafeSetRating), static s => s.SafeSetRating)
             .Subscribe(_ => this.RaisePropertyChanged(nameof(SafeSetRating)));
 
         // 使用具名本地函数，以便在集合变化时正确地订阅/取消订阅新增项目
@@ -202,7 +202,7 @@ public class ControlViewModel : ReactiveObject
         // 监听 EXIF 显示设置变化：直接订阅 SettingsVM.EnabledExifItems 属性
         // （SettingsVM 在 UpdateEnabledExifItems() 中通过 RaiseAndSetIfChanged 更新缓存后才通知，
         //   避免 ControlVM 先于 UpdateEnabledExifItems 读到旧缓存导致"滞后一次"的问题）
-        Main.Settings.WhenAnyValue(s => s.EnabledExifItems)
+        Main.Settings.ObserveProperty(nameof(SettingsViewModel.EnabledExifItems), static s => s.EnabledExifItems)
             .Subscribe(_ => UpdateEnabledExifItems());
 
         UpdateEnabledExifItems();

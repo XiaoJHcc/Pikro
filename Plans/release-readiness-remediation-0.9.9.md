@@ -56,7 +56,7 @@
 
 - 正式版将平台适配层的解码、存储、评分与异常送到 `AppLog`。参数值与异常链在写私有滚动文件和平台桥之前脱敏。Android 尚未装配时的崩溃兜底只输出固定阶段、异常类型和错误码。WinUI 首次异常钩子与独立启动文件仅编入诊断构建，iOS 启动里程碑不再复制命令行。此次不清理历史版本产生的文件。
 - [Windows 与 Android 程序集](../artifacts/acceptance/native-log-apple/native-il.log)及 Mac 与 iOS 模拟器共 8 份正式版头工程 DLL 均通过 `--check-native-logs`。用 [Windows Debug 反例](../artifacts/acceptance/native-log-apple/native-il-debug-negative.log)确认门禁能检出控制台输出、首次异常钩子和直接追加文本。共享契约用合成客户名、路径、启动参数与嵌套异常验证文件与平台桥，另验正式版跳过诊断参数求值。门禁覆盖托管代码，不拦截系统或第三方原生库自行发出的诊断。Windows 验收时 FFmpeg 在硬解回落时输出了设备格式错误，未见夹具路径。
-- 标准版与 AI 版的 Debug 和 Release 均通过 Windows 构建、Android `Compile`、macOS 构建和 iOS 模拟器构建。Windows 与 Android 均为 0 警告。Apple Release 有 ILLink 裁剪警告，Mac 两版分别为 57、59 条，iOS 模拟器为 129、131 条。其中标准版 25 条、AI 版 26 条来自共享 ViewModel 调用 ReactiveUI 的 `WhenAnyValue`（IL2026）。其余为第三方和系统库 IL2026、IL2104。本轮方向修复前后警告集合相同。需用实际裁剪后的发布构建验证订阅和状态刷新。模拟器构建遇到签名时间戳偏差，重试使用 `-p:CodesignDisableTimestamp=true`，未更改发布配置。
+- 标准版与 AI 版的 Debug 和 Release 均通过 Windows 构建、Android `Compile`、macOS 构建和 iOS 模拟器构建。Windows 与 Android 均为 0 警告。方向修复阶段的 Apple Release 裁剪警告基线为 Mac 两版 57、59 条，iOS 模拟器 129、131 条。其中标准版 25 条、AI 版 26 条来自共享 ViewModel 调用 ReactiveUI 的 `WhenAnyValue`（IL2026）。后续核验见下文。
 - Windows Release 共享契约为[标准版 4,877 项](../artifacts/acceptance/native-log-apple/final-core-standard.log)、[AI 版 4,962 项](../artifacts/acceptance/native-log-apple/final-core-ai.log)通过，各跳过 2 项。Mac 为标准版 4,884 项、AI 版 4,969 项通过，各跳过 5 项 Windows 路径检查。四轮均 0 失败。Mac 验证了 APFS 实际路径拼写、Unicode 等价身份和活动 WAL 在线迁移后回收旧库。
 - 方向修复前，Windows 原生冒烟[标准版 62 项](../artifacts/acceptance/native-log-apple/final-win-standard-smoke/checks.json)、[AI 版 65 项](../artifacts/acceptance/native-log-apple/final-win-ai-smoke/checks.json)通过。方向修复后，两版各通过 26 项色彩、3 项评分，物理显示器校色边界保留。桌面使用中复跑完整冒烟，[标准版](../artifacts/acceptance/native-log-apple/v5-win-standard-smoke/checks.json)在标题栏屏幕取色处失败（实测 `#511C00`，目标 `#323232`），[AI 版](../artifacts/acceptance/native-log-apple/v5-win-ai-smoke/checks.json)在小键盘 3 星映射处失败。两项分别依赖合成屏幕读数和实时修饰键。需在独占桌面复测，尚未判定失败原因。共享 HEIF 工具的 `selftest`、`e2e`、`smoke` 和 `read` 通过。
 
@@ -68,9 +68,26 @@
 - 三端 Metal 纹理套件各通过 16 项。Mac 两张 Sony ARW 的全图、代理、ImageIO 回退和方向核对通过，输入 25 项、故障注入 8 项和本地化通过。iPhone 与 iPad 模拟器各通过 RAW 调度 8 项、存储 7 项。存储测试对真实沙盒执行写入、同名拒绝及取消清理，用替身检查系统授权 URL 的传递和成对释放。iPhone 模拟器 AI 版完成 384 维 CPU 推理。
 - Mac 标准版完整 JPEG 和 RAW 冒烟通过 38 和 16 项，设置和工具专项通过。评分验收先在临时目录复制照片，选不同于原值的星级写入并重读，另验已有 XMP 侧车。运行前后 14 份仓内素材及对应的 14 份输入副本 SHA-256 均未改变。
 - iPhone、iPad 模拟器标准版默认布局主图各通过 13 项，故障各 9 项，分析栏分别通过 18 和 19 项。小图按实际视口生成，代理与全图热替换检查锁定同一缩放目标。分析栏打开会请求原图，原图即时 CV 可入库，禁用后重开能读回。增强图即时 CV 只在内存，代理与顶替预览禁写由共享契约检查。
-- AI 批处理按内存阈值注入 Caution 和 Warning，Mac CoreML 和 iPhone 模拟器 CPU 在 8 组样本上均完成 CLS、patch 与 CV 写入，每组仅通知一次。Mac 进程占用从 528 MiB 升至峰值 2,981 MiB，结束采样为 2,619 MiB，峰值预留 243 MiB。模拟器相应进程采样为 86、518、264 MiB。两者执行后端不同，单次短测不能判断泄漏，需连续批次分离模型首次加载成本及稳态占用。
+- AI 批处理按内存阈值注入 Caution 和 Warning，Mac CoreML 和 iPhone 模拟器 CPU 在 8 组样本上均完成 CLS、patch 与 CV 写入，每组仅通知一次。Mac 进程占用从 528 MiB 升至峰值 2,981 MiB，结束采样为 2,619 MiB，峰值预留 243 MiB。模拟器相应进程采样为 86、518、264 MiB。两者执行后端不同，连续批次另测。
 
 Apple 证据放在 XJH-M5 隔离工作区的本轮报告根。评分、设置、故障与 AI 批处理见 `v3/`，冒烟、工具、输入完整性和读屏入口复测见 `v4/`，方向修复前后、色卡、RAW、分析、双版契约与最终构建日志见 `v5/`。
+
+### Apple Release 裁剪与运行复核
+
+基于 `993517bf`，Mac arm64 与 iOS 模拟器 arm64 分别构建正常 Release 和带验收入口的独立包。共 8 个应用通过 [codesign 严格校验与素材复核](../artifacts/acceptance/apple-final/logs/checked.log)。模拟器运行库签名出现 182 秒时钟偏差，重试显式传入 `--timestamp=none` 做本机临时签名。发布配置、链接器保留规则和警告策略保持原样。此项不覆盖真机签名或商店归档。
+
+- 共享层用静态取值函数与属性通知替代 26 处表达式反射观察，保持初值、去重、组合、切图与调用方指定调度的语义。主屏、列表、相似面板与设置释放时解除相关订阅。Mac 标准版与 AI 版分别余 31、32 条 ILLink 警告，iOS 模拟器余 104、105 条，均来自依赖及系统库。四份正式头程序集通过[原生日志检查](../artifacts/acceptance/apple-final/logs/native-log-check.log)。
+- Mac 使用 partial，iOS 使用 SdkOnly，并显式保留共享程序集。两个平台同版的[构建、链接与包内共享 DLL](../artifacts/acceptance/apple-final/logs/formal-assemblies.log)逐字节一致。用包内 DLL 替换隔离契约程序的共享程序集后，[标准版 4,919 项](../artifacts/acceptance/apple-final/logs/linked-standard.log)、[AI 版 5,016 项](../artifacts/acceptance/apple-final/logs/linked-ai.log)通过，各跳过 5 项 Windows 路径检查。结论仅适用于现行裁剪策略。
+- 原生运行使用独立验收包。iPhone 标准版主图、评分、分析通过 13、36、19 项，iPad AI 版对应 13、31、18 项，另通过相似聚类 10 项、384 维 CPU 推理与 8 组批量写入。Mac 标准版输入 25 项、故障 8 项、JPEG 与 ARW 评分回读通过，AI 版 CoreML 通过 8 组批量写入。仓内 18 份素材校验一致。
+- Mac 分析验收原先在同一张原图上依次切换即时计算开关，要求关闭后显示未提取。两版的隔离库都已有对应的 1,200 × 800 CV 记录。按 AI-03 和 EDITION-03，增强图用来验证独立计算和内存隔离，原图另验尺寸、规格与写库，清空瓦片和内存缓存后关闭计算重读。[标准版](../artifacts/acceptance/apple-final/mac/standard-analysis-functional-cv/artifacts/acceptance/native-p2-acceptance/native-analysis-checks.txt)和 [AI 版](../artifacts/acceptance/apple-final/mac/ai-analysis-functional-activity/artifacts/acceptance/native-p2-acceptance/native-analysis-checks.txt)均通过。此次调整只涉及验收用例。
+- 本机处于锁屏状态。原套件系统窗口捕获失败，SwiftUI 回退图只有背景。独立诊断副本排除依赖窗口合成器的检查后，两版设置、分析和 AI 相似面板的功能断言通过。工具栏命中正确的星级按钮，投递鼠标事件后[等待 3 星写回超时](../artifacts/acceptance/apple-final/mac/standard-toolbar-functional-fixtures/artifacts/acceptance/native-p2-acceptance/native-smoke-error.txt)，原因未定。原版截图和真实指针链路均保留待验。
+
+### Mac AI 批处理与内存
+
+- 对同一份 86,594,677 字节的模型连续读取三次。可寻址流按剩余长度一次分配并读满，单次读取的当前线程累计分配中位数由 [338.58 MiB](../artifacts/acceptance/apple-audit/pre-read.log) 降至 [82.58 MiB](../artifacts/acceptance/apple-audit/post-read.log)，字节完全一致。批量会话在读取前申请许可，不可寻址流仍需读完再计量。预热期间注入 [Warning](../artifacts/acceptance/apple-audit/post-warn.log) 与 [Critical](../artifacts/acceptance/apple-audit/post-critical.log) 后会话都被卸载，预算恢复后重新建立。
+- 加速器注册或会话构造失败时使用独立选项和同一份模型重试一次 CPU。取消、内存不足、准入拒绝和调度异常保留原错误。用不支持动态输入维度的 [CoreML MLProgram 配置](../artifacts/acceptance/apple-audit/post-mlprogram.log)复现构造失败，回退后 12 张夹具的 CLS 和 patch 输出与 CPU 对照逐字节相同。实验性固定批次 MLProgram 热推理更快，首次建会话约 20.9 秒，持久缓存另占约 389 MiB。产品继续使用现有 CoreML 配置。
+- 用同一 JPEG 的独立指纹副本，每批 8 组。[常规 30 批](../artifacts/acceptance/apple-final/mac/ai-measure-long-normal-30/artifacts/acceptance/native-p2-acceptance/native-batch-memory-long-normal.txt)共 240 组，CLS、patch、CV 全部写入，进度每组一次。全程只建 1 个会话，批末预留均归零。进程峰值 3,535.6 MiB，第 30 批结束 3,038.3 MiB，显式卸载后 1,986.8 MiB，诊断 GC 后 1,930.8 MiB，其中托管堆约 129 MiB。批末占用有回落，样本不足以排除长期泄漏。另做 [6 批压力测试](../artifacts/acceptance/apple-final/mac/ai-measure-pressure-6/artifacts/acceptance/native-p2-acceptance/native-batch-memory-pressure.txt)，每批从 Caution 升到 Warning，结束并显式卸载后共创建和释放各 7 次。模型加载分配的下降不能推导为进程峰值同比下降。
+- 锁屏下[独立复测](../artifacts/acceptance/apple-final/mac/ai-measure-solo-normal-16/artifacts/acceptance/native-p2-acceptance/native-batch-memory-solo-normal.txt)约 30 秒后明显降速。按 Apple 的[用户发起活动语义](https://developer.apple.com/documentation/foundation/processinfo/activityoptions/userinitiatedallowingidlesystemsleep)，只在用户明确启动整批提取时登记活动，允许系统空闲休眠，提取结束或窗口释放时归还。[同机 20 批对照](../artifacts/acceptance/apple-final/mac/ai-measure-activity-normal-20/artifacts/acceptance/native-p2-acceptance/native-batch-memory-activity-normal.txt)第 13 到 16 批耗时中位数由每批 12.78 秒降至 2.23 秒，峰值仍为 3,679.7 MiB。[实际提取命令](../artifacts/acceptance/apple-final/mac/ai-similarity-live/run.log)启动后立即收起面板，128 组用时 40.1 秒，三类结果各 128 条，任务结束活动已释放。以上均为本机合成负载，尚未覆盖真实混合图库。
 
 ### UI 行为报审
 
@@ -127,7 +144,7 @@ R2 新增的重点确定性回归（全部包含在上述双版 `CoreContractChe
 
 ## 未闭环、未验项与保留待验范围
 
-- **发布前复核**。独占 Windows 桌面重跑双版原生冒烟。Apple 裁剪发布构建核对 ReactiveUI 订阅，Mac AI 版以多批次采样确认内存稳态。HEIF 内嵌小图需使用带 `thmb` 的实拍样本。
+- **发布前复核**。独占 Windows 桌面重跑双版原生冒烟。Mac 在解锁且可捕获窗口的桌面复核设置重绘、分析、相似面板和工具栏指针评分。Mac AI 版需在低内存设备与真实混合图库复核 CoreML 高占用、长批次耗电和卸载后的常驻开销。HEIF 内嵌小图需使用带 `thmb` 的实拍样本。
 - **无本机运行/真机条件的未验项（明确未验）**：
   - **macOS / iOS / iPadOS**。Mac 当前卷不区分大小写，大小写敏感卷、外置盘、跨屏和多进程长事务仍需专项验证。iOS 与 iPadOS 仍需真机验证 Files 和第三方文件提供器的实际授权、后台执行时间耗尽、内存压力终止及恢复。
   - **Android 真机/模拟器**：本机无连接设备，仅完成双版 `Compile` 与共享层行为镜像回归；同进程 Activity 销毁重进（同 PID）、真实 SAF Provider（含不透明 documentId 已知父目录、大小写敏感卷、访问撤权与非原子新建拒绝）、慢介质、息屏退后台与低内存真机仍待实体机签收。

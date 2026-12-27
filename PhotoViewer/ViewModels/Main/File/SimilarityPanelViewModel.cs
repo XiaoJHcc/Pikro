@@ -3,6 +3,7 @@ using PhotoViewer.Core.Diagnostics;
 using ReactiveUI;
 using System;
 using System.Collections.Generic;
+using System.Reactive.Disposables;
 using System.Linq;
 using System.Reactive.Linq;
 using System.Threading;
@@ -35,6 +36,7 @@ public class SimilarityPanelViewModel : ReactiveObject, IDisposable
     private readonly ThumbnailListViewModel _thumbnailList;
     private readonly IFolderSource _folder;
     private readonly FolderFeatureIndexSession _session;
+    private readonly CompositeDisposable _subscriptions = new();
 
     private CancellationTokenSource? _computeCts;
     private bool _disposed;
@@ -204,11 +206,11 @@ public class SimilarityPanelViewModel : ReactiveObject, IDisposable
         _session.StateChanged += OnIndexStateChanged;
         _session.RunCompleted += OnIndexRunCompleted;
 
-        _host.IsRowLayoutChanged
-            .Subscribe(_ => this.RaisePropertyChanged(nameof(IsRowLayout)));
+        _subscriptions.Add(_host.IsRowLayoutChanged
+            .Subscribe(_ => this.RaisePropertyChanged(nameof(IsRowLayout))));
 
         // 切图只在面板展开且可见时重算;关闭状态下仅记住锚点,不触发任何解码或推理。
-        _host.CurrentFileChanged
+        _subscriptions.Add(_host.CurrentFileChanged
             .Subscribe(file =>
             {
                 if (_suppressNextRecompute)
@@ -218,7 +220,7 @@ public class SimilarityPanelViewModel : ReactiveObject, IDisposable
                 }
                 _anchorFile = file;
                 if (IsPanelVisible) _ = RecomputeAsync(file);
-            });
+            }));
 
         // 候选池来自主缩略图列表的 FilteredFiles(已应用同名分组与筛选);
         // 列表整体替换时(开关分组、改筛选、切文件夹)同步重算,避免相似面板出现"被合并掉的伴侣文件"或"自身的另一格式"。
@@ -226,30 +228,33 @@ public class SimilarityPanelViewModel : ReactiveObject, IDisposable
         _thumbnailList.FilterProjectionChanged += OnFilterProjectionChanged;
 
         // 设置变化（阈值 / 最多数量）即时重算当前列表。
-        _host.Settings.WhenAnyValue(x => x.SimilarityThreshold, x => x.SimilarityMaxResults)
+        _subscriptions.Add(_host.Settings.ObserveProperties(
+                nameof(SettingsViewModel.SimilarityThreshold), static x => x.SimilarityThreshold,
+                nameof(SettingsViewModel.SimilarityMaxResults), static x => x.SimilarityMaxResults)
             .Skip(1)
             .Throttle(TimeSpan.FromMilliseconds(DesignTokens.MotionSimParamsThrottle))
             .ObserveOn(UiDispatcher.MainThreadScheduler)
-            .Subscribe(tuple => { if (IsPanelVisible) _ = RecomputeAsync(_anchorFile); });
+            .Subscribe(tuple => { if (IsPanelVisible) _ = RecomputeAsync(_anchorFile); }));
 
         // 面板展开/收起与文件栏显隐都由可见性变化统一处理(展开即按当前图重算并统计)。
-        _host.Settings.PropertyChanged += (_, args) =>
-        {
-            if (args.PropertyName == nameof(SettingsViewModel.SimilarityPanelExpanded))
-                OnPanelVisibilityChanged();
-        };
+        _subscriptions.Add(_host.Settings.ObserveProperty(
+                nameof(SettingsViewModel.SimilarityPanelExpanded), static x => x.SimilarityPanelExpanded)
+            .Skip(1)
+            .Subscribe(_ => OnPanelVisibilityChanged()));
 
-        _host.ThumbnailViewVisibilityChanged
-            .Subscribe(_ => OnPanelVisibilityChanged());
+        _subscriptions.Add(_host.ThumbnailViewVisibilityChanged
+            .Subscribe(_ => OnPanelVisibilityChanged()));
 
         // 目录变化:先让在途统计失效(不得提交旧目录),面板可见时立刻重扫。
-        _folder.AllFilesChanged += () =>
-        {
-            if (IsPanelVisible)
-                _ = EvaluateUnindexedAsync(invalidate: true);
-            else
-                _session.InvalidateCoverage();
-        };
+        _folder.AllFilesChanged += OnAllFilesChanged;
+    }
+
+    private void OnAllFilesChanged()
+    {
+        if (IsPanelVisible)
+            _ = EvaluateUnindexedAsync(invalidate: true);
+        else
+            _session.InvalidateCoverage();
     }
 
     private void OnFilterProjectionChanged()
@@ -266,6 +271,10 @@ public class SimilarityPanelViewModel : ReactiveObject, IDisposable
         if (_disposed) return;
         _disposed = true;
         _thumbnailList.FilterProjectionChanged -= OnFilterProjectionChanged;
+        _folder.AllFilesChanged -= OnAllFilesChanged;
+        _subscriptions.Dispose();
+        _session.StateChanged -= OnIndexStateChanged;
+        _session.RunCompleted -= OnIndexRunCompleted;
 
         _computeCts?.Cancel();
         _computeCts = null;

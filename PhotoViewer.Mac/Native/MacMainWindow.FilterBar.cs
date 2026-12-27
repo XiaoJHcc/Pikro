@@ -553,9 +553,35 @@ public sealed partial class MacMainWindow
             or nameof(FilterBarViewModel.RatingFilterLabel)) Layout();
     });
 #if PHOTOVIEWER_DINO
-    /// <summary>项目数与停靠区内容变化时重算行布局面板宽度。</summary>
+    private NSObject? _indexingActivity;
+
+#if DEBUG || PHOTOVIEWER_ACCEPTANCE
+    internal bool HasIndexingActivity => _indexingActivity != null;
+#endif
+
+    /// <summary>只有用户发起的整批提取需要在窗口被遮挡时继续推进。允许系统按空闲策略休眠。</summary>
+    private void SetIndexingActivity(bool running)
+    {
+        if (running)
+        {
+            // macOS SDK 的 NSActivityUserInitiatedAllowingIdleSystemSleep 在 .NET 绑定中没有单独枚举项。
+            _indexingActivity ??= NSProcessInfo.ProcessInfo.BeginActivity(
+                NSActivityOptions.UserInitiated & ~NSActivityOptions.IdleSystemSleepDisabled,
+                "Index selected photos");
+        }
+        else if (_indexingActivity is { } activity)
+        {
+            _indexingActivity = null;
+            NSProcessInfo.ProcessInfo.EndActivity(activity);
+            activity.Dispose();
+        }
+    }
+
+    /// <summary>批量状态由会话在 UI 线程提交，面板收起与切换目录均不结束提取。</summary>
     private void OnSimilarityPanelChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (args.PropertyName == nameof(SimilarityPanelViewModel.IsStateIndexing))
+            SetIndexingActivity(_main.FileVM.SimilarityPanel.IsStateIndexing);
         if (args.PropertyName is nameof(SimilarityPanelViewModel.HasItems) or nameof(SimilarityPanelViewModel.SimilarItems)
             or nameof(SimilarityPanelViewModel.UnindexedCount) or nameof(SimilarityPanelViewModel.ShowActionArea)
             or nameof(SimilarityPanelViewModel.ShowActionAreaError))

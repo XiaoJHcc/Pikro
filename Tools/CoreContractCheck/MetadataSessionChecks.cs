@@ -940,7 +940,7 @@ internal static class MetadataSessionChecks
             => inner.OpenRandomAccessAsync(mode, cancellationToken);
     }
 
-    private sealed class GatedFileRef(IFileRef inner, Task gate) : IFileRef
+    internal sealed class GatedFileRef(IFileRef inner, Task gate) : IFileRef
     {
         public string Name => inner.Name;
         public Uri Path => inner.Path;

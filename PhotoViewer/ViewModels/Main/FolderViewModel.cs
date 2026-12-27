@@ -40,9 +40,9 @@ public partial class FolderViewModel : ReactiveObject, IDisposable, IFolderSourc
 
     // ── IFolderSource 端口：文件栏子视图模型只经这些成员读取本 VM ──
 
-    IObservable<string> IFolderSource.FolderNameChanged => _loadState.WhenAnyValue(x => x.FolderName);
+    IObservable<string> IFolderSource.FolderNameChanged => _loadState.ObserveProperty(nameof(FolderLoadStateProjection.FolderName), static x => x.FolderName);
 
-    IObservable<bool> IFolderSource.RatingsLoadedChanged => _loadState.WhenAnyValue(x => x.AreRatingsLoaded);
+    IObservable<bool> IFolderSource.RatingsLoadedChanged => _loadState.ObserveProperty(nameof(FolderLoadStateProjection.AreRatingsLoaded), static x => x.AreRatingsLoaded);
 
     string IFolderSource.FolderName => FolderName;
 
@@ -93,7 +93,7 @@ public partial class FolderViewModel : ReactiveObject, IDisposable, IFolderSourc
     internal FolderViewModel(IFolderHost host)
     {
         _host = host;
-        // 状态投影是唯一持有者：转发对象自身的变更通知，外部绑定与 WhenAnyValue 仍观察本 VM。
+        // 状态投影是唯一持有者：转发对象自身的变更通知，外部绑定与属性观察仍观察本 VM。
         _loadState.PropertyChanged += (_, args) => this.RaisePropertyChanged(args.PropertyName);
     }
 
