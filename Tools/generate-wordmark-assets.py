@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import math
 import re
 import xml.etree.ElementTree as ET
@@ -30,12 +31,12 @@ RENDERED_ICON = ROOT / "Assets/icon-rendered.png"
 TARGET_CS = ROOT / "PhotoViewer/Core/Design/BrandWordmark.g.cs"
 TARGET_WEB = ROOT / "PhotoViewer.Web/src/wordmark.g.js"
 IOS_RESOURCES = ROOT / "PhotoViewer.iOS/Resources"
+IOS_SPLASH_ASSETS = ROOT / "PhotoViewer.iOS/SplashAssets"
 ANDROID_RESOURCES = ROOT / "PhotoViewer.Android/Resources"
 ANDROID_SPLASH_ASSETS = ROOT / "PhotoViewer.Android/SplashAssets"
 
 # 主屏与启动屏文字 Logo 基准色：color.text.primary (#EEEEEE)
 WORDMARK_HEX = "#EEEEEE"
-WORDMARK_RGB = (0xEE, 0xEE, 0xEE)
 
 # iOS 启动屏基准高度（pt）：标准版与 AI 版字形视觉高度保持一致
 IOS_LAUNCH_HEIGHT_PT = 34.0
@@ -223,97 +224,29 @@ def commands_to_svg_d(
     return " ".join(parts)
 
 
-def rasterize_wordmark_png(
-    wordmark: ParsedWordmark,
-    target_height_px: int,
-    rgb: tuple[int, int, int] = WORDMARK_RGB,
-    supersample: int = 4,
-) -> bytes:
-    """使用精确 nonzero 绕数扫描线 + 超采样将矢量文字 Logo 光栅化为带标准 sRGB 标签的透明底 PNG。"""
-    scale_final = target_height_px / wordmark.height
-    target_width_px = max(1, round(wordmark.width * scale_final))
-
-    # 留 1px 抗锯齿外边，避免边缘采样被画布截断。
-    pad = 1
-    out_w = target_width_px + pad * 2
-    out_h = target_height_px + pad * 2
-    ss_w = out_w * supersample
-    ss_h = out_h * supersample
-    scale = scale_final * supersample
-    off = pad * supersample
-
-    # 将每个子路径离散为有向边 (x0, y0, x1, y1)
-    edges: list[tuple[float, float, float, float]] = []
-    curve_steps = 28
-    for cmds in wordmark.paths:
-        sx = sy = cx = cy = 0.0
-        for cmd in cmds:
-            if cmd.op == "M":
-                sx = cx = cmd.coords[0] * scale + off
-                sy = cy = cmd.coords[1] * scale + off
-            elif cmd.op == "L":
-                nx = cmd.coords[0] * scale + off
-                ny = cmd.coords[1] * scale + off
-                if ny != cy:
-                    edges.append((cx, cy, nx, ny))
-                cx, cy = nx, ny
-            elif cmd.op == "C":
-                x1 = cmd.coords[0] * scale + off
-                y1 = cmd.coords[1] * scale + off
-                x2 = cmd.coords[2] * scale + off
-                y2 = cmd.coords[3] * scale + off
-                x3 = cmd.coords[4] * scale + off
-                y3 = cmd.coords[5] * scale + off
-                px, py = cx, cy
-                for step in range(1, curve_steps + 1):
-                    t = step / curve_steps
-                    mt = 1.0 - t
-                    nx = (mt**3) * cx + 3.0 * (mt**2) * t * x1 + 3.0 * mt * (t**2) * x2 + (t**3) * x3
-                    ny = (mt**3) * cy + 3.0 * (mt**2) * t * y1 + 3.0 * mt * (t**2) * y2 + (t**3) * y3
-                    if ny != py:
-                        edges.append((px, py, nx, ny))
-                    px, py = nx, ny
-                cx, cy = x3, y3
-            elif cmd.op == "Z":
-                if sy != cy:
-                    edges.append((cx, cy, sx, sy))
-                cx, cy = sx, sy
-
-    # 预处理每条边为 (ymin, ymax, x_at_ymin, inv_slope, dir)
-    scan_edges: list[tuple[float, float, float, float, int]] = []
-    for x0, y0, x1, y1 in edges:
-        if y0 < y1:
-            scan_edges.append((y0, y1, x0, (x1 - x0) / (y1 - y0), 1))
-        else:
-            scan_edges.append((y1, y0, x1, (x0 - x1) / (y0 - y1), -1))
-
-    alpha_ss = bytearray(ss_w * ss_h)
-    for y in range(ss_h):
-        sample_y = y + 0.5
-        hits: list[tuple[float, int]] = []
-        for ymin, ymax, x_start, inv_slope, direction in scan_edges:
-            if ymin <= sample_y < ymax:
-                hits.append((x_start + (sample_y - ymin) * inv_slope, direction))
-        if not hits:
-            continue
-        hits.sort(key=lambda item: item[0])
-        winding = 0
-        row_offset = y * ss_w
-        prev_x = 0.0
-        for hx, direction in hits:
-            if winding != 0:
-                x_from = max(0, int(math.ceil(prev_x - 0.5)))
-                x_to = min(ss_w, int(math.ceil(hx - 0.5)))
-                if x_to > x_from:
-                    alpha_ss[row_offset + x_from : row_offset + x_to] = b"\xff" * (x_to - x_from)
-            winding += direction
-            prev_x = hx
-
-    mask_ss = Image.frombytes("L", (ss_w, ss_h), bytes(alpha_ss))
-    mask = mask_ss.resize((out_w, out_h), Image.Resampling.LANCZOS)
-    rgba = Image.new("RGBA", (out_w, out_h), (*rgb, 0))
-    rgba.putalpha(mask)
-    return png_bytes(rgba)
+def render_ios_launch_catalog(edition: str, wm: ParsedWordmark) -> dict[Path, bytes]:
+    """为 LaunchScreen.xib 生成同名、按发行版隔离的单倍率矢量图像集。"""
+    catalog = IOS_SPLASH_ASSETS / f"{edition}.xcassets"
+    imageset = catalog / "LaunchWordmark.imageset"
+    info = {"author": "xcode", "version": 1}
+    contents = {
+        "images": [{"idiom": "universal", "filename": "LaunchWordmark.svg"}],
+        "info": info,
+        "properties": {"preserves-vector-representation": True},
+    }
+    width = IOS_LAUNCH_HEIGHT_PT * wm.width / wm.height
+    paths = "\n".join(f'  <path d="{commands_to_svg_d(path)}"/>' for path in wm.paths)
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        f'width="{format_num(width)}" height="{format_num(IOS_LAUNCH_HEIGHT_PT)}" '
+        f'viewBox="0 0 {format_num(wm.width)} {format_num(wm.height)}" fill="{WORDMARK_HEX}">\n'
+        f'{paths}\n</svg>\n'
+    )
+    return {
+        catalog / "Contents.json": (json.dumps({"info": info}, indent=2) + "\n").encode(),
+        imageset / "Contents.json": (json.dumps(contents, indent=2) + "\n").encode(),
+        imageset / "LaunchWordmark.svg": svg.encode(),
+    }
 
 
 def png_bytes(image: Image.Image) -> bytes:
@@ -546,19 +479,8 @@ def build_assets() -> dict[Path, bytes]:
     assets: dict[Path, bytes] = {
         TARGET_CS: render_cs(standard, ai),
         TARGET_WEB: render_web_js(standard, ai),
-        # iOS Splash Screen PNG（@2x / @3x，分版打包，标准 sRGB）
-        IOS_RESOURCES / "LaunchWordmark-standard@2x.png": rasterize_wordmark_png(
-            standard, round(IOS_LAUNCH_HEIGHT_PT * 2)
-        ),
-        IOS_RESOURCES / "LaunchWordmark-standard@3x.png": rasterize_wordmark_png(
-            standard, round(IOS_LAUNCH_HEIGHT_PT * 3)
-        ),
-        IOS_RESOURCES / "LaunchWordmark-ai@2x.png": rasterize_wordmark_png(
-            ai, round(IOS_LAUNCH_HEIGHT_PT * 2)
-        ),
-        IOS_RESOURCES / "LaunchWordmark-ai@3x.png": rasterize_wordmark_png(
-            ai, round(IOS_LAUNCH_HEIGHT_PT * 3)
-        ),
+        **render_ios_launch_catalog("standard", standard),
+        **render_ios_launch_catalog("ai", ai),
         # iOS 关于页应用图标（80pt @2x / @3x）
         IOS_RESOURCES / "AboutAppIcon@2x.png": load_srgb_icon(IOS_ABOUT_ICON_PT * 2),
         IOS_RESOURCES / "AboutAppIcon@3x.png": load_srgb_icon(IOS_ABOUT_ICON_PT * 3),

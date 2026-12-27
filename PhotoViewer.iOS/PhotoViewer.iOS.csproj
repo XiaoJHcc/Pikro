@@ -33,18 +33,19 @@
         <AutomaticProvisioning>true</AutomaticProvisioning>
     </PropertyGroup>
 
-    <!--
-      iOS / iPadOS 26+ 原生分层应用图标：
-      与 macOS 共用 PhotoViewer.Apple/AppIcon.icon（Icon Composer 规范），构建时经 xcrun actool
-      按真机/模拟器平台编译成 Assets.car 与回落图标并落入 .app 根目录，在签名之前完成。
-    -->
+    <!-- STATE-01：分版启动字标与共享分层应用图标由同一次 actool 编译，避免覆盖 Assets.car。 -->
+    <PropertyGroup>
+        <_LaunchCatalog>$(MSBuildProjectDirectory)/SplashAssets/$(PhotoViewerEdition).xcassets</_LaunchCatalog>
+    </PropertyGroup>
     <ItemGroup>
-        <_AppIconInputs Include="$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/icon.json" />
-        <_AppIconInputs Include="$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/Assets/*" />
+        <ImageAsset Remove="SplashAssets/**/*.xcassets/**/*" />
+        <_AssetCatalogInputs Include="$(_LaunchCatalog)/**/*" />
+        <_AssetCatalogInputs Include="$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/icon.json" />
+        <_AssetCatalogInputs Include="$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/Assets/*" />
     </ItemGroup>
-    <Target Name="_CompileAppIcon"
+    <Target Name="_CompileAssetCatalogs"
             BeforeTargets="_CodesignAppBundle"
-            Inputs="@(_AppIconInputs)"
+            Inputs="@(_AssetCatalogInputs)"
             Outputs="$(AppBundleDir.TrimEnd('/'))/Assets.car;$(AppBundleDir.TrimEnd('/'))/AppIcon60x60@2x.png;$(AppBundleDir.TrimEnd('/'))/AppIcon76x76@2x~ipad.png"
             Condition="$([MSBuild]::IsOSPlatform('osx'))">
         <PropertyGroup>
@@ -55,9 +56,9 @@
             <_ActoolPlatform Condition="'$(SdkPlatform)' == 'iPhoneSimulator' Or $(RuntimeIdentifier.StartsWith('iossimulator'))">iphonesimulator</_ActoolPlatform>
         </PropertyGroup>
         <MakeDir Directories="$(_AppIconOutDir);$(IntermediateOutputPath)" />
-        <Exec Command="xcrun actool &quot;$(_AppIconSource)&quot; --compile &quot;$(_AppIconOutDir)&quot; --output-format human-readable-text --notices --warnings --errors --output-partial-info-plist &quot;$(_AppIconPartialPlist)&quot; --app-icon AppIcon --include-all-app-icons --enable-on-demand-resources NO --development-region en --target-device iphone --target-device ipad --minimum-deployment-target 26.0 --platform $(_ActoolPlatform)"
+        <Exec Command="xcrun actool &quot;$(_AppIconSource)&quot; &quot;$(_LaunchCatalog)&quot; --compile &quot;$(_AppIconOutDir)&quot; --output-format human-readable-text --notices --warnings --errors --output-partial-info-plist &quot;$(_AppIconPartialPlist)&quot; --app-icon AppIcon --include-all-app-icons --enable-on-demand-resources NO --development-region en --target-device iphone --target-device ipad --minimum-deployment-target 26.0 --platform $(_ActoolPlatform)"
               IgnoreExitCode="false" />
-        <Message Importance="high" Text="[应用图标] 编译 PhotoViewer.Apple/AppIcon.icon ($(_ActoolPlatform)) → Assets.car" />
+        <Message Importance="high" Text="[资源目录] 编译 AppIcon 与 $(PhotoViewerEdition) 启动字标 ($(_ActoolPlatform)) → Assets.car" />
     </Target>
 
     <ItemGroup Condition="'$(PhotoViewerEdition)' == 'ai'">
@@ -79,10 +80,7 @@
         <Compile Include="..\PhotoViewer.Shared\**\*.cs" />
         <Using Include="PhotoViewer.Shared" />
         <BundleResource Include="PrivacyInfo.xcprivacy" LogicalName="PrivacyInfo.xcprivacy" />
-        <BundleResource Remove="Resources/LaunchWordmark-*.png" />
         <BundleResource Remove="Resources/AboutAppIcon*.png" />
-        <BundleResource Include="Resources/LaunchWordmark-$(PhotoViewerEdition)@2x.png" LogicalName="LaunchWordmark@2x.png" />
-        <BundleResource Include="Resources/LaunchWordmark-$(PhotoViewerEdition)@3x.png" LogicalName="LaunchWordmark@3x.png" />
         <BundleResource Include="Resources/AboutAppIcon@2x.png" LogicalName="AboutAppIcon@2x.png" />
         <BundleResource Include="Resources/AboutAppIcon@3x.png" LogicalName="AboutAppIcon@3x.png" />
         <LinkDescription Include="Linker.xml" />

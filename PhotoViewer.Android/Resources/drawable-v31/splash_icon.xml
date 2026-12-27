@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- STATE-01：让系统按显示尺寸绘制分版字标，避开静态图标的小位图缓存。无动画轨道，字标保持静止。 -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/splash_wordmark" />
