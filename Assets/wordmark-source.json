@@ -1,0 +1,67 @@
+{
+  "anatomy" : {
+    "iDotHeight" : 255,
+    "iDotOffsetY" : 0,
+    "iDotWidthScale" : 1,
+    "iStemTopOffset" : -120,
+    "kArmTopOffset" : 0,
+    "kBendPosition" : 0.36,
+    "kInnerBendScale" : 1.9000000000000001,
+    "kOuterBendScale" : 2.2,
+    "kUpperWidthDelta" : -8,
+    "kWaistRatio" : 0.5800000000000001,
+    "pBowlBottomRatio" : 0.26,
+    "pInnerLeftCornerRatio" : 0.5,
+    "rInnerRadiusScale" : 1.25
+  },
+  "corners" : {
+    "cornerSmoothness" : 1,
+    "glyphContinuousCorners" : false,
+    "glyphCornerRadius" : 48,
+    "iDotCornerRadius" : 150,
+    "independentIDotRadius" : true,
+    "kNotchRadius" : 0,
+    "kStemFillet" : 24,
+    "pNeckFillet" : 30,
+    "strokeInnerRadius" : 120,
+    "strokeOuterRadius" : 300
+  },
+  "export" : {
+    "fillColor" : [
+      0.29001080989837646,
+      0.6185808777809143,
+      0.9676608443260193,
+      1
+    ],
+    "padding" : 60,
+    "useCurrentColorInSVG" : true
+  },
+  "metrics" : {
+    "ascenderHeight" : 1000,
+    "capBaseline" : 0,
+    "capHeight" : 1000,
+    "lowerBaseline" : 0,
+    "overshoot" : 0,
+    "xHeight" : 766
+  },
+  "slantDeg" : 7,
+  "spacing" : {
+    "kernIK" : 36,
+    "kernKR" : -96,
+    "kernPI" : 14,
+    "kernRO" : -18,
+    "tracking" : 140
+  },
+  "stroke" : {
+    "horizontalRatio" : 0.8500000000000001,
+    "kDiagonalRatio" : 0.8999999999999999,
+    "verticalWidth" : 277
+  },
+  "widths" : {
+    "iScale" : 1,
+    "k" : 1080,
+    "o" : 1090,
+    "p" : 1080,
+    "r" : 889
+  }
+}
