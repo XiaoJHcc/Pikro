@@ -30,7 +30,7 @@ CJK_ASCII_SPACE_RE = re.compile(r"[\u4e00-\u9fff] [A-Za-z0-9%]|[A-Za-z0-9%] [\u4
 CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 STRING_LITERAL_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`(?:\\.|[^`\\])*`')
 LOG_OR_CONTRACT_LINE_RE = re.compile(
-    r"Console\.(?:WriteLine|Error)|Debug\.(?:WriteLine|Assert)|Log\.[A-Za-z]+"
+    r"Console\.(?:WriteLine|Error)|Debug\.(?:WriteLine|Assert)|(?:App)?Log\.[A-Za-z]+|Logger\.Log[A-Za-z]+"
     r"|Argument(?:Null|OutOfRange)?Exception|InvalidOperationException|NotSupportedException"
     r"|throw new (?:Error|TypeError|RangeError)\(|Promise\.reject\(new Error\("
 )

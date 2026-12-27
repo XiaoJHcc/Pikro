@@ -363,6 +363,12 @@ internal sealed partial class WindowsMainWindow
                 Math.Max(0, photo.X), Math.Max(0, photo.Y),
                 Math.Max(0, width - photo.MaxX), Math.Max(0, height - photo.MaxY)));
             Place(_fitOverlay, photo);
+            // STATE-01：窄窗下按适应区可用宽等比缩放首屏文字版 Logo，不超出左右留白。
+            double hintMaxWidth = Math.Max(0, Math.Min(DesignTokens.ImageHintMaxWidth,
+                photo.Width - 2 * DesignTokens.ImageHintInset));
+            var (logoW, logoH) = BrandWordmark.Current.Fit(DesignTokens.ImageHintLogoHeight, hintMaxWidth);
+            _hintWordmark.Width = logoW;
+            _hintWordmark.Height = logoH;
             // 细节预览绿框只画在适应区内:栏位背景在交换链里,XAML 绿框越界会透出在栏位上。
             _highlightLayer.Clip = new RectangleGeometry { Rect = _fitArea };
             UpdateStatusToastWidth();
@@ -818,8 +824,8 @@ internal sealed partial class WindowsMainWindow
         if (startRows)
         {
             var parts = PhotoHintText.EmptyDetailParts(touch: false);
-            _hintTitle.LineHeight = DesignTokens.ImageHintTitleLineHeight;
-            _hintTitle.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+            _hintTitle.Visibility = Visibility.Collapsed;
+            _hintWordmark.Visibility = Visibility.Visible;
             _hintStartPrefix.Text = parts.Prefix;
             _hintStartSeparator.Text = parts.Separator;
             _hintStartSuffix.Text = parts.Suffix;
@@ -828,6 +834,8 @@ internal sealed partial class WindowsMainWindow
         }
         else
         {
+            _hintTitle.Visibility = title.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            _hintWordmark.Visibility = Visibility.Collapsed;
             _hintTitle.LineHeight = 0;
             _hintTitle.LineStackingStrategy = LineStackingStrategy.MaxHeight;
             _hintDetail.Text = detail;

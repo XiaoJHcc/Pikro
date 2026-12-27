@@ -17,6 +17,7 @@ import { analysisGeometry } from "./analysis.js";
 import { similarityGeometry } from "./similarity.js";
 import { approximateTextWidth } from "./text.js";
 import { navigationStyle } from "../navigation.js";
+import { fitWordmark, wordmarkForEdition } from "../../wordmark.g.js";
 
 export { approximateTextWidth } from "./text.js";
 export { resolveScreenForm, normalizeSafeArea } from "./form.js";
@@ -771,14 +772,25 @@ function createOverlays(t, profile, layout, panes, compact) {
         };
     }
 
-    function hintFrames(pane) {
+    function hintFrames(pane, options = null) {
         const width = Math.max(0, Math.min(t("image.hint.maxWidth"), pane.w - 2 * t("image.hint.inset")));
-        const titleHeight = t("image.hint.title.lineHeight");
         const detailHeight = t("image.hint.detail.lineHeight");
+        const x = pane.x + (pane.w - width) / 2;
+        if (options?.wordmark) {
+            const spec = wordmarkForEdition(options.edition);
+            const fit = fitWordmark(spec, t("image.hint.logo.height"), width);
+            const offset = fit.h + t("image.hint.rowGap");
+            const total = offset + detailHeight;
+            const top = pane.y + (pane.h - total) / 2;
+            return {
+                title: { x: x + (width - fit.w) / 2, y: top, w: fit.w, h: fit.h },
+                detail: { x, y: top + offset, w: width, h: detailHeight },
+            };
+        }
+        const titleHeight = t("image.hint.title.lineHeight");
         const offset = titleHeight + t("image.hint.rowGap");
         const total = offset + detailHeight;
         const top = pane.y + (pane.h - total) / 2;
-        const x = pane.x + (pane.w - width) / 2;
         return {
             title: { x, y: top, w: width, h: titleHeight },
             detail: { x, y: top + offset, w: width, h: detailHeight },

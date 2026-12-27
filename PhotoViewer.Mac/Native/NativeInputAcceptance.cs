@@ -35,32 +35,38 @@ internal static class NativeInputAcceptance
         // 1) 各事件类型只读取对应字段并映射到正确手势（回归根因）。
         VerifyGestureMapping(window.Main.Settings, checks);
 
-        // 2) 空首屏结构：提示可见、主图铺满展示区、提示不拦截点击。
+        // 2) 空首屏结构：文字版 Logo 与副标题可见、主图铺满展示区、提示不拦截点击。
         var pane = photo.Superview ?? throw new InvalidOperationException("主图缺少父视图");
         var fields = pane.Subviews.OfType<NSTextField>().ToArray();
         var detail = fields.Single(field => field.StringValue == PhotoHintText.EmptyDesktopDetail);
-        var title = fields.Single(field => field.StringValue == MacProductInfo.DisplayName);
-        if (detail.Hidden || title.Hidden) throw new InvalidOperationException("空首屏主标题或副标题被隐藏");
+        var title = pane.Subviews.OfType<MacWordmarkView>().Single();
+        if (detail.Hidden || title.Hidden) throw new InvalidOperationException("空首屏文字 Logo 或副标题被隐藏");
         var parts = PhotoHintText.EmptyDetailParts(touch: false);
         using var text = detail.AttributedStringValue;
         var separatorColor = text.GetAttribute(NSStringAttributeKey.ForegroundColor, parts.Prefix.Length, out _);
         var leftGap = text.GetAttribute(NSStringAttributeKey.KerningAdjustment, parts.Prefix.Length - 1, out _) as NSNumber;
         var rightGap = text.GetAttribute(NSStringAttributeKey.KerningAdjustment, parts.Prefix.Length, out _) as NSNumber;
-        if (title.TextColor?.IsEqual(MacDesignColors.Argb(DesignTokens.ColorTextPrimary)) != true
+        if (title.FillColor?.IsEqual(MacDesignColors.Argb(DesignTokens.ColorImageHintLogo)) != true
+            || title.AccessibilityLabel != MacProductInfo.DisplayName
             || detail.TextColor?.IsEqual(MacDesignColors.Argb(DesignTokens.ColorTextSecondary)) != true
             || separatorColor?.IsEqual(MacDesignColors.Argb(DesignTokens.ColorTextTertiary)) != true
             || leftGap?.DoubleValue != DesignTokens.ImageHintSeparatorGap || rightGap?.DoubleValue != DesignTokens.ImageHintSeparatorGap)
-            throw new InvalidOperationException("空首屏文字颜色或斜线留白未取共享令牌");
+            throw new InvalidOperationException("空首屏文字 Logo 颜色、标签或斜线留白未取共享令牌");
         if (photo.Frame != pane.Bounds) throw new InvalidOperationException($"主图未铺满展示区域：photo={photo.Frame} pane={pane.Bounds}");
         var fit = photo.FitArea;
         var center = new CGPoint(fit.X + fit.Width / 2, fit.Y + fit.Height / 2);
-        if (title.Frame.Height != DesignTokens.ImageHintTitleLineHeight || detail.Frame.Height != DesignTokens.ImageHintDetailLineHeight
-            || detail.Frame.Y - title.Frame.Bottom != DesignTokens.ImageHintRowGap
+        var (expectedLogoW, expectedLogoH) = BrandWordmark.Current.Fit(
+            DesignTokens.ImageHintLogoHeight,
+            Math.Max(0, Math.Min(DesignTokens.ImageHintMaxWidth, (double)fit.Width - 2 * DesignTokens.ImageHintInset)));
+        if (Math.Abs((double)title.Frame.Width - expectedLogoW) > 0.5
+            || Math.Abs((double)title.Frame.Height - expectedLogoH) > 0.5
+            || detail.Frame.Height != DesignTokens.ImageHintDetailLineHeight
+            || Math.Abs((double)(detail.Frame.Y - title.Frame.Bottom) - DesignTokens.ImageHintRowGap) > 0.5
             || Math.Abs((title.Frame.Top + detail.Frame.Bottom) / 2 - center.Y) > 0.5)
             throw new InvalidOperationException("空首屏两行未按令牌整体居中");
         if (title.HitTest(center) != null || detail.HitTest(center) != null)
             throw new InvalidOperationException("空首屏提示未透传点击");
-        checks.Add("empty state: tokenized text, row geometry and separator, centered and passes clicks through");
+        checks.Add("empty state: tokenized wordmark, row geometry and separator, centered and passes clicks through");
 
         // 3) 键盘路径：默认绑定的方向键必须被主窗口消费。
         var location = photo.ConvertPointToView(center, null);

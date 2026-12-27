@@ -277,6 +277,19 @@ internal sealed class iOSNativeSettingsRootViewController : UITableViewControlle
         // 首页与子页、工具页统一用同一层系统分组背景，sheet 玻璃在各页取到相同材质。
         TableView.BackgroundColor = UIColor.SystemGroupedBackground;
         TableView.CellLayoutMarginsFollowReadableWidth = false;
+
+        // SETTINGS-18：设置首屏最底端居中放置原生液态玻璃「关于」胶囊，点击弹出品牌展示浮层。
+        TableView.TableFooterView = new iOSAboutFooterView(() => iOSAboutViewController.Present(this));
+    }
+
+    public override void ViewDidLayoutSubviews()
+    {
+        base.ViewDidLayoutSubviews();
+        if (TableView.TableFooterView is { } footer && Math.Abs((double)(footer.Frame.Width - TableView.Bounds.Width)) > 0.5)
+        {
+            footer.Frame = new CGRect(0, footer.Frame.Y, TableView.Bounds.Width, footer.Frame.Height);
+            footer.SetNeedsLayout();
+        }
     }
 
     /// <summary>页面被系统或代码关闭时兜底提交：覆盖不经关闭代理的程序化 dismiss，保证会话一定释放。</summary>

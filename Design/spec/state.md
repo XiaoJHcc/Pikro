@@ -5,7 +5,7 @@
 数值令牌：`image.hint.*`、`status.*`、`motion.status.*`（见 [tokens.json](../tokens.json)）；文案令牌见 [copy.md](copy.md) 与 [Design/strings/](../strings/catalog.json)。平台实现与差异见 [platforms.md](../platforms.md)，验收状态见 [status.md](../status.md)。
 
 ## STATE-01 加载提示与延迟 · 必须
-- 首屏空态（OPEN-01）：在主图适应区居中显示两行提示；两行各自水平居中，整块垂直居中。最大宽 `image.hint.maxWidth`，左右各留至少 `image.hint.inset`。标题标准版为「Pikro」、AI 版为「Pikro AI」，使用 `image.hint.title.fontSize`、`image.hint.title.lineHeight`与 `color.text.primary` 的基准色；副标题桌面为「拖拽到此处 / 点击打开文件」，触屏为「点击打开文件夹 / 长按更多功能」，使用 `image.hint.detail.fontSize`、`image.hint.detail.lineHeight`与 `color.text.secondary` 的基准色。两行均为常规字重，字形使用平台字体；行盒间距取 `image.hint.rowGap`。分隔符「/」取 `color.text.tertiary` 的基准色，两侧各留 `image.hint.separator.gap`，由布局留白，不在文案中插入空格。提示层不拦截主图区的点击或拖入。
+- 首屏空态（OPEN-01）：在主图适应区居中显示两行提示；两行各自水平居中，整块垂直居中。最大宽 `image.hint.maxWidth`，左右各留至少 `image.hint.inset`。主标题使用对应发行版的矢量文字版 Logo（标准版取 `Assets/pikro-wordmark.svg`、AI 版取 `Assets/pikro-ai-wordmark.svg`），基准高度取 `image.hint.logo.height`，可用宽不足时按比例等比缩放，填充色取 `color.image.hint.logo` 的柔和半透灰以降低视觉强度，读屏标签为对应产品名（标准版「Pikro」、AI 版「Pikro AI」）；解码失败与加载态标题继续使用平台文字（`image.hint.title.fontSize`、`image.hint.title.lineHeight`）。副标题桌面为「拖拽到此处 / 点击打开文件」，触屏为「点击打开文件夹 / 长按更多功能」，使用 `image.hint.detail.fontSize`、`image.hint.detail.lineHeight`与 `color.text.secondary` 的基准色，常规字重、平台字体；两行间距取 `image.hint.rowGap`。分隔符「/」取 `color.text.tertiary` 的基准色，两侧各留 `image.hint.separator.gap`，由布局留白，不在文案中插入空格。提示层不拦截主图区的点击或拖入。
 - 切图（照片身份变化）到新图上屏之间的延迟只允许下列三种呈现，按延迟能否预知选择，不得用运行时计时临时等待：
 
 | 方案 | 适用 | 表现 |

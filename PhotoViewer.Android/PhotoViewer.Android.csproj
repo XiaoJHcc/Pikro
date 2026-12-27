@@ -74,6 +74,11 @@
         <!-- 业务图标统一使用 Design/icons.json 生成、与 Windows 相同的 Fluent 归一子集。 -->
         <AndroidAsset Include="..\PhotoViewer\Assets\Icons\FluentSystemIcons-*.ttf" Link="Assets\Icons\%(Filename)%(Extension)" />
         <AndroidAsset Include="..\PhotoViewer\Assets\Icons\FluentSystemIcons-LICENSE.txt" Link="Assets\Icons\FluentSystemIcons-LICENSE.txt" />
+        <!-- 移动端 Splash Screen 矢量文字 Logo：按发行版隔离打包（标准版 Pikro / AI 版 Pikro AI）。 -->
+        <AndroidResource Include="SplashAssets\$(PhotoViewerEdition)\drawable\splash_wordmark.xml"
+                         LogicalName="drawable\splash_wordmark.xml" />
+        <AndroidResource Include="SplashAssets\$(PhotoViewerEdition)\drawable\splash_wordmark_legacy.xml"
+                         LogicalName="drawable\splash_wordmark_legacy.xml" />
     </ItemGroup>
 
     <ItemGroup>

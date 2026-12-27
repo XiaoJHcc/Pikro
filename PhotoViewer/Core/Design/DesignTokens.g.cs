@@ -143,6 +143,8 @@ public static class DesignTokens
     public const uint ColorGlassBorderShadow = 0x40000000u;
     /// <summary>color.image.busy.background（color） IMAGE-07：雾天增强“计算中…”药丸的深灰底色（对齐 macOS NSColor.FromWhite(0.13, 0.85)），配合 image.busy.surface.opacity 使用。</summary>
     public const uint ColorImageBusyBackground = 0xFF212121u;
+    /// <summary>color.image.hint.logo（color） STATE-01：首屏空态矢量文字版 Logo 的柔和半透灰填充色（较主文字降低视觉强度，保持主次层级）。</summary>
+    public const uint ColorImageHintLogo = 0xA6EEEEEEu;
     /// <summary>color.menu.desktop.foreground（color） MENU-03：桌面菜单常态文字与图标色，约 85% 白，对齐 macOS 26/27 NSMenu。</summary>
     public const uint ColorMenuDesktopForeground = 0xD9FFFFFFu;
     /// <summary>color.menu.desktop.hover（color） MENU-03：桌面菜单项悬停/键盘聚焦的系统蓝高亮底色，对齐 macOS 26/27 NSMenu 强调蓝胶囊。</summary>
@@ -493,6 +495,8 @@ public static class DesignTokens
     public const double ImageHintDetailLineHeight = 16.0;
     /// <summary>image.hint.inset（pt） STATE-01：空态/失败提示块左右最小留白（提示宽 = min(image.hint.maxWidth, 主图宽 − 2 × 本值)）。</summary>
     public const double ImageHintInset = 10.0;
+    /// <summary>image.hint.logo.height（pt） STATE-01：首屏空态矢量文字版 Logo 的基准高度（可用宽不足时按比例等比缩放）。</summary>
+    public const double ImageHintLogoHeight = 16.0;
     /// <summary>image.hint.maxWidth（pt） STATE-01：空首屏/错误提示区最大宽度。</summary>
     public const double ImageHintMaxWidth = 500.0;
     /// <summary>image.hint.rowGap（pt） STATE-01：空首屏标题与副标题行盒之间的垂直间距。</summary>

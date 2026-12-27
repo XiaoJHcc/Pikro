@@ -353,7 +353,7 @@ Web 参考壳（[PhotoViewer.Web](../PhotoViewer.Web/AGENTS.md)）的几何与�
 
 ## state
 
-- **STATE-01、STATE-02**：空态、加载与解码失败的提示文案由共享 `PhotoViewer/Core/Design/PhotoHintText.cs` 按会话状态给出，显示入口同 IMAGE-10。切图方案由共享加载会话选定：缓存命中同步换图（保留前一张），四端主图视图以 `PhotoLoadSession.Generation` 判定切图；未命中清图并以 `IsLoadingVisible`（`status.loading.delay` 300ms）提示。程序化覆盖：Mac `--pv-native-filmstrip`、iOS `--pv-native-photo-check`、Android `pv-check main`，Web `?check=state`。
+- **STATE-01、STATE-02**：空态、加载与解码失败的提示文案由共享 `PhotoViewer/Core/Design/PhotoHintText.cs` 按会话状态给出，显示入口同 IMAGE-10；首屏空态主标题使用由 `Tools/generate-wordmark-assets.py` 生成的共享矢量文字版 Logo（`PhotoViewer/Core/Design/BrandWordmark.g.cs` 与 `PhotoViewer.Web/src/wordmark.g.js`），四端渲染视图分别为 `MacWordmarkView`、`iOSWordmarkView`（共用 `AppleWordmarkPath`）、`WindowsWordmarkView` 与 `AndroidWordmarkView`，Web 参考壳为内联矢量 `<svg>`。移动端启动屏复用同一套文字版 Logo 与暗底：`PhotoViewer.iOS/Resources/LaunchScreen.xib` 按发行版打包 `LaunchWordmark@2x/3x.png`，Android 由 `Theme.PhotoViewer.Splash` 在 API 31+ 通过 `values-v31/styles.xml`（`windowSplashScreenAnimatedIcon`）并在 API 24–30 通过 `drawable/splash_background.xml` 承载按发行版隔离的矢量文字 Logo（`PhotoViewer.Android/SplashAssets/<edition>/`）。切图方案由共享加载会话选定：缓存命中同步换图（保留前一张），四端主图视图以 `PhotoLoadSession.Generation` 判定切图；未命中清图并以 `IsLoadingVisible`（`status.loading.delay`）提示。程序化覆盖：Mac `--pv-native-filmstrip`、iOS `--pv-native-photo-check`、Android `pv-check main`，Web `?check=state`。
 - **STATE-03**：操作结果提示。四端统一为 4 s 非模态提示条：macOS `PhotoViewer.Mac/Native/MacStatusToast.cs`（`MacMainWindow` 订阅 `Session.Notice`）、iOS `PhotoViewer.iOS/Native/iOSStatusToast.cs`（`iOSNativeRootViewController` 调用）、Windows `PhotoViewer.Windows/Native/WindowsMainWindow.cs`、Android `PhotoViewer.Android/Native/AndroidNativeRootView.cs`。评分写回与"部分来源写入失败（补偿未完成）"分列文案（RATING-03）；后者必须按磁盘真值展示每个来源与冲突状态，不把部分成功当整组成功。
 - **STATE-04**：模型/推理/数据库不可用由共享 `AnalysisPresenter`、`SimilarityPanelViewModel` 与设置清库路径承担。
 - **STATE-05**：`FolderViewModel` 确认当前目录可达性，`PhotoLoadSession` 持有已显示的画面并停止磁盘加载。各端原生主图宿主呈现持续状态和文件夹选择器入口；Web 用合成目录注入不可用状态（`?check=state`）。
@@ -395,6 +395,9 @@ Web 参考壳（[PhotoViewer.Web](../PhotoViewer.Web/AGENTS.md)）的几何与�
 - **SETTINGS-16**：拉条行。macOS SwiftUI `SliderRow`、iOS `CreateSliderRow` 标题自然宽、拉条占满剩余空间、当前值固定最小宽。
   - **SETTINGS-16@win**：`WindowsSettingsCard.SliderRow` 分成等宽左右两区，标题占左半区，拉条与固定宽当前值列占右半区，跨行、跨分类拉条左右边缘一致；缓存相关拉条不显示内部映射气泡。
   - Android 无拉条（SETTINGS-12@android）。
+- **SETTINGS-18**：移动端设置底端关于入口与品牌展示弹窗。
+  - **SETTINGS-18@ios**：`PhotoViewer.iOS/Core/iOSNativeSettingsPresenter.cs` 的设置首屏 `TableFooterView` 承载居中 `iOSAboutCapsuleButton`（原生交互式 `UIGlassEffect` + `UICornerConfiguration.CreateCapsule()`，内嵌「关于」文案与 `iOSWordmarkView`）；点击弹出独立 `iOSAboutViewController`（`PageSheet` 自定义 detent、固定深色、应用图标 `AboutAppIcon`、大号文字版 Logo、`CFBundleShortVersionString`/`CFBundleVersion` 版本号与原生液态玻璃 GitHub 链接胶囊）。
+  - **SETTINGS-18@android**：`PhotoViewer.Android/Native/AndroidNativeSettingsPresenter.cs` 根页卡片下方由 `PhotoViewer.Android/Native/AndroidAboutSheet.cs` 创建居中 Material 3 深色胶囊按钮（内嵌「关于」文案与 `AndroidWordmarkView`）；点击弹出独立 `BottomSheetDialog`，展示应用图标 `about_app_icon`、大号文字版 Logo、`PackageInfo` 版本号与构建号及跳转项目仓库的 GitHub 胶囊按钮。
 
 ## tools
 

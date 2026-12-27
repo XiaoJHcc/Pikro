@@ -995,6 +995,14 @@ public static partial class Strings
         public static string AiCleared => StringCatalog.Get("settings.ai.cleared");
         /// <summary>settings.ai.clearFailed (SETTINGS-10)：清除特征数据库失败状态</summary>
         public static string AiClearFailed(string reason) => StringCatalog.Format("settings.ai.clearFailed", ("reason", reason));
+        /// <summary>settings.about.prefix (SETTINGS-18)：移动端设置底部关于胶囊文字 Logo 前缀</summary>
+        public static string AboutPrefix => StringCatalog.Get("settings.about.prefix");
+        /// <summary>settings.about.title (SETTINGS-18)：关于品牌弹窗标题与胶囊无障碍标签</summary>
+        public static string AboutTitle(string app) => StringCatalog.Format("settings.about.title", ("app", app));
+        /// <summary>settings.about.version (SETTINGS-18)：关于品牌弹窗版本号与构建号行</summary>
+        public static string AboutVersion(string version, string build) => StringCatalog.Format("settings.about.version", ("version", version), ("build", build));
+        /// <summary>settings.about.github (SETTINGS-18)：关于品牌弹窗 GitHub 链接按钮文案</summary>
+        public static string AboutGithub => StringCatalog.Get("settings.about.github");
     }
 
     public static class Tools
@@ -1547,6 +1555,10 @@ internal static class GeneratedStringTables
                 ["reason.xmpVerifyFailed"] = "XMP写入后校验未通过",
                 ["reason.xmpWriteFailed"] = "写入XMP星级失败（{detail}）",
                 ["reason.xmpWritePositionInvalid"] = "XMP星级写入位置校验失败",
+                ["settings.about.github"] = "GitHub",
+                ["settings.about.prefix"] = "关于",
+                ["settings.about.title"] = "关于{app}",
+                ["settings.about.version"] = "版本{version}（{build}）",
                 ["settings.ai.clearConfirmAgain"] = "再次点击确认清除",
                 ["settings.ai.clearFailed"] = "清除失败（{reason}）",
                 ["settings.ai.cleared"] = "已清除",
@@ -2092,6 +2104,10 @@ internal static class GeneratedStringTables
                 ["reason.xmpVerifyFailed"] = "XMP verification failed after writing",
                 ["reason.xmpWriteFailed"] = "failed to write XMP rating ({detail})",
                 ["reason.xmpWritePositionInvalid"] = "the XMP rating write position failed validation",
+                ["settings.about.github"] = "GitHub",
+                ["settings.about.prefix"] = "About",
+                ["settings.about.title"] = "About {app}",
+                ["settings.about.version"] = "Version {version} ({build})",
                 ["settings.ai.clearConfirmAgain"] = "Click Again to Confirm",
                 ["settings.ai.clearFailed"] = "Failed to clear ({reason})",
                 ["settings.ai.cleared"] = "Cleared",

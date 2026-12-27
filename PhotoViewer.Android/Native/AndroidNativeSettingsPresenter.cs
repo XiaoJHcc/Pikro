@@ -410,7 +410,7 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
         }
     }
 
-    /// <summary>根页：四个分类入口（与工具页同一分组列表导航外观，Tonal 圆形图标 + 分类标题，无副标题）。</summary>
+    /// <summary>根页：四个分类入口（与工具页同一分组列表导航外观，Tonal 圆形图标 + 分类标题，无副标题）及底部关于胶囊。</summary>
     private void BuildRootPage()
     {
         Add(_content, Card(new List<View>
@@ -420,6 +420,8 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
             CategoryRow(Strings.Settings.CategoryExif, AndroidIcons.SettingsExif, AndroidUiTheme.CategoryBadgeOrange, "exif"),
             CategoryRow(Strings.Settings.CategoryAi, AndroidIcons.SettingsAi, AndroidUiTheme.CategoryBadgePink, "ai"),
         }));
+        // SETTINGS-18：设置首屏最底端居中放置「关于」胶囊，点击弹出品牌展示浮层。
+        Add(_content, AndroidAboutSheet.CreateCapsuleButton(_activity, () => AndroidAboutSheet.Show(_activity)));
     }
 
     /// <summary>文件页：同名合并、文件格式勾选/排序、缓存与预加载。</summary>

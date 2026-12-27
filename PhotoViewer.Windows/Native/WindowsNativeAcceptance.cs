@@ -97,9 +97,12 @@ internal sealed partial class WindowsMainWindow
             RequireSmoke(_main.CurrentFile == null, "空态检查前已存在当前照片");
             RequireSmoke(_main.FolderVM.IsStartScreen, "启动空态未判定为首屏空态");
             RequireSmoke(Title == WindowsProductInfo.DisplayName, $"空态窗口标题不符: {Title}");
-            RequireSmoke(_hintTitle.Text == WindowsProductInfo.DisplayName, $"空态主标题不符: {_hintTitle.Text}");
-            RequireSmoke(_hintTitle.LineHeight == DesignTokens.ImageHintTitleLineHeight,
-                $"空态主标题行高不符: {_hintTitle.LineHeight}");
+            RequireSmoke(_hintWordmark.Visibility == Visibility.Visible
+                && _hintTitle.Visibility == Visibility.Collapsed,
+                "空态首屏未使用矢量文字版 Logo");
+            RequireSmoke(Math.Abs(_hintWordmark.Height - DesignTokens.ImageHintLogoHeight) <= 0.5
+                || _hintWordmark.Width <= DesignTokens.ImageHintMaxWidth,
+                $"空态文字版 Logo 尺寸不符: {_hintWordmark.Width}x{_hintWordmark.Height}");
             // STATE-01：首屏副标题是居中的两行，分隔字两侧留白由布局给出。
             RequireSmoke(_hintDetail.Visibility == Visibility.Collapsed
                 && _hintStartDetail.Visibility == Visibility.Visible, "空态副标题未使用首屏两行布局");

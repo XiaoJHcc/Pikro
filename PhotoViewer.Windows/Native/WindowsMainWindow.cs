@@ -92,6 +92,7 @@ internal sealed partial class WindowsMainWindow : Window
     private readonly Border _emptyHitArea;
     private readonly StackPanel _hintPanel;
     private readonly TextBlock _hintTitle;
+    private readonly Microsoft.UI.Xaml.Shapes.Path _hintWordmark;
     private readonly TextBlock _hintDetail;
     private readonly StackPanel _hintStartDetail;
     private readonly TextBlock _hintStartPrefix;
@@ -184,6 +185,10 @@ internal sealed partial class WindowsMainWindow : Window
             TextWrapping = TextWrapping.Wrap,
             HorizontalAlignment = HorizontalAlignment.Center,
         };
+        _hintWordmark = WindowsWordmarkView.Create(
+            WindowsLayout.Token(DesignTokens.ColorImageHintLogo),
+            DesignTokens.ImageHintLogoHeight);
+        _hintWordmark.Visibility = Visibility.Collapsed;
         _hintDetail = new TextBlock
         {
             FontSize = DesignTokens.ImageHintDetailFontSize,
@@ -218,6 +223,7 @@ internal sealed partial class WindowsMainWindow : Window
             IsHitTestVisible = false,
         };
         _hintPanel.Children.Add(_hintTitle);
+        _hintPanel.Children.Add(_hintWordmark);
         _hintPanel.Children.Add(_hintDetail);
         _hintPanel.Children.Add(_hintStartDetail);
 

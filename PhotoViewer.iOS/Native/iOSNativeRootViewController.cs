@@ -102,6 +102,7 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
 #endif
     private readonly UIView _detailHighlight = new();
     private readonly UILabel _hintLabel = new();
+    private readonly iOSWordmarkView _hintWordmark = new() { FillColor = iOSColors.FromToken(DesignTokens.ColorImageHintLogo) };
     private readonly UILabel _hintDetail = new();
     private bool _showsStartHint;
     /// <summary>导航图宿主：非适应态时显示在主图适应区右下角（无边框圆角缩略图 + 同心圆角白框 + 底部叠字）。</summary>
@@ -369,6 +370,7 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
     internal iOSFolderUnavailableBar FolderUnavailableBar => _folderUnavailable;
     /// <summary>空态/加载/失败标题（STATE-01/02）。</summary>
     internal UILabel HintLabel => _hintLabel;
+    internal iOSWordmarkView HintWordmark => _hintWordmark;
     /// <summary>解码失败详情文本。</summary>
     internal UILabel HintDetailLabel => _hintDetail;
     /// <summary>用共享主 VM 与展示会话构建原生主屏。</summary>
@@ -479,6 +481,7 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
         _hintDetail.TextAlignment = UITextAlignment.Center;
         _hintDetail.Lines = 0;
         _photoPane.AddSubview(_hintLabel);
+        _photoPane.AddSubview(_hintWordmark);
         _photoPane.AddSubview(_hintDetail);
         // 细节预览绿框：令牌绿色描边，纯展示、不拦触摸。
         _detailHighlight.UserInteractionEnabled = false;
@@ -726,6 +729,7 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
             _photo.Dispose();
             _detailHighlight.Dispose();
             _hintLabel.Dispose();
+            _hintWordmark.Dispose();
             _hintDetail.Dispose();
             _enhanceBusy.Dispose();
             _toast.Dispose();

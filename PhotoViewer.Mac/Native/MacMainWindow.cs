@@ -36,6 +36,7 @@ public sealed partial class MacMainWindow : IDisposable
     private readonly NSView _fileDivider = Pane(MacDesignColors.Argb(DesignTokens.ColorDivider));
     private readonly NSView _controlDivider = Pane(MacDesignColors.Argb(DesignTokens.ColorDivider));
     private readonly NSTextField _hintDetail = Label("", DesignTokens.ImageHintDetailFontSize);
+    private readonly MacWordmarkView _hintWordmark = new();
     private bool _showsStartHint;
     private readonly MacControlBar _controlPane;
     private readonly NSScrollView _controlScroll;
@@ -294,6 +295,7 @@ public sealed partial class MacMainWindow : IDisposable
         _hintDetail.LineBreakMode = NSLineBreakMode.ByWordWrapping;
         _hintDetail.MaximumNumberOfLines = 4;
         _photoPane.AddSubview(_hint);
+        _photoPane.AddSubview(_hintWordmark);
         _photoPane.AddSubview(_hintDetail);
         _navigation = new MacNavigationIndicator { GestureTarget = Photo, CenterRequested = OnNavigatorCenterRequested };
         _photoPane.AddSubview(_navigation);
@@ -653,12 +655,14 @@ public sealed partial class MacMainWindow : IDisposable
             double hintWidth = Math.Max(0, Math.Min(DesignTokens.ImageHintMaxWidth,
                 (double)photoRect.Width - 2 * DesignTokens.ImageHintInset));
             double hintLeft = (double)photoRect.X + ((double)photoRect.Width - hintWidth) / 2;
-            double titleHeight = DesignTokens.ImageHintTitleLineHeight;
+            var (logoWidth, logoHeight) = BrandWordmark.Current.Fit(DesignTokens.ImageHintLogoHeight, hintWidth);
+            double titleHeight = _showsStartHint ? logoHeight : DesignTokens.ImageHintTitleLineHeight;
             double detailY = titleHeight + DesignTokens.ImageHintRowGap;
             double detailHeight = _showsStartHint ? DesignTokens.ImageHintDetailLineHeight : 52;
             double hintHeight = _hintDetail.Hidden ? titleHeight : detailY + detailHeight;
             double hintTop = (double)photoRect.Y + ((double)photoRect.Height - hintHeight) / 2;
-            _hint.Frame = new CGRect(hintLeft, hintTop, hintWidth, titleHeight);
+            _hint.Frame = new CGRect(hintLeft, hintTop, hintWidth, DesignTokens.ImageHintTitleLineHeight);
+            _hintWordmark.Frame = new CGRect(hintLeft + (hintWidth - logoWidth) / 2, hintTop, logoWidth, logoHeight);
             _hintDetail.Frame = new CGRect(hintLeft, hintTop + detailY, hintWidth, detailHeight);
             if (fileVisible)
             {
@@ -1241,8 +1245,11 @@ public sealed partial class MacMainWindow : IDisposable
         {
             _hintDetail.StringValue = detail;
         }
-        _hint.Hidden = title.Length == 0;
+        _hint.Hidden = title.Length == 0 || _showsStartHint;
+        _hintWordmark.Hidden = !_showsStartHint;
+        _hintWordmark.AccessibilityLabel = title;
         _hintDetail.Hidden = detail.Length == 0;
+        Layout();
     }
 
     /// <summary>EXIF 异步到达后同步对焦位置，避免主图先完成时 F 仍使用过期空值。</summary>

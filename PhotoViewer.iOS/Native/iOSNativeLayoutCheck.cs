@@ -290,6 +290,7 @@ internal static class iOSNativeLayoutCheck
     {
         var fit = root.Photo.FitRect;
         RequireInsideFit(root.HintLabel, fit, scope + " 空态提示");
+        RequireInsideFit(root.HintWordmark, fit, scope + " 空态文字Logo");
         RequireInsideFit(root.Toast, fit, scope + " 状态提示条");
         RequireInsideFit(root.EnhanceBusyLabel, fit, scope + " 计算中药丸");
     }

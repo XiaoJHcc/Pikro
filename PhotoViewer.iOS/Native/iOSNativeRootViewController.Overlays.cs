@@ -40,13 +40,15 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
         double horizontalMargin = MainScreenLayout.FilterMargin;
         double hintWidth = Math.Max(0, Math.Min(DesignTokens.ImageHintMaxWidth, (double)fit.Width - 2 * DesignTokens.ImageHintInset));
         double hintLeft = (double)fit.X + ((double)fit.Width - hintWidth) / 2;
-        double titleHeight = DesignTokens.ImageHintTitleLineHeight;
+        var (logoWidth, logoHeight) = BrandWordmark.Current.Fit(DesignTokens.ImageHintLogoHeight, hintWidth);
+        double titleHeight = _showsStartHint ? logoHeight : DesignTokens.ImageHintTitleLineHeight;
         double detailY = titleHeight + DesignTokens.ImageHintRowGap;
         double detailHeight = _showsStartHint ? DesignTokens.ImageHintDetailLineHeight
             : Math.Min(52, Math.Max(0, (double)fit.Height - detailY));
         double hintHeight = _hintDetail.Hidden ? titleHeight : detailY + detailHeight;
         double hintTop = (double)fit.Y + ((double)fit.Height - hintHeight) / 2;
-        _hintLabel.Frame = new CGRect(hintLeft, hintTop, hintWidth, titleHeight);
+        _hintLabel.Frame = new CGRect(hintLeft, hintTop, hintWidth, DesignTokens.ImageHintTitleLineHeight);
+        _hintWordmark.Frame = new CGRect(hintLeft + (hintWidth - logoWidth) / 2, hintTop, logoWidth, logoHeight);
         _hintDetail.Frame = new CGRect(hintLeft, hintTop + detailY, hintWidth, detailHeight);
         _enhanceBusy.Frame = new CGRect(
             (double)fit.X + Math.Max(0, ((double)fit.Width - DesignTokens.ImageBusyWidth) / 2),
@@ -518,8 +520,11 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
         {
             _hintDetail.Text = detail;
         }
-        _hintLabel.Hidden = title.Length == 0;
+        _hintLabel.Hidden = title.Length == 0 || _showsStartHint;
+        _hintWordmark.Hidden = !_showsStartHint;
+        _hintWordmark.AccessibilityLabel = title;
         _hintDetail.Hidden = detail.Length == 0;
+        LayoutOverlays();
     }
     /// <summary>导航图单指拖动委托：允许与主图捏合缩放同时识别，双指介入时让位给主图缩放（IMAGE-06）。</summary>
     private sealed class NavigationGestureDelegate : UIGestureRecognizerDelegate

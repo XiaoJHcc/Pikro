@@ -10,6 +10,9 @@ import { orientationMatrix } from "../render/procedural.js";
 import { PhotoGesture, SwipeRecognizer } from "../core/input.js";
 import { navigationStyle } from "../core/navigation.js";
 import { formatString, getString } from "../strings.g.js";
+import { wordmarkForEdition } from "../wordmark.g.js";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 const REGIONS = ["layout", "window", "viewport", "image", "current", "toast", "folder", "analysis", "settings"];
 const DRAW_REGIONS = ["layout", "window", "viewport", "image", "current", "settings"];
@@ -83,8 +86,27 @@ export function mountPhoto(host, ctx) {
     let frame = 0;
     let drawnNavSurface = null;
     let navSignature = "";
+    let renderedWordmarkEdition = null;
     let longPress = null;
     let suppressClick = false;
+
+    function syncWordmarkSvg(edition) {
+        if (renderedWordmarkEdition === edition) return;
+        renderedWordmarkEdition = edition;
+        const spec = wordmarkForEdition(edition);
+        const svg = document.createElementNS(SVG_NS, "svg");
+        svg.setAttribute("class", "pv-photo-hint-logo");
+        svg.setAttribute("viewBox", spec.viewBox);
+        svg.setAttribute("fill", "currentColor");
+        svg.setAttribute("fill-rule", "nonzero");
+        svg.setAttribute("aria-hidden", "true");
+        for (const d of spec.paths) {
+            const path = document.createElementNS(SVG_NS, "path");
+            path.setAttribute("d", d);
+            svg.append(path);
+        }
+        hintTitle.replaceChildren(svg);
+    }
 
     function draw() {
         frame = 0;
@@ -186,12 +208,14 @@ export function mountPhoto(host, ctx) {
         hintDetail.hidden = !empty;
         if (!empty) return;
         const phone = state.layout.form === "phone";
-        setText(hintTitle, state.edition === "ai" ? getString("app.name.ai") : getString("app.name.standard"));
+        const productName = state.edition === "ai" ? getString("app.name.ai") : getString("app.name.standard");
+        hintTitle.setAttribute("aria-label", productName);
+        syncWordmarkSvg(state.edition);
         setText(hintPrefix, phone ? getString("hint.empty.touchPrefix") : getString("hint.empty.desktopPrefix"));
         setText(hintSuffix, phone ? getString("hint.empty.touchSuffix") : getString("hint.empty.desktopSuffix"));
         place(hint, pane);
-        const frames = state.layout.overlays.hintFrames(pane);
-        // STATE-01：产品名主标题与操作副标题作为整体居中，「/」单独使用三级文字色。
+        const frames = state.layout.overlays.hintFrames(pane, { wordmark: true, edition: state.edition });
+        // STATE-01：产品文字版 Logo 与操作副标题作为整体居中，「/」单独使用三级文字色。
         place(hintTitle, rel(frames.title, pane));
         place(hintDetail, rel(frames.detail, pane));
     }

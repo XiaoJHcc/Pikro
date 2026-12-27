@@ -2554,6 +2554,33 @@
         "reason": "string"
       }
     },
+    "settings.about.prefix": {
+      "group": "settings",
+      "spec": "SETTINGS-18",
+      "desc": "移动端设置底部关于胶囊文字 Logo 前缀"
+    },
+    "settings.about.title": {
+      "group": "settings",
+      "spec": "SETTINGS-18",
+      "desc": "关于品牌弹窗标题与胶囊无障碍标签",
+      "params": {
+        "app": "string"
+      }
+    },
+    "settings.about.version": {
+      "group": "settings",
+      "spec": "SETTINGS-18",
+      "desc": "关于品牌弹窗版本号与构建号行",
+      "params": {
+        "version": "string",
+        "build": "string"
+      }
+    },
+    "settings.about.github": {
+      "group": "settings",
+      "spec": "SETTINGS-18",
+      "desc": "关于品牌弹窗 GitHub 链接按钮文案"
+    },
     "tools.sync.addFolder": { "group": "tools", "spec": "TOOLS-07", "desc": "添加同步目录按钮" },
     "tools.sync.refresh": { "group": "tools", "spec": "TOOLS-07", "desc": "刷新同步目录按钮" },
     "tools.sync.filterDifferences": { "group": "tools", "spec": "TOOLS-07", "desc": "仅显示差异筛选项" },

@@ -57,8 +57,15 @@
     -webkit-appearance: none;
     font-size: var(--pv-image-hint-title-fontSize);
     line-height: var(--pv-image-hint-title-lineHeight);
-    color: var(--pv-color-text-primary);
+    color: var(--pv-color-image-hint-logo);
     cursor: default;
+}
+
+.pv-photo-hint-logo {
+    display: block;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
 }
 
 .pv-photo-hint-detail {

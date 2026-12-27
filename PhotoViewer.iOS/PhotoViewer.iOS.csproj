@@ -79,6 +79,12 @@
         <Compile Include="..\PhotoViewer.Shared\**\*.cs" />
         <Using Include="PhotoViewer.Shared" />
         <BundleResource Include="PrivacyInfo.xcprivacy" LogicalName="PrivacyInfo.xcprivacy" />
+        <BundleResource Remove="Resources/LaunchWordmark-*.png" />
+        <BundleResource Remove="Resources/AboutAppIcon*.png" />
+        <BundleResource Include="Resources/LaunchWordmark-$(PhotoViewerEdition)@2x.png" LogicalName="LaunchWordmark@2x.png" />
+        <BundleResource Include="Resources/LaunchWordmark-$(PhotoViewerEdition)@3x.png" LogicalName="LaunchWordmark@3x.png" />
+        <BundleResource Include="Resources/AboutAppIcon@2x.png" LogicalName="AboutAppIcon@2x.png" />
+        <BundleResource Include="Resources/AboutAppIcon@3x.png" LogicalName="AboutAppIcon@3x.png" />
         <LinkDescription Include="Linker.xml" />
     </ItemGroup>
 

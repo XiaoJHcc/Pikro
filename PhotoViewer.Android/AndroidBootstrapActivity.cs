@@ -14,7 +14,7 @@ namespace PhotoViewer.Android;
 /// </summary>
 [Activity(
     Name = "cc.xiaojh.pikro.AndroidBootstrapActivity",
-    Theme = "@style/Theme.PhotoViewer.Native",
+    Theme = "@style/Theme.PhotoViewer.Splash",
     MainLauncher = true,
     Exported = true,
     LaunchMode = LaunchMode.SingleTask,

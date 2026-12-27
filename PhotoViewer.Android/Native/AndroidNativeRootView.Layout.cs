@@ -681,13 +681,15 @@ internal sealed partial class AndroidNativeRootView : FrameLayout, ICardRatingPo
         var (title, detail) = PhotoHintText.Resolve(
             hasFile, _session.Error, _session.IsLoadingVisible, touch: true, showEmpty: _main.FolderVM.IsStartScreen);
         bool show = !hasImage && title.Length > 0;
-        _hintLabel.Visibility = show ? ViewStates.Visible : ViewStates.Gone;
+        bool empty = show && title == PhotoHintText.EmptyProductTitle;
+        _hintLabel.Visibility = show && !empty ? ViewStates.Visible : ViewStates.Gone;
+        _hintWordmark.Visibility = empty ? ViewStates.Visible : ViewStates.Gone;
         bool hasDetail = show && detail.Length > 0;
         _hintDetail.Visibility = hasDetail ? ViewStates.Visible : ViewStates.Gone;
         if (!show) return;
         _hintLabel.Text = title;
+        _hintWordmark.ContentDescription = title;
         // 只有首屏空态把副标题拆成三段并在「/」两侧留布局空白；失败/加载提示保持纯文本。
-        bool empty = title == PhotoHintText.EmptyProductTitle;
         if (empty)
         {
             int gapPx = AndroidUiTheme.DpPx(this, DesignTokens.ImageHintSeparatorGap);
@@ -697,6 +699,7 @@ internal sealed partial class AndroidNativeRootView : FrameLayout, ICardRatingPo
         {
             _hintDetail.Text = detail;
         }
+        RequestLayout();
     }
 
     /// <summary>触屏空态副标题：分隔字取三级文字色，两侧各留一份布局空白（不在文案中插入空格）。</summary>
@@ -790,10 +793,20 @@ internal sealed partial class AndroidNativeRootView : FrameLayout, ICardRatingPo
         int hintWidthPx = Math.Max(1, (int)Math.Round(
             Math.Max(1, Math.Min(DesignTokens.ImageHintMaxWidth, pane.Width - 2 * DesignTokens.ImageHintInset)) * density));
         int hintMaxHeightPx = Math.Max(1, (int)Math.Round(pane.Height * density));
-        _hintLabel.Measure(MeasureSpec.MakeMeasureSpec(hintWidthPx, MeasureSpecMode.AtMost),
-            MeasureSpec.MakeMeasureSpec(hintMaxHeightPx, MeasureSpecMode.AtMost));
         double hintWidth = hintWidthPx / density;
-        double labelHeight = Math.Max(DesignTokens.ImageHintTitleLineHeight, _hintLabel.MeasuredHeight / density);
+        bool showsWordmark = _hintWordmark.Visibility == ViewStates.Visible;
+        var (logoWidth, logoHeight) = BrandWordmark.Current.Fit(DesignTokens.ImageHintLogoHeight, hintWidth);
+        double titleHeight;
+        if (showsWordmark)
+        {
+            titleHeight = logoHeight;
+        }
+        else
+        {
+            _hintLabel.Measure(MeasureSpec.MakeMeasureSpec(hintWidthPx, MeasureSpecMode.AtMost),
+                MeasureSpec.MakeMeasureSpec(hintMaxHeightPx, MeasureSpecMode.AtMost));
+            titleHeight = Math.Max(DesignTokens.ImageHintTitleLineHeight, _hintLabel.MeasuredHeight / density);
+        }
         bool hasDetail = _hintDetail.Visibility == ViewStates.Visible;
         double detailHeight = 0;
         if (hasDetail)
@@ -802,14 +815,23 @@ internal sealed partial class AndroidNativeRootView : FrameLayout, ICardRatingPo
                 MeasureSpec.MakeMeasureSpec(hintMaxHeightPx, MeasureSpecMode.AtMost));
             detailHeight = Math.Max(DesignTokens.ImageHintDetailLineHeight, _hintDetail.MeasuredHeight / density);
         }
-        double blockHeight = hasDetail ? labelHeight + DesignTokens.ImageHintRowGap + detailHeight : labelHeight;
+        double blockHeight = hasDetail ? titleHeight + DesignTokens.ImageHintRowGap + detailHeight : titleHeight;
         double hintLeft = pane.X + (pane.Width - hintWidth) / 2;
         double hintTop = pane.Y + Math.Max(0, (pane.Height - blockHeight) / 2);
-        LayoutChild(_hintLabel, new LayoutRect(hintLeft, hintTop, hintWidth, labelHeight), density);
+        if (showsWordmark)
+        {
+            LayoutChild(_hintWordmark,
+                new LayoutRect(hintLeft + (hintWidth - logoWidth) / 2, hintTop, logoWidth, logoHeight),
+                density);
+        }
+        else
+        {
+            LayoutChild(_hintLabel, new LayoutRect(hintLeft, hintTop, hintWidth, titleHeight), density);
+        }
         if (hasDetail)
         {
             LayoutChild(_hintDetail,
-                new LayoutRect(hintLeft, hintTop + labelHeight + DesignTokens.ImageHintRowGap, hintWidth, detailHeight),
+                new LayoutRect(hintLeft, hintTop + titleHeight + DesignTokens.ImageHintRowGap, hintWidth, detailHeight),
                 density);
         }
 

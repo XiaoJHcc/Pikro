@@ -19,7 +19,7 @@
     <!-- 产品信息 -->
     <Product>Pikro</Product>
     <Company>xiaojh.cc</Company>
-    <Copyright>Copyright © 2024-2026 xiaojh.cc</Copyright>
+    <Copyright>Copyright © 2026 xiaojh.cc</Copyright>
   </PropertyGroup>
 
   <!-- 产品身份唯一来源；平台工程只消费以下映射。 -->

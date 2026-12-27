@@ -1035,7 +1035,7 @@ test("IMAGE-07：计算中药丸居中贴底", () => {
     });
 });
 
-test("IMAGE-10：首屏两行按行盒与间距令牌整体居中", () => {
+test("IMAGE-10：首屏文字 Logo 与副标题按行盒与间距令牌整体居中", () => {
     const pane = { x: 0, y: 0, w: 1200, h: 850 };
     const hint = layout().overlays.hintFrames(pane);
     assert.equal(hint.title.w, t("image.hint.maxWidth"));
@@ -1044,6 +1044,12 @@ test("IMAGE-10：首屏两行按行盒与间距令牌整体居中", () => {
     assert.equal(hint.detail.y - hint.title.y - hint.title.h, t("image.hint.rowGap"));
     assert.equal(hint.detail.h, t("image.hint.detail.lineHeight"));
     assert.equal((hint.title.y + hint.detail.y + hint.detail.h) / 2, pane.h / 2);
+
+    const start = layout().overlays.hintFrames(pane, { wordmark: true, edition: "standard" });
+    assert.equal(start.title.h, t("image.hint.logo.height"));
+    assert.ok(start.title.w > start.title.h * 4 && start.title.w < t("image.hint.maxWidth"));
+    assert.equal(start.detail.y - start.title.y - start.title.h, t("image.hint.rowGap"));
+    assert.ok(Math.abs((start.title.y + start.detail.y + start.detail.h) / 2 - pane.h / 2) < 1e-6);
 });
 
 test("FILM-02/05：大档内容长度、卡片节点与小档几何", () => {

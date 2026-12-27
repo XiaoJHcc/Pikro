@@ -81,6 +81,7 @@ internal sealed partial class AndroidNativeRootView : FrameLayout, ICardRatingPo
     private int _statusToken;
     private bool _navigationShown;
     private readonly TextView _hintLabel;
+    private readonly AndroidWordmarkView _hintWordmark;
     private readonly TextView _hintDetail;
     private readonly TextView _enhanceBusy;
     private readonly TextView _statusLabel;
@@ -405,6 +406,10 @@ internal sealed partial class AndroidNativeRootView : FrameLayout, ICardRatingPo
         _hintLabel.SetTextColor(AndroidUiTheme.TextPrimary);
         _hintLabel.SetTypeface(Typeface.Default, TypefaceStyle.Normal);
         _hintLabel.SetIncludeFontPadding(false);
+        _hintWordmark = new AndroidWordmarkView(activity, DesignTokens.ImageHintLogoHeight, AndroidUiTheme.FromToken(DesignTokens.ColorImageHintLogo))
+        {
+            Visibility = ViewStates.Gone,
+        };
         _hintDetail = new TextView(activity)
         {
             Text = string.Empty,
@@ -417,6 +422,7 @@ internal sealed partial class AndroidNativeRootView : FrameLayout, ICardRatingPo
         _hintDetail.SetTypeface(Typeface.Default, TypefaceStyle.Normal);
         _hintDetail.SetIncludeFontPadding(false);
         _sceneLayer.AddView(_hintLabel);
+        _sceneLayer.AddView(_hintWordmark);
         _sceneLayer.AddView(_hintDetail);
 
         _enhanceBusy = new TextView(activity)

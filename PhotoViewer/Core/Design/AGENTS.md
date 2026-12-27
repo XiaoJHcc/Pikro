@@ -18,6 +18,7 @@
 | 文件 | 核心类型 | 职责 |
 |---|---|---|
 | [DesignTokens.g.cs](DesignTokens.g.cs) | `DesignTokens` | 由 `Tools/generate-design-tokens.py` 从 `Design/tokens.json` 生成的布局、字号与颜色令牌常量（禁手改）。 |
+| [BrandWordmark.g.cs](BrandWordmark.g.cs) | `BrandWordmark`、`BrandWordmarkSpec` | 由 `Tools/generate-wordmark-assets.py` 从 `Assets/pikro[-ai]-wordmark.svg` 生成的矢量文字版 Logo 路径与品牌链接常量（禁手改）。 |
 | [Strings.g.cs](Strings.g.cs) | `Strings` | 由 `Tools/generate-strings.py` 从 `Design/strings/` 生成的强类型文案访问入口（禁手改）。 |
 | [StringCatalog.cs](StringCatalog.cs) | `StringCatalog`、`CjkAutoSpacingMode` | 运行时语言回退匹配、具名占位符与复数格式化，以及中文与 ASCII 交界处 `U+2009` 光学间距。 |
 | [PhotoHintText.cs](PhotoHintText.cs) | `PhotoHintText`、`ShotTimeText` | 主图失败/加载/空态提示裁决与拍摄时间格式化；`EmptyProductTitle` 受 `PHOTOVIEWER_DINO` 宏控区分标准版与 AI 版产品名。 |

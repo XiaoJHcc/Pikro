@@ -57,4 +57,9 @@
   </style>
 
   <style name="Theme.PhotoViewer.Native" parent="Theme.PhotoViewer.Native.Base" />
+
+  <!-- API 24-30 启动屏主题：#111111 底色 + 居中矢量文字 Logo（API 31+ 由 values-v31 接管原生 SplashScreen） -->
+  <style name="Theme.PhotoViewer.Splash" parent="Theme.PhotoViewer.Native">
+    <item name="android:windowBackground">@drawable/splash_background</item>
+  </style>
 </resources>
