@@ -104,12 +104,16 @@
     <!--
       macOS 26+ 原生分层应用图标：
       共享包 PhotoViewer.Apple/AppIcon.icon（Icon Composer 规范）由 Tools/generate-app-icons.py
-      从 Assets/ 透明前景与纯背景图层生成，构建时经 xcrun actool 编译成
+      从 Assets/AppIcon.icon 同步生成，构建时经 xcrun actool 编译成
       Contents/Resources/Assets.car 与回落 AppIcon.icns，供 Info.plist 加载，并在签名之前落位。
     -->
+    <ItemGroup>
+        <_AppIconInputs Include="$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/icon.json" />
+        <_AppIconInputs Include="$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/Assets/*" />
+    </ItemGroup>
     <Target Name="_CompileAppIcon"
             BeforeTargets="_CodesignAppBundle"
-            Inputs="$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/icon.json;$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/Assets/background.png;$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/Assets/foreground.png"
+            Inputs="@(_AppIconInputs)"
             Outputs="$(AppBundleDir.TrimEnd('/'))/Contents/Resources/Assets.car;$(AppBundleDir.TrimEnd('/'))/Contents/Resources/AppIcon.icns"
             Condition="$([MSBuild]::IsOSPlatform('osx'))">
         <PropertyGroup>

@@ -38,9 +38,13 @@
       与 macOS 共用 PhotoViewer.Apple/AppIcon.icon（Icon Composer 规范），构建时经 xcrun actool
       按真机/模拟器平台编译成 Assets.car 与回落图标并落入 .app 根目录，在签名之前完成。
     -->
+    <ItemGroup>
+        <_AppIconInputs Include="$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/icon.json" />
+        <_AppIconInputs Include="$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/Assets/*" />
+    </ItemGroup>
     <Target Name="_CompileAppIcon"
             BeforeTargets="_CodesignAppBundle"
-            Inputs="$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/icon.json;$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/Assets/background.png;$(MSBuildProjectDirectory)/../PhotoViewer.Apple/AppIcon.icon/Assets/foreground.png"
+            Inputs="@(_AppIconInputs)"
             Outputs="$(AppBundleDir.TrimEnd('/'))/Assets.car;$(AppBundleDir.TrimEnd('/'))/AppIcon60x60@2x.png;$(AppBundleDir.TrimEnd('/'))/AppIcon76x76@2x~ipad.png"
             Condition="$([MSBuild]::IsOSPlatform('osx'))">
         <PropertyGroup>
