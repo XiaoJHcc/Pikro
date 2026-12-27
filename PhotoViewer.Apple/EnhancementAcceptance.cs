@@ -157,22 +157,35 @@ public static class EnhancementAcceptance
     /// <param name="after">增强后的帧（BGRA8）。</param>
     /// <returns>平均绝对差（0–255）与最大绝对差。</returns>
     public static (double Mean, int Max) MeasureDifference(DecodedImage before, DecodedImage after)
+        => MeasureDifference(before, after, 0, 0, 1, 1);
+
+    /// <summary>
+    /// 比较两帧 BGRA8 像素在指定归一化区域内的可见差异：避免小屏上栏位遮挡导致的大量黑边稀释照片本身的像素均值。
+    /// </summary>
+    public static (double Mean, int Max) MeasureDifference(
+        DecodedImage before, DecodedImage after, double minU, double minV, double maxU, double maxV)
     {
         if (before.Encoding != PixelEncoding.Bgra32 || after.Encoding != PixelEncoding.Bgra32)
             throw new InvalidOperationException($"帧比较需要 BGRA8：{before.Encoding}/{after.Encoding}");
         if (before.Width != after.Width || before.Height != after.Height)
             throw new InvalidOperationException($"帧尺寸不一致：{before.Width}×{before.Height} vs {after.Width}×{after.Height}");
-        int stepX = Math.Max(1, before.Width / 200);
-        int stepY = Math.Max(1, before.Height / 200);
+        int startX = Math.Clamp((int)Math.Floor(before.Width * minU), 0, Math.Max(0, before.Width - 1));
+        int endX = Math.Clamp((int)Math.Ceiling(before.Width * maxU), startX + 1, before.Width);
+        int startY = Math.Clamp((int)Math.Floor(before.Height * minV), 0, Math.Max(0, before.Height - 1));
+        int endY = Math.Clamp((int)Math.Ceiling(before.Height * maxV), startY + 1, before.Height);
+        int spanW = endX - startX;
+        int spanH = endY - startY;
+        int stepX = Math.Max(1, spanW / 200);
+        int stepY = Math.Max(1, spanH / 200);
         long total = 0;
         int maximum = 0;
         long samples = 0;
         var first = before.Pixels;
         var second = after.Pixels;
-        for (int y = 0; y < before.Height; y += stepY)
+        for (int y = startY; y < endY; y += stepY)
         {
             int firstRow = y * before.Stride, secondRow = y * after.Stride;
-            for (int x = 0; x < before.Width; x += stepX)
+            for (int x = startX; x < endX; x += stepX)
             {
                 int firstOffset = firstRow + x * 4, secondOffset = secondRow + x * 4;
                 int difference = Math.Abs(first[firstOffset] - second[secondOffset]);

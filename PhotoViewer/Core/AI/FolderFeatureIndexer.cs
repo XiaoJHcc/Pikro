@@ -464,6 +464,7 @@ public sealed class FolderFeatureIndexer
         ChannelWriter<PathResult> results,
         CancellationToken ct)
     {
+        using var batchSessionScope = DinoFeatureExtractor.EnterBatchSessionScope();
         await foreach (var item in ready.ReadAllAsync(ct).ConfigureAwait(false))
         {
             var ticket = item.Ticket;

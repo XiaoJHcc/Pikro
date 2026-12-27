@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using PhotoViewer.Core.Exif;
+using PhotoViewer.Core.Library;
+using PhotoViewer.Core.Rating;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.Core.Storage.IO;
 
@@ -34,6 +36,12 @@ internal static class ContainerSafetyRegressionChecks
         await CheckHeifIdatItemAsync(c, root, fileRef);
         await CheckHeifIdatBaseOverflowAsync(c, root, fileRef);
         await CheckHeifIdatAbsoluteAsync(c, root, fileRef);
+
+        c.Section("CR3 顶层 XMP uuid 盒回归");
+        await CheckCr3TopLevelUuidAsync(c, root, fileRef);
+        await CheckCr3DuplicateUuidAsync(c, root, fileRef);
+        await CheckCr3MetaAndUuidAsync(c, root, fileRef);
+        await CheckCr3NonXmpUuidOnlyAsync(c, root, fileRef);
     }
 
     private static readonly string[] ArwFixtures =
@@ -286,6 +294,173 @@ internal static class ContainerSafetyRegressionChecks
             xmpOffsetInPayload: 24,
             payloadPadding: 800));
         await AssertUsableAsync(c, path, "HEIF idat 绝对基址", fileRef);
+    }
+
+    private static readonly byte[] XmpUuid =
+    [
+        0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8,
+        0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC,
+    ];
+
+    private static readonly byte[] OtherUuid =
+    [
+        0xEA, 0xF4, 0x2B, 0x5E, 0x1C, 0x98, 0x4B, 0x88,
+        0xB9, 0xFB, 0xB7, 0xDC, 0x40, 0x6E, 0x4D, 0x16,
+    ];
+
+    private static readonly PhotoFormatRule[] Cr3Rules =
+    [
+        new("cr3", "CR3", [".cr3"]),
+    ];
+
+    /// <summary>
+    /// Canon CR3 形态：ftyp + moov + 顶层 ISO 16684-3 XMP uuid 盒 + 非 XMP uuid 盒 + mdat。
+    /// 写 4 星再改 2 星只允许改 Rating 值 1 字节，总长度不变且复读准确。
+    /// </summary>
+    private static async Task CheckCr3TopLevelUuidAsync(Checks c, string root, Func<string, IFileRef> fileRef)
+    {
+        var path = Path.Combine(root, "cr3-top-level-uuid.cr3");
+        var original = BuildCr3(HeifXmpPacket(3));
+        await File.WriteAllBytesAsync(path, original);
+        var adapter = new HeifXmpContainerAdapter();
+
+        var canonical = await adapter.ReadCanonicalPacketAsync(fileRef(path));
+        c.True("CR3 顶层 XMP uuid 盒能定位 canonical 包", canonical is { Length: > 0 },
+            canonical is null ? "未定位到 XMP uuid 盒" : "包为空");
+        if (canonical is not null)
+        {
+            c.Equal("CR3 顶层 XMP uuid 包语义", 3,
+                XmpRatingReader.ReadPacket(canonical.Data, XmpRatingSource.Embedded).Value);
+        }
+
+        var image = new ImageFile(fileRef(path));
+        var group = PhotoGroupMap.Build([image], false, Cr3Rules).GroupFor(image)!;
+        var service = new RatingService();
+
+        var result4 = await service.SetRatingAsync(group, 4, safeMode: true);
+        c.Equal("CR3 顶层 XMP uuid 写 4 星 Applied", RatingWriteOutcome.Applied, result4.Outcome);
+        var after4 = await File.ReadAllBytesAsync(path);
+        c.Equal("CR3 写 4 星总长度不变", original.Length, after4.Length);
+        c.Equal("CR3 写 4 星仅改动 Rating 值 1 字节", 1, CountChangedBytes(original, after4));
+        c.Equal("CR3 写 4 星 store 复读准确", 4,
+            (await XmpRatingStoreFactory.Create(fileRef(path)).ReadAsync()).Value);
+        var packet4 = await adapter.ReadCanonicalPacketAsync(fileRef(path));
+        c.Equal("CR3 写 4 星 canonical 回读准确", 4,
+            XmpRatingReader.ReadPacket(packet4!.Data, XmpRatingSource.Embedded).Value);
+
+        var result2 = await service.SetRatingAsync(group, 2, safeMode: true);
+        c.Equal("CR3 顶层 XMP uuid 改写 2 星 Applied", RatingWriteOutcome.Applied, result2.Outcome);
+        var after2 = await File.ReadAllBytesAsync(path);
+        c.Equal("CR3 改写 2 星总长度不变", original.Length, after2.Length);
+        c.Equal("CR3 改写 2 星仅改动 Rating 值 1 字节", 1, CountChangedBytes(after4, after2));
+        c.Equal("CR3 改写 2 星 store 复读准确", 2,
+            (await XmpRatingStoreFactory.Create(fileRef(path)).ReadAsync()).Value);
+        var packet2 = await adapter.ReadCanonicalPacketAsync(fileRef(path));
+        c.Equal("CR3 改写 2 星 canonical 回读准确", 2,
+            XmpRatingReader.ReadPacket(packet2!.Data, XmpRatingSource.Embedded).Value);
+    }
+
+    /// <summary>两个顶层 XMP uuid 盒并存属于多候选，读取与整组预检都必须拒绝且逐字节未变。</summary>
+    private static async Task CheckCr3DuplicateUuidAsync(Checks c, string root, Func<string, IFileRef> fileRef)
+    {
+        var path = Path.Combine(root, "cr3-duplicate-uuid.cr3");
+        await File.WriteAllBytesAsync(path, BuildCr3(HeifXmpPacket(3), duplicateXmpUuid: true));
+        await AssertGroupRejectedAsync(c, path, "CR3 双顶层 XMP uuid 盒", fileRef);
+    }
+
+    /// <summary>meta 内 XMP 项与顶层 XMP uuid 盒并存同样属于多候选，不得按顺序取一个。</summary>
+    private static async Task CheckCr3MetaAndUuidAsync(Checks c, string root, Func<string, IFileRef> fileRef)
+    {
+        var path = Path.Combine(root, "cr3-meta-and-uuid.cr3");
+        var heif = BuildHeif(
+            HeifXmpPacket(3),
+            overlap: false,
+            duplicateIloc: false,
+            duplicateMeta: false,
+            multipleCandidates: false);
+        var bytes = Concat(heif, Box("uuid", XmpUuid, HeifXmpPacket(3)));
+        await File.WriteAllBytesAsync(path, bytes);
+        await AssertGroupRejectedAsync(c, path, "CR3 meta XMP 与顶层 XMP uuid 并存", fileRef);
+    }
+
+    /// <summary>只有非 XMP uuid 盒且没有 meta XMP 时，读取必须返回 null，不能把任意 uuid 当 XMP。</summary>
+    private static async Task CheckCr3NonXmpUuidOnlyAsync(Checks c, string root, Func<string, IFileRef> fileRef)
+    {
+        var path = Path.Combine(root, "cr3-non-xmp-uuid.cr3");
+        await File.WriteAllBytesAsync(path, BuildCr3(xmpPacket: null));
+        var packet = await new HeifXmpContainerAdapter().ReadCanonicalPacketAsync(fileRef(path));
+        c.True("CR3 仅有非 XMP uuid 盒时不误判为 XMP", packet is null, "读取返回了非空包");
+    }
+
+    private static async Task AssertGroupRejectedAsync(
+        Checks c,
+        string path,
+        string label,
+        Func<string, IFileRef> fileRef)
+    {
+        var original = await File.ReadAllBytesAsync(path);
+        await c.StorageFailsAsync(
+            label + "：读取明确 Unsupported",
+            StorageError.Unsupported,
+            () => new HeifXmpContainerAdapter().ReadCanonicalPacketAsync(fileRef(path)));
+
+        var image = new ImageFile(fileRef(path));
+        var group = PhotoGroupMap.Build([image], false, Cr3Rules).GroupFor(image)!;
+        var result = await new RatingService().SetRatingAsync(group, 4, safeMode: true);
+        c.Equal(label + "：整组预检拒写返回 RolledBack", RatingWriteOutcome.RolledBack, result.Outcome);
+        c.True(label + "：拒绝不标记任何文件被修改", !result.AnyFileModified);
+        c.Bytes(label + "：拒绝后逐字节未变", original, await File.ReadAllBytesAsync(path));
+    }
+
+    private static int CountChangedBytes(byte[] before, byte[] after)
+    {
+        if (before.Length != after.Length) return -1;
+        var changed = 0;
+        for (var index = 0; index < before.Length; index++)
+        {
+            if (before[index] != after[index]) changed++;
+        }
+
+        return changed;
+    }
+
+    private static byte[] BuildCr3(
+        byte[]? xmpPacket,
+        bool duplicateXmpUuid = false)
+    {
+        var ftyp = Box(
+            "ftyp",
+            Encoding.ASCII.GetBytes("crx "),
+            Be32(1),
+            Encoding.ASCII.GetBytes("crx "),
+            Encoding.ASCII.GetBytes("isom"));
+
+        // 最小合法 mvhd v0（100 字节负载），让 moov 结构成立；适配器只遍历顶层盒。
+        var mvhdPayload = new byte[100];
+        BinaryPrimitives.WriteUInt32BigEndian(mvhdPayload.AsSpan(12), 1000); // timescale
+        BinaryPrimitives.WriteUInt32BigEndian(mvhdPayload.AsSpan(16), 0x00010000); // rate 1.0
+        BinaryPrimitives.WriteUInt16BigEndian(mvhdPayload.AsSpan(20), 0x0100); // volume 1.0
+        BinaryPrimitives.WriteUInt32BigEndian(mvhdPayload.AsSpan(36), 0x00010000);
+        BinaryPrimitives.WriteUInt32BigEndian(mvhdPayload.AsSpan(44), 0x00010000);
+        BinaryPrimitives.WriteUInt32BigEndian(mvhdPayload.AsSpan(52), 0x40000000);
+        BinaryPrimitives.WriteUInt32BigEndian(mvhdPayload.AsSpan(96), 1); // next_track_ID
+        var moov = Box("moov", Box("mvhd", mvhdPayload));
+
+        var parts = new List<byte[]> { ftyp, moov };
+        if (xmpPacket is not null)
+        {
+            parts.Add(Box("uuid", XmpUuid, xmpPacket));
+            if (duplicateXmpUuid)
+                parts.Add(Box("uuid", XmpUuid, xmpPacket));
+        }
+
+        var otherUuidPayload = new byte[32];
+        Array.Fill(otherUuidPayload, (byte)0x5A);
+        parts.Add(Box("uuid", OtherUuid, otherUuidPayload));
+        var mdatPayload = new byte[64];
+        Array.Fill(mdatPayload, (byte)0x33);
+        parts.Add(Box("mdat", mdatPayload));
+        return Concat([.. parts]);
     }
 
     private static async Task AssertUsableAsync(

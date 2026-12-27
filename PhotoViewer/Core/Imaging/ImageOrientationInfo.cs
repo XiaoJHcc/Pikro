@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using MetadataExtractor.Formats.Exif;
+using MetadataExtractor.Formats.Jpeg;
+using MetadataExtractor.Formats.Png;
 using MetadataExtractor;
 
 namespace PhotoViewer.Core.Imaging;
@@ -102,24 +104,51 @@ public readonly struct ImageOrientationInfo
     }
 
     /// <summary>
-    /// 从 ExifIFD0 读 Orientation；从 ExifSubIFD 读 ExifImageWidth/Height（传感器原始尺寸，与 Orientation 无关）。
+    /// 从 ExifIFD0 读 Orientation；优先从 ExifSubIFD 读 ExifImageWidth/Height（传感器原始尺寸），
+    /// 缺失时回退到标准容器帧头（JPEG SOF / PNG IHDR / ExifIFD0 ImageWidth/Height），
+    /// 避免不含 EXIF 尺寸标签的 JPEG 退回全画幅兜底估算。
     /// </summary>
     private static ImageOrientationInfo FromExifDirectories(IReadOnlyList<MetadataExtractor.Directory> directories)
     {
         int orientation = 1;
         int sw = 0, sh = 0;
+        int fallbackW = 0, fallbackH = 0;
 
         foreach (var dir in directories)
         {
             if (dir is ExifIfd0Directory ifd0)
             {
                 orientation = TryReadIntOrDefault(ifd0, ExifDirectoryBase.TagOrientation, 1);
+                if (fallbackW == 0 || fallbackH == 0)
+                {
+                    int w = TryReadIntOrDefault(ifd0, ExifDirectoryBase.TagImageWidth, 0);
+                    int h = TryReadIntOrDefault(ifd0, ExifDirectoryBase.TagImageHeight, 0);
+                    if (w > 0 && h > 0) { fallbackW = w; fallbackH = h; }
+                }
             }
             else if (dir is ExifSubIfdDirectory sub)
             {
                 if (sw == 0) sw = TryReadIntOrDefault(sub, ExifDirectoryBase.TagExifImageWidth, 0);
                 if (sh == 0) sh = TryReadIntOrDefault(sub, ExifDirectoryBase.TagExifImageHeight, 0);
             }
+            else if (dir is JpegDirectory jpeg)
+            {
+                int w = TryReadIntOrDefault(jpeg, JpegDirectory.TagImageWidth, 0);
+                int h = TryReadIntOrDefault(jpeg, JpegDirectory.TagImageHeight, 0);
+                if (w > 0 && h > 0) { fallbackW = w; fallbackH = h; }
+            }
+            else if (dir is PngDirectory png && (fallbackW == 0 || fallbackH == 0))
+            {
+                int w = TryReadIntOrDefault(png, PngDirectory.TagImageWidth, 0);
+                int h = TryReadIntOrDefault(png, PngDirectory.TagImageHeight, 0);
+                if (w > 0 && h > 0) { fallbackW = w; fallbackH = h; }
+            }
+        }
+
+        if (sw <= 0 || sh <= 0)
+        {
+            sw = fallbackW;
+            sh = fallbackH;
         }
 
         var (rotCw, mirror) = ImageOrientationMapping.ToDisplay(orientation);

@@ -2,8 +2,10 @@ using System.Globalization;
 using System.Reactive.Concurrency;
 using System.Runtime.CompilerServices;
 using System.Text;
+using ImageMetadataReader = MetadataExtractor.ImageMetadataReader;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Exif;
+using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Library;
 using PhotoViewer.Core.Rating;
 using PhotoViewer.Core.AI;
@@ -28,6 +30,7 @@ internal static class RatingChecks
     public static async Task RunAsync(Checks c, string root)
     {
         await CheckLocatorAsync(c);
+        await CheckJpegLogicalSizeAsync(c);
         await CheckArwEmbeddedAsync(c, root);
         await CheckSourcesAndDedupeAsync(c, root);
         await CheckStaleIndexWriteAsync(c, root);
@@ -46,6 +49,9 @@ internal static class RatingChecks
         await CheckPrecheckZeroModificationAsync(c, root);
         await CheckRollbackAsync(c, root);
         await CheckCommitFailureAsync(c, root);
+        await CheckWriteFaultEnospcAsync(c, root);
+        await CheckReadOnlyEmbeddedPrecheckAsync(c, root);
+        await CheckPrecheckCancellationAsync(c, root);
         await CheckMultiXmpAsync(c, root);
         await CheckFolderIndexAsync(c, root);
         await CheckRefreshSequenceAsync(c, root);
@@ -215,6 +221,25 @@ internal static class RatingChecks
     }
 
     // ---------------------------------------------------------------- ARW 内嵌
+
+    private static Task CheckJpegLogicalSizeAsync(Checks c)
+    {
+        c.Section("无 EXIF 尺寸标签 JPEG 逻辑尺寸");
+
+        const string fixture = "Fixtures/jpeg/color-p3.jpg";
+        if (!File.Exists(fixture))
+        {
+            c.Skip("无 EXIF 尺寸标签 JPEG 回退到 SOF 尺寸", "缺少夹具 " + fixture);
+            return Task.CompletedTask;
+        }
+
+        using var stream = File.OpenRead(fixture);
+        var directories = ImageMetadataReader.ReadMetadata(stream);
+        var info = ImageOrientationInfo.FromDirectories(directories, isHeif: false);
+        c.Equal("color-p3.jpg 无 EXIF 尺寸标签时 SensorWidth 取 SOF 宽度", 1200, info.SensorWidth);
+        c.Equal("color-p3.jpg 无 EXIF 尺寸标签时 SensorHeight 取 SOF 高度", 800, info.SensorHeight);
+        return Task.CompletedTask;
+    }
 
     private static async Task CheckArwEmbeddedAsync(Checks c, string root)
     {
@@ -2146,6 +2171,127 @@ internal static class RatingChecks
         c.Bytes("能力预检失败零修改", capabilityOriginal, await File.ReadAllBytesAsync(capabilityPath));
     }
 
+    // ---------------------------------------------------------------- 物理写入 ENOSPC / 只读内嵌 / 预检取消
+
+    private static async Task CheckWriteFaultEnospcAsync(Checks c, string root)
+    {
+        c.Section("物理 WriteAsync 中途 ENOSPC 的逆序补偿与补偿失败");
+
+        var rules = Rules(("jpg", "JPG", ".jpg"));
+
+        // 第 2 个来源（a.xmp）在物理 WriteAsync 写入后抛 IOException，容器先自愈该来源，
+        // 事务层再逆序补偿第 1 个已写来源（a.jpg）；两者都恢复原字节并返回 RolledBack。
+        var rollbackPath = CopyFixture("Fixtures/jpeg/color-srgb.jpg", root, "enospc-rollback.jpg");
+        var rollbackSidecar = Path.Combine(root, "enospc-rollback.xmp");
+        var rollbackJpgOriginal = await File.ReadAllBytesAsync(rollbackPath);
+        var rollbackSidecarOriginal = Sidecar("1");
+        await File.WriteAllBytesAsync(rollbackSidecar, rollbackSidecarOriginal);
+        var rollbackImage = new ImageFile(new LocalFileRef(rollbackPath));
+        var rollbackGroup = PhotoGroupMap.Build([rollbackImage], false, rules).GroupFor(rollbackImage)!;
+        var rollbackJpgPlan = new WriteFaultPlan(failOnWrite: 0, writeBeforeThrow: false);
+        var rollbackSidecarPlan = new WriteFaultPlan(failOnWrite: 1, writeBeforeThrow: true);
+        var rollbackService = new RatingService(file => XmpRatingStoreFactory.Create(
+            new WriteFaultingFileRef(
+                file,
+                IsXmp(file.Name) ? rollbackSidecarPlan : rollbackJpgPlan)));
+
+        var rolled = await rollbackService.SetRatingAsync(rollbackGroup, 4, safeMode: true);
+        c.Equal("第 2 来源物理写入 ENOSPC 后逆序补偿返回 RolledBack", RatingWriteOutcome.RolledBack, rolled.Outcome);
+        c.Bytes("逆序补偿后代表文件恢复原字节", rollbackJpgOriginal, await File.ReadAllBytesAsync(rollbackPath));
+        c.Bytes("失败来源自愈后 sidecar 恢复原字节", rollbackSidecarOriginal, await File.ReadAllBytesAsync(rollbackSidecar));
+        c.Equal("逆序补偿后代表文件磁盘值回到写入前", 3,
+            (await XmpRatingStoreFactory.Create(new LocalFileRef(rollbackPath)).ReadAsync()).Value);
+        c.Equal("失败来源自愈后 sidecar 磁盘值保持写入前", 1,
+            (await XmpRatingStoreFactory.CreateSidecar(new LocalFileRef(rollbackSidecar)).ReadAsync()).Value);
+        c.NoTempArtifacts("ENOSPC 逆序补偿路径无临时文件", root);
+
+        // 同一故障下，第 1 来源的补偿写回也抛 IOException：无法证实整组一致，返回 Partial。
+        var partialPath = CopyFixture("Fixtures/jpeg/color-srgb.jpg", root, "enospc-partial.jpg");
+        var partialSidecar = Path.Combine(root, "enospc-partial.xmp");
+        var partialSidecarOriginal = Sidecar("1");
+        await File.WriteAllBytesAsync(partialSidecar, partialSidecarOriginal);
+        var partialImage = new ImageFile(new LocalFileRef(partialPath));
+        var partialGroup = PhotoGroupMap.Build([partialImage], false, rules).GroupFor(partialImage)!;
+        var partialJpgPlan = new WriteFaultPlan(failOnWrite: 2, writeBeforeThrow: false);
+        var partialSidecarPlan = new WriteFaultPlan(failOnWrite: 1, writeBeforeThrow: true);
+        var partialService = new RatingService(file => XmpRatingStoreFactory.Create(
+            new WriteFaultingFileRef(
+                file,
+                IsXmp(file.Name) ? partialSidecarPlan : partialJpgPlan)));
+
+        var partial = await partialService.SetRatingAsync(partialGroup, 4, safeMode: true);
+        c.Equal("补偿写回同样 ENOSPC 时返回 Partial", RatingWriteOutcome.Partial, partial.Outcome);
+        c.True("补偿失败结果标记文件曾被修改", partial.AnyFileModified);
+        c.True("补偿失败明示补偿错误",
+            partial.Files.SelectMany(file => file.Sources).Any(source => source.CompensationError != null));
+        c.Bytes("补偿失败时失败来源自愈后 sidecar 保持原字节",
+            partialSidecarOriginal, await File.ReadAllBytesAsync(partialSidecar));
+        c.Equal("补偿失败后代表文件保留新写入值", 4,
+            (await XmpRatingStoreFactory.Create(new LocalFileRef(partialPath)).ReadAsync()).Value);
+    }
+
+    private static async Task CheckReadOnlyEmbeddedPrecheckAsync(Checks c, string root)
+    {
+        c.Section("内嵌文件随机写能力不可用时预检整组拒写");
+
+        var rules = Rules(("jpg", "JPG", ".jpg"));
+        var jpgPath = CopyFixture("Fixtures/jpeg/color-srgb.jpg", root, "readonly-embedded.jpg");
+        var sidecarPath = Path.Combine(root, "readonly-embedded.xmp");
+        var jpgOriginal = await File.ReadAllBytesAsync(jpgPath);
+        var sidecarOriginal = Sidecar("1");
+        await File.WriteAllBytesAsync(sidecarPath, sidecarOriginal);
+        var image = new ImageFile(new LocalFileRef(jpgPath));
+        var group = PhotoGroupMap.Build([image], false, rules).GroupFor(image)!;
+
+        var service = new RatingService(
+            file => new ContainerRatingStore(
+                new CapabilityFileRef(file, StorageCapability.Unsupported),
+                new JpegXmpContainerAdapter()),
+            file => XmpRatingStoreFactory.CreateSidecar(file));
+        var result = await service.SetRatingAsync(group, 4, safeMode: true);
+        c.Equal("内嵌随机写不可用时整组预检拒写", RatingWriteOutcome.RolledBack, result.Outcome);
+        c.True("只读内嵌预检不产生物理修改", !result.AnyFileModified);
+        c.True("只读内嵌失败仅归类为不支持", result.IsUnsupportedOnlyFailure);
+        c.Bytes("只读内嵌预检后 JPG 未改", jpgOriginal, await File.ReadAllBytesAsync(jpgPath));
+        c.Bytes("只读内嵌预检后 sidecar 未改", sidecarOriginal, await File.ReadAllBytesAsync(sidecarPath));
+        c.NoTempArtifacts("只读内嵌预检无临时文件", root);
+    }
+
+    private static async Task CheckPrecheckCancellationAsync(Checks c, string root)
+    {
+        c.Section("预检阶段显式取消零修改");
+
+        var rules = Rules(("jpg", "JPG", ".jpg"));
+        var jpgPath = CopyFixture("Fixtures/jpeg/color-srgb.jpg", root, "cancel-precheck.jpg");
+        var sidecarPath = Path.Combine(root, "cancel-precheck.xmp");
+        var jpgOriginal = await File.ReadAllBytesAsync(jpgPath);
+        var sidecarOriginal = Sidecar("1");
+        await File.WriteAllBytesAsync(sidecarPath, sidecarOriginal);
+        var image = new ImageFile(new LocalFileRef(jpgPath));
+        var group = PhotoGroupMap.Build([image], false, rules).GroupFor(image)!;
+
+        using var cancellation = new CancellationTokenSource();
+        var prepareCalls = 0;
+        var service = new RatingService
+        {
+            BeforePrepareSourceForTest = (_, _) =>
+            {
+                if (Interlocked.Increment(ref prepareCalls) == 1) cancellation.Cancel();
+                return Task.CompletedTask;
+            },
+        };
+        var result = await service.SetRatingAsync(
+            group, 4, safeMode: true, cancellationToken: cancellation.Token);
+        c.Equal("预检阶段显式取消返回 Canceled", RatingWriteOutcome.Canceled, result.Outcome);
+        c.True("预检取消未产生物理修改", !result.AnyFileModified);
+        c.Bytes("预检取消后 JPG 未改", jpgOriginal, await File.ReadAllBytesAsync(jpgPath));
+        c.Bytes("预检取消后 sidecar 未改", sidecarOriginal, await File.ReadAllBytesAsync(sidecarPath));
+        c.NoTempArtifacts("预检取消无临时文件", root);
+    }
+
+    private static bool IsXmp(string name) =>
+        string.Equals(Path.GetExtension(name), ".xmp", StringComparison.OrdinalIgnoreCase);
+
     // ---------------------------------------------------------------- 训练
 
 #if PHOTOVIEWER_DINO
@@ -2377,6 +2523,112 @@ internal static class RatingChecks
 
         if (left.Length != right.Length) changed.Add(-1);
         return changed;
+    }
+
+    /// <summary>按物理写入序号注入一次 IOException（模拟 ENOSPC），可选先写入再抛错。</summary>
+    private sealed class WriteFaultPlan
+    {
+        private readonly int _failOnWrite;
+        private readonly bool _writeBeforeThrow;
+        private int _writes;
+
+        public WriteFaultPlan(int failOnWrite, bool writeBeforeThrow)
+        {
+            _failOnWrite = failOnWrite;
+            _writeBeforeThrow = writeBeforeThrow;
+        }
+
+        public bool WriteBeforeThrow => _writeBeforeThrow;
+
+        public bool ShouldFailNextWrite() =>
+            _failOnWrite > 0 && Interlocked.Increment(ref _writes) == _failOnWrite;
+    }
+
+    private sealed class WriteFaultingFileRef : IFileRef
+    {
+        private readonly IFileRef _inner;
+        private readonly WriteFaultPlan _plan;
+
+        public WriteFaultingFileRef(IFileRef inner, WriteFaultPlan plan)
+        {
+            _inner = inner;
+            _plan = plan;
+        }
+
+        public string Name => _inner.Name;
+        public Uri Path => _inner.Path;
+        public StorageItemId StorageId => _inner.StorageId;
+        public StorageCapabilities Capabilities => _inner.Capabilities;
+        public string? TryGetLocalPath() => _inner.TryGetLocalPath();
+
+        public Task<Stream> OpenReadAsync(CancellationToken cancellationToken = default) =>
+            _inner.OpenReadAsync(cancellationToken);
+
+        public Task<StorageItemBasicProperties> GetBasicPropertiesAsync(CancellationToken cancellationToken = default) =>
+            _inner.GetBasicPropertiesAsync(cancellationToken);
+
+        public Task<IFolderRef?> GetParentAsync(CancellationToken cancellationToken = default) =>
+            _inner.GetParentAsync(cancellationToken);
+
+        public async Task<IStorageRandomAccessSession> OpenRandomAccessAsync(
+            StorageAccessMode mode,
+            CancellationToken cancellationToken = default)
+        {
+            var session = await _inner.OpenRandomAccessAsync(mode, cancellationToken).ConfigureAwait(false);
+            return mode == StorageAccessMode.ReadWrite
+                ? new WriteFaultingSession(session, _plan)
+                : session;
+        }
+
+        public Task AtomicWriteAsync(
+            Func<Stream, CancellationToken, Task> writeAsync,
+            StorageRevision? expectedRevision = null,
+            CancellationToken cancellationToken = default) =>
+            _inner.AtomicWriteAsync(writeAsync, expectedRevision, cancellationToken);
+
+        public Task DeleteAsync(CancellationToken cancellationToken = default) =>
+            _inner.DeleteAsync(cancellationToken);
+    }
+
+    private sealed class WriteFaultingSession : IStorageRandomAccessSession
+    {
+        private readonly IStorageRandomAccessSession _inner;
+        private readonly WriteFaultPlan _plan;
+
+        public WriteFaultingSession(IStorageRandomAccessSession inner, WriteFaultPlan plan)
+        {
+            _inner = inner;
+            _plan = plan;
+        }
+
+        public long Length => _inner.Length;
+        public StorageRevision? Revision => _inner.Revision;
+
+        public ValueTask<int> ReadAsync(long offset, Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            _inner.ReadAsync(offset, buffer, cancellationToken);
+
+        public async ValueTask WriteAsync(
+            long offset,
+            ReadOnlyMemory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            if (_plan.ShouldFailNextWrite())
+            {
+                if (_plan.WriteBeforeThrow)
+                    await _inner.WriteAsync(offset, buffer, cancellationToken).ConfigureAwait(false);
+                throw new IOException("No space left on device (ENOSPC)");
+            }
+
+            await _inner.WriteAsync(offset, buffer, cancellationToken).ConfigureAwait(false);
+        }
+
+        public ValueTask SetLengthAsync(long length, CancellationToken cancellationToken = default) =>
+            _inner.SetLengthAsync(length, cancellationToken);
+
+        public ValueTask FlushAsync(CancellationToken cancellationToken = default) =>
+            _inner.FlushAsync(cancellationToken);
+
+        public ValueTask DisposeAsync() => _inner.DisposeAsync();
     }
 
     /// <summary>委托本地文件，但在 ReadWrite 会话的 Flush 时注入失败（可选一次性或持续）。</summary>

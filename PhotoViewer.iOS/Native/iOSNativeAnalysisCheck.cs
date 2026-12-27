@@ -261,7 +261,8 @@ internal static class iOSNativeAnalysisCheck
                     if (enhancedBytes <= 0) throw new InvalidOperationException("增强图缺少像素数据");
                     await SettleAsync(root);
                     using var after = CaptureSrgbFrame(root);
-                    difference = EnhancementAcceptance.MeasureDifference(before, after);
+                    var (minU, minV, maxU, maxV) = PhotoVisibleRegion(root);
+                    difference = EnhancementAcceptance.MeasureDifference(before, after, minU, minV, maxU, maxV);
                     if (difference.Mean < 6 || difference.Max < 30)
                         throw new InvalidOperationException(
                             $"增强预览未改变上屏像素：平均差 {difference.Mean:0.##}、最大差 {difference.Max}（要求 ≥6 / ≥30）");
@@ -269,7 +270,7 @@ internal static class iOSNativeAnalysisCheck
                     await SettleAsync(root);
                     if (session.IsEnhanced || session.EnhancedDisplay) throw new InvalidOperationException("再次 ToggleEnhance 未还原原片");
                     using var restored = CaptureSrgbFrame(root);
-                    var restoreDifference = EnhancementAcceptance.MeasureDifference(before, restored);
+                    var restoreDifference = EnhancementAcceptance.MeasureDifference(before, restored, minU, minV, maxU, maxV);
                     if (restoreDifference.Mean > 2 || restoreDifference.Max > 12)
                         throw new InvalidOperationException(
                             $"关闭增强后未还原原片：平均差 {restoreDifference.Mean:0.##}、最大差 {restoreDifference.Max}");
@@ -458,19 +459,34 @@ internal static class iOSNativeAnalysisCheck
         bool phone = root.Form != ScreenForm.Wide;
         bool portrait = root.Form == ScreenForm.PhonePortrait;
         var input = root.PhoneSlotsInput;
-        // 左右布局（含手机横屏）的分析栏内容纵贯窗口全高，顶部/底部安全区只推瓦片起点、不缩主轴；
-        // 上下布局与手机竖屏的内容才收在安全区内（SHELL-11）。
-        double available = phone
-            ? portrait
-                ? (double)bounds.Width - input.Safe.Left - input.Safe.Right
-                : (double)bounds.Height - input.Safe.Top - input.Safe.Bottom
-            : row
-                ? (double)bounds.Width - (double)safe.Left - (double)safe.Right
-                : (double)bounds.Height;
-        double padding = phone ? ToolRegionGeometry.PhonePadding : AnalysisPanelGeometry.Padding;
-        double expected = AnalysisPanelGeometry.TileSize(available, tiles.Count, padding);
         var panes = root.Panes;
         var slots = root.PhoneSlots;
+        double startInset;
+        double available;
+        if (phone)
+        {
+            startInset = portrait ? input.Safe.Left : input.Safe.Top;
+            available = portrait
+                ? (double)bounds.Width - input.Safe.Left - input.Safe.Right
+                : (double)bounds.Height - input.Safe.Top - input.Safe.Bottom;
+        }
+        else if (row)
+        {
+            var (occLeft, occRight) = OcclusionAvoidance.AlongHorizontalBand(
+                panes.Analysis.Y, panes.Analysis.Height, (double)bounds.Width, root.ActiveOcclusions);
+            startInset = Math.Max((double)safe.Left, occLeft);
+            double endInset = Math.Max((double)safe.Right, occRight);
+            available = Math.Max(1, (double)bounds.Width - startInset - endInset);
+        }
+        else
+        {
+            var (occTop, occBottom) = OcclusionAvoidance.AlongVerticalBand(
+                panes.Analysis.X, panes.Analysis.Width, (double)bounds.Height, root.ActiveOcclusions);
+            startInset = occTop;
+            available = Math.Max(1, (double)bounds.Height - occTop - occBottom);
+        }
+        double padding = phone ? ToolRegionGeometry.PhonePadding : AnalysisPanelGeometry.Padding;
+        double expected = AnalysisPanelGeometry.TileSize(available, tiles.Count, padding);
         double cross = phone
             ? portrait ? (double)slots.Analysis.Height : (double)slots.Analysis.Width
             : row ? (double)panes.Analysis.Height : (double)panes.Analysis.Width;
@@ -491,7 +507,6 @@ internal static class iOSNativeAnalysisCheck
         if (Math.Abs(endGap - expectedEndGap) > 1.5)
             throw new InvalidOperationException(
                 $"{(phone ? (portrait ? "手机竖屏" : "手机横屏") : row ? "行" : "列")}布局分析瓦片朝控制侧留白 {endGap} 不是 {expectedEndGap:0.#}");
-        double startInset = phone ? (portrait ? input.Safe.Left : input.Safe.Top) : row ? (double)safe.Left : (double)safe.Top;
         for (int index = 0; index < tiles.Count; index++)
         {
             var frame = tiles[index].Frame;
@@ -577,6 +592,21 @@ internal static class iOSNativeAnalysisCheck
     {
         using var linear = root.Photo.CaptureLinearFrame();
         return ColorEngine.ToSrgb8(linear);
+    }
+
+    /// <summary>返回主图可见分区在主图帧中的归一化区域，避免小屏宽形态下栏位遮挡的黑边稀释像素均值。</summary>
+    private static (double MinU, double MinV, double MaxU, double MaxV) PhotoVisibleRegion(iOSNativeRootViewController root)
+    {
+        if (root.Form != ScreenForm.Wide) return (0, 0, 1, 1);
+        double width = (double)root.Photo.Bounds.Width;
+        double height = (double)root.Photo.Bounds.Height;
+        var photo = root.Panes.Photo;
+        if (width <= 0 || height <= 0 || photo.Width <= 0 || photo.Height <= 0) return (0, 0, 1, 1);
+        double minU = Math.Clamp(photo.X / width, 0, 1);
+        double minV = Math.Clamp(photo.Y / height, 0, 1);
+        double maxU = Math.Clamp(photo.MaxX / width, minU, 1);
+        double maxV = Math.Clamp(photo.MaxY / height, minV, 1);
+        return (minU, minV, maxU, maxV);
     }
 
     /// <summary>读取 BGRA8 图像的中心像素（R/G/B）。</summary>

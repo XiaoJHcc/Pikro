@@ -291,6 +291,25 @@ public static class DinoFeatureExtractor
         TryUnloadWhenIdle();
     }
 
+    /// <summary>
+    /// 供批量索引器在整段 DINO 推理阶段持有的后台作用域：避免单组间隙 <see cref="_backgroundRuns"/>
+    /// 短暂归零触发非 Critical 的 Warning 误卸载并在下一组立刻重建，批次结束退出作用域时仍立即补卸载。
+    /// </summary>
+    internal static IDisposable EnterBatchSessionScope()
+    {
+        Interlocked.Increment(ref _backgroundRuns);
+        return new BatchSessionScope();
+    }
+
+    private sealed class BatchSessionScope : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0) ExitBackgroundRun();
+        }
+    }
+
     // ---- 统一内存管控 ----
 
     /// <summary>内存客户端:ONNX 会话占用;Warning 起请求卸载(下次推理惰性重建,不阻塞调用方)。</summary>

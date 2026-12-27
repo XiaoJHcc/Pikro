@@ -9,13 +9,17 @@ namespace PhotoViewer.Core.Exif;
 
 /// <summary>
 /// HEIF/HEIC/HIF/AVIF/CR3 等 ISOBMFF 容器的 XMP 读取适配器。
-/// 只认 <c>meta</c> 下 <c>iinf</c> 中类型为 <c>mime</c>、内容类型为 XML/RDF 的项，
-/// 通过 <c>iloc</c> 的全部 extent 定位到 <c>mdat</c> 内的精确文件范围。
+/// 支持两种标准 XMP 承载位置：
+/// <list type="number">
+/// <item><c>meta</c> 下 <c>iinf</c> 中类型为 <c>mime</c>、内容类型为 XML/RDF 的项（HEIF/AVIF），
+/// 通过 <c>iloc</c> 的全部 extent 定位到 <c>mdat</c> 内的精确文件范围；</item>
+/// <item>顶层 ISO 16684-3 XMP <c>uuid</c> 盒（UUID <c>BE7ACFCB-97A9-42E8-9C71-999491E3AFAC</c>，如 Canon CR3）。</item>
+/// </list>
 /// </summary>
 /// <remarks>
 /// <para>多个 meta 盒、多个 <c>pitm</c>/<c>iinf</c>/<c>iloc</c>/<c>idat</c>、多个候选 XMP 项
-/// （RDF 与 XML 同时出现也算多候选）、多 extent 或 <c>idat</c> 承载的 XMP 项一律
-/// <see cref="StorageError.Unsupported"/>，不按顺序取第一个。</para>
+/// （RDF 与 XML 同时出现、多个 XMP <c>uuid</c> 盒、或 <c>meta</c> XMP 项与顶层 XMP <c>uuid</c> 盒并存均算多候选）、
+/// 多 extent 或 <c>idat</c> 承载的 XMP 项一律 <see cref="StorageError.Unsupported"/>，不按顺序取第一个。</para>
 /// <para>其它 item 的全部 extent 都会被解析成文件绝对范围：<c>idat</c> 的 box 偏移按 meta payload
 /// 绝对基址换算，<c>iloc</c> 的 base_offset 对 idat 承载的 extent 同样生效，所有范围相加都做溢出检查。
 /// XMP 范围与任一其它 item 的范围相交（共享 extent 或重叠）时明确拒绝；项间引用
@@ -33,7 +37,15 @@ public sealed class HeifXmpContainerAdapter : IXmpContainerAdapter
     private const uint BoxIloc = 0x696C6F63;
     private const uint BoxIdat = 0x69646174;
     private const uint BoxMdat = 0x6D646174;
+    private const uint BoxUuid = 0x75756964;
     private const uint ItemTypeMime = 0x6D696D65;
+
+    /// <summary>ISO 16684-3 / Adobe XMP 顶层 uuid 盒的 16 字节标准 UUID（BE7ACFCB-97A9-42E8-9C71-999491E3AFAC）。</summary>
+    private static ReadOnlySpan<byte> XmpUuid =>
+    [
+        0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8,
+        0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC,
+    ];
 
     private const int MaxTopLevelBoxes = 4096;
     private const int MaxMetaBytes = 64 << 20;
@@ -73,15 +85,37 @@ public sealed class HeifXmpContainerAdapter : IXmpContainerAdapter
         var topLevel = await ReadTopLevelBoxesAsync(session, fileLength, cancellationToken)
             .ConfigureAwait(false);
         BoxInfo? metaBox = null;
+        BoxInfo? xmpUuidBox = null;
         foreach (var box in topLevel)
         {
-            if (box.Type != BoxMeta) continue;
-            if (metaBox is not null)
-                throw Unsupported(MultipleMetadataMessage);
-            metaBox = box;
+            if (box.Type == BoxMeta)
+            {
+                if (metaBox is not null)
+                    throw Unsupported(MultipleMetadataMessage);
+                metaBox = box;
+            }
+            else if (box.Type == BoxUuid && box.PayloadLength >= 16)
+            {
+                var uuidBytes = await XmpContainerIO.ReadExactlyAsync(
+                    session,
+                    box.PayloadOffset,
+                    16,
+                    cancellationToken).ConfigureAwait(false);
+                if (uuidBytes.AsSpan().SequenceEqual(XmpUuid))
+                {
+                    if (xmpUuidBox is not null)
+                        throw Unsupported(MultipleMetadataMessage);
+                    xmpUuidBox = box;
+                }
+            }
         }
 
-        if (metaBox is not { } meta) return null;
+        if (metaBox is not { } meta)
+        {
+            if (xmpUuidBox is not { } uuidBox) return null;
+            return await ReadTopLevelUuidXmpAsync(session, uuidBox, fileLength, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         if (meta.PayloadLength < 4)
             throw Unsupported(StructureDamagedMessage);
@@ -138,7 +172,17 @@ public sealed class HeifXmpContainerAdapter : IXmpContainerAdapter
         var locations = ParseIloc(metaPayload, iloc.Value, fileLength);
 
         var item = SelectXmpItem(items);
-        if (item is null) return null;
+        if (item is null)
+        {
+            if (xmpUuidBox is not { } uuidBox) return null;
+            var (uuidOffset, uuidLength) = ValidateTopLevelUuidRange(uuidBox, fileLength);
+            EnsureNoOverlapWithOtherItems(locations, excludedItemId: null, uuidOffset, uuidLength, idat, meta.PayloadOffset, fileLength);
+            return await ReadTopLevelUuidXmpAsync(session, uuidBox, fileLength, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (xmpUuidBox is not null)
+            throw Unsupported(MultipleMetadataMessage);
         if (item.ItemId == primaryItemId)
             throw Unsupported(UnsupportedStructureMessage);
 
@@ -160,29 +204,7 @@ public sealed class HeifXmpContainerAdapter : IXmpContainerAdapter
         if (!IsInsideMdat(topLevel, offset, extent.Length))
             throw Unsupported(UnsupportedStructureMessage);
 
-        var xmpEnd = AddLength(offset, extent.Length, "XMP 项范围");
-        foreach (var other in locations.Values)
-        {
-            if (other.ItemId == location.ItemId) continue;
-            if (other.ConstructionMethod == 2)
-            {
-                // 项间引用（method 2）的数据由被引用项提供，无法逐 extent 证明与 XMP 不共享字节。
-                throw Unsupported(UnsupportedStructureMessage);
-            }
-
-            foreach (var otherExtent in other.Extents)
-            {
-                var (otherStart, otherEnd) = ResolveExtentRange(
-                    other, otherExtent, idat, meta.PayloadOffset, fileLength);
-                if (otherStart < xmpEnd && otherEnd > offset)
-                {
-                    Log.LogError(
-                        $"XMP 项范围 {offset}+{extent.Length} 与 item {other.ItemId} 的 " +
-                        $"extent {otherStart}+{otherEnd - otherStart} 重叠或共享字节");
-                    throw Unsupported(SharedStorageMessage);
-                }
-            }
-        }
+        EnsureNoOverlapWithOtherItems(locations, location.ItemId, offset, extent.Length, idat, meta.PayloadOffset, fileLength);
 
         var data = await XmpContainerIO.ReadExactlyAsync(
             session,
@@ -194,6 +216,72 @@ public sealed class HeifXmpContainerAdapter : IXmpContainerAdapter
         {
             Packet = new XmpContainerPacket(offset, data.Length, data),
         };
+    }
+
+    /// <summary>校验顶层 ISO 16684-3 XMP uuid 盒负载范围并返回 XMP 包绝对偏移与长度。</summary>
+    private static (long Offset, long Length) ValidateTopLevelUuidRange(BoxInfo uuidBox, long fileLength)
+    {
+        var packetLength = uuidBox.PayloadLength - 16;
+        if (packetLength <= 0)
+            throw Unsupported(StructureDamagedMessage);
+        if (packetLength > MaxXmpPacketBytes)
+            throw Unsupported(XmpTooLargeMessage);
+        var packetOffset = AddOffset(uuidBox.PayloadOffset, 16, "XMP uuid 盒负载偏移");
+        if (packetOffset > fileLength || packetLength > fileLength - packetOffset)
+            throw Unsupported(StructureDamagedMessage);
+        return (packetOffset, packetLength);
+    }
+
+    private static async Task<HeifDocument> ReadTopLevelUuidXmpAsync(
+        IStorageRandomAccessSession session,
+        BoxInfo uuidBox,
+        long fileLength,
+        CancellationToken cancellationToken)
+    {
+        var (packetOffset, packetLength) = ValidateTopLevelUuidRange(uuidBox, fileLength);
+        var data = await XmpContainerIO.ReadExactlyAsync(
+            session,
+            packetOffset,
+            (int)packetLength,
+            cancellationToken).ConfigureAwait(false);
+        return new HeifDocument
+        {
+            Packet = new XmpContainerPacket(packetOffset, data.Length, data),
+        };
+    }
+
+    private static void EnsureNoOverlapWithOtherItems(
+        Dictionary<int, IlocItem> locations,
+        int? excludedItemId,
+        long offset,
+        long length,
+        SpanBox? idat,
+        long metaPayloadOffset,
+        long fileLength)
+    {
+        var xmpEnd = AddLength(offset, length, "XMP 项范围");
+        foreach (var other in locations.Values)
+        {
+            if (excludedItemId.HasValue && other.ItemId == excludedItemId.Value) continue;
+            if (other.ConstructionMethod == 2)
+            {
+                // 项间引用（method 2）的数据由被引用项提供，无法逐 extent 证明与 XMP 不共享字节。
+                throw Unsupported(UnsupportedStructureMessage);
+            }
+
+            foreach (var otherExtent in other.Extents)
+            {
+                var (otherStart, otherEnd) = ResolveExtentRange(
+                    other, otherExtent, idat, metaPayloadOffset, fileLength);
+                if (otherStart < xmpEnd && otherEnd > offset)
+                {
+                    Log.LogError(
+                        $"XMP 项范围 {offset}+{length} 与 item {other.ItemId} 的 " +
+                        $"extent {otherStart}+{otherEnd - otherStart} 重叠或共享字节");
+                    throw Unsupported(SharedStorageMessage);
+                }
+            }
+        }
     }
 
     /// <summary>

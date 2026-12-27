@@ -195,11 +195,33 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
         }
         double controlMain = controlVisible ? MainScreenLayout.ControlBarMainLength(row ? (double)measure.Height : (double)measure.Width) : 0;
         // 分析栏的交叉轴尺寸按是否邻接控制栏取共同工具区几何。
+        // 存在真实硬件遮挡时先按分析栏将要占据的条带扣除遮挡后再求交叉轴尺寸，避免瓦片被缩小时交叉轴留下多余空隙。
         double analysisSize = analysisVisible ? _analysisPane.CrossSize(availableMain) : 0;
         // 行布局不为顶部安全区与窗口控件留白（交通灯直接叠在胶片栏上）；左右底仍按原安全区。
         var partitionSafe = row ? new UIEdgeInsets(0, safe.Left, safe.Bottom, safe.Right) : safe;
         analysisSize = ToolRegionGeometry.FitAnalysis(analysisSize,
             row ? height - (double)partitionSafe.Bottom : width, fileMain, controlMain);
+        if (analysisSize > 0 && _activeOcclusions.Length > 0)
+        {
+            var probePanes = ShellPaneLayout.Partition(row, width, height, RawEdges(partitionSafe), fileMain, controlMain, analysisSize,
+                row ? null : FilmSide.FilmstripX, row ? null : FilmSide.Width - FilmSide.FilmstripX);
+            double occludedMain;
+            if (row)
+            {
+                var (anOccLeft, anOccRight) = OcclusionAvoidance.AlongHorizontalBand(
+                    probePanes.Analysis.Y, probePanes.Analysis.Height, width, _activeOcclusions);
+                occludedMain = Math.Max(1, width - Math.Max((double)safe.Left, anOccLeft) - Math.Max((double)safe.Right, anOccRight));
+            }
+            else
+            {
+                var (anOccTop, anOccBottom) = OcclusionAvoidance.AlongVerticalBand(
+                    probePanes.Analysis.X, probePanes.Analysis.Width, height, _activeOcclusions);
+                occludedMain = Math.Max(1, height - anOccTop - anOccBottom);
+            }
+            double refined = _analysisPane.CrossSize(occludedMain);
+            analysisSize = ToolRegionGeometry.FitAnalysis(refined,
+                row ? height - (double)partitionSafe.Bottom : width, fileMain, controlMain);
+        }
         analysisVisible = analysisSize > 0;
         if (controlVisible && _controlBar.JoinedToAnalysis && !analysisVisible)
         {

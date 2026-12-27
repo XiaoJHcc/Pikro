@@ -91,6 +91,32 @@ Apple 证据放在 XJH-M5 隔离工作区的本轮报告根。评分、设置、
 - 加速器注册或会话构造失败时使用独立选项和同一份模型重试一次 CPU。取消、内存不足、准入拒绝和调度异常保留原错误。用不支持动态输入维度的 [CoreML MLProgram 配置](../artifacts/acceptance/apple-audit/post-mlprogram.log)复现构造失败，回退后 12 张夹具的 CLS 和 patch 输出与 CPU 对照逐字节相同。实验性固定批次 MLProgram 热推理更快，首次建会话约 20.9 秒，持久缓存另占约 389 MiB。产品继续使用现有 CoreML 配置。
 - 用同一 JPEG 的独立指纹副本，每批 8 组。[常规 30 批](../artifacts/acceptance/apple-final/mac/ai-measure-long-normal-30/artifacts/acceptance/native-p2-acceptance/native-batch-memory-long-normal.txt)共 240 组，CLS、patch、CV 全部写入，进度每组一次。全程只建 1 个会话，批末预留均归零。进程峰值 3,535.6 MiB，第 30 批结束 3,038.3 MiB，显式卸载后 1,986.8 MiB，诊断 GC 后 1,930.8 MiB，其中托管堆约 129 MiB。批末占用有回落，样本不足以排除长期泄漏。另做 [6 批压力测试](../artifacts/acceptance/apple-final/mac/ai-measure-pressure-6/artifacts/acceptance/native-p2-acceptance/native-batch-memory-pressure.txt)，每批从 Caution 升到 Warning，结束并显式卸载后共创建和释放各 7 次。模型加载分配的下降不能推导为进程峰值同比下降。
 - 锁屏下[独立复测](../artifacts/acceptance/apple-final/mac/ai-measure-solo-normal-16/artifacts/acceptance/native-p2-acceptance/native-batch-memory-solo-normal.txt)约 30 秒后明显降速。按 Apple 的[用户发起活动语义](https://developer.apple.com/documentation/foundation/processinfo/activityoptions/userinitiatedallowingidlesystemsleep)，只在用户明确启动整批提取时登记活动，允许系统空闲休眠，提取结束或窗口释放时归还。[同机 20 批对照](../artifacts/acceptance/apple-final/mac/ai-measure-activity-normal-20/artifacts/acceptance/native-p2-acceptance/native-batch-memory-activity-normal.txt)第 13 到 16 批耗时中位数由每批 12.78 秒降至 2.23 秒，峰值仍为 3,679.7 MiB。[实际提取命令](../artifacts/acceptance/apple-final/mac/ai-similarity-live/run.log)启动后立即收起面板，128 组用时 40.1 秒，三类结果各 128 条，任务结束活动已释放。以上均为本机合成负载，尚未覆盖真实混合图库。
+- **Mac CoreML 原生内存归属排查**（[报告](../artifacts/acceptance/apple-memory-audit/report.md)）：在独立进程对 CoreML EP、CPU-only、每轮 `NSAutoreleasePool` 及卸载后调用 `malloc_zone_pressure_relief(NULL, 0)` 做 7 组 128 次提取对照并用 `vmmap -summary` 分解。卸载后 `IOSurface`（456 MiB）、`owned unmapped (graphics)`（85.8 MiB）与 `owned unmapped (neural)`（54.1 MiB）全部归零，活跃 `MALLOC_LARGE` 回到与 CPU 组一致的 74.6 MiB，托管堆 0.55 MiB，**确认无内存泄漏**；卸载 5 秒后残留的 1,532.4 MiB 中约 90%（1,384.8 MiB）为 macOS `libmalloc` 待内核异步回收的空块缓存（`MALLOC_LARGE (empty)` 929.6 MiB + `MALLOC_SMALL (empty)` 455.2 MiB）。`NSAutoreleasePool` 与 `malloc_zone_pressure_relief(NULL, 0)` 均无实质改善（[g7 对照](../artifacts/acceptance/apple-memory-audit/g7-coreml-malloc-relief.md)），故不引入无效调用。
+
+### iPad 真机验收（XJH-mini7，iPad mini A17 Pro / iPadOS 27.2.1）
+
+续期含 `com.apple.developer.kernel.increased-memory-limit` 权限的 `cc.xiaojh.pikro.ai` 开发预配资料后，在不影响已装标准版的前提下对 AI 版（0.9.9 / 99）完成 11 项真机专项验收（[首轮汇总](../artifacts/acceptance/ipad-mini7-real/summary-v2.md)、[复测汇总](../artifacts/acceptance/ipad-mini7-real/reverify-v4/summary-v4.md)，仓内 22 份 `Fixtures/` SHA-256 前后未变）：
+
+- **11 / 11 项全部通过**：DINO 单次推理（384 维，523.8 ms；实证当前 iOS ONNX Runtime NuGet 构建未编入 CoreML EP，按回退契约走 CPU）、批量吞吐（Caution 起跑、首组后进 Warning，8/8 组 CLS/patch/CV 全部落库，`wallMs=3047.7`，`footprintMB=186→452→343`，批次结束随作用域退出会话归零，[报告](../artifacts/acceptance/ipad-mini7-real/reverify-v4/reports/native-batch-throughput.txt)）、HEIF 色彩与 ImageIO 八方向（16/16）、Metal 纹理缓存（16/16）、RAW 调度（8/8）、沙盒存储与安全作用域（7/7）、主图链路（13/13）、分析栏（18/18，含 iPadOS 27.2.1 真实硬件遮挡下的 row `side=173 / cross=191`、col `side=114 / cross=132` 与增强预览可见区平均差 10.78 / 最大差 49，[报告](../artifacts/acceptance/ipad-mini7-real/reverify-v4/reports/native-analysis-checks.txt)）、相似聚类（10/10）、评分控件（31/31）、失败路径（9/9）。
+- **真机实测定位并修复的三项问题**：
+  1. `ImageOrientationInfo.FromExifDirectories` 补齐无 `ExifSubIFD` 尺寸标签时的 JPEG SOF / PNG IHDR / IFD0 帧头尺寸回退，消除 1200×800 JPEG 被高估成 451 MB 工作集而在低内存 Warning 压力下误拒 OOM 的缺陷；
+  2. `DinoFeatureExtractor.EnterBatchSessionScope()` + `FolderFeatureIndexer.InferDinoAsync` 在整段批量 DINO 推理期间持有后台作用域，消除单组间隙 `_backgroundRuns` 短暂归零触发 Warning 误卸载并立刻重建撞上限的问题，批次结束退出时仍立即补卸载；
+  3. `iOSNativeRootViewController.LayoutWide` 在存在 iPadOS 27.1+ 真实硬件遮挡时先按分析栏条带扣除遮挡再求交叉轴尺寸，同步校准 `iOSNativeAnalysisCheck` 的遮挡几何与增强预览可见区测差。
+
+## 多品牌 RAW 兼容与极端写回故障（第三期）
+
+- **四品牌 5 份真实 RAW 实测矩阵**（[报告](../artifacts/acceptance/raw-matrix-099/raw-matrix-report.md)、[CR3 修复后复测](../artifacts/acceptance/raw-matrix-099/out-after-cr3-fix/raw-matrix-results.json)，5 份原始样本 SHA-256 运行前后逐字节未变）：
+  - **解码**：Sony A7C01489/A7C01495（`.ARW`）、Canon EOS R6（`.CR3`）、Nikon Z5_2（`.NEF`）、Fujifilm X-S10（`.RAF`）共 5 × 7 = 35 项 Apple 原生解码（缩略图/代理/整幅 F16 与 Display P3）全部成功且非全黑。
+  - **评分安全写回**：`HeifXmpContainerAdapter` 补齐 ISO 16684-3 顶层 XMP `uuid` 盒（`BE7ACFCB-97A9-42E8-9C71-999491E3AFAC`）原位定位与多候选/重叠防护后，Sony ARW、Nikon NEF、Canon CR3 三品牌在无 sidecar（4★/2★）与带 `.xmp` sidecar（冲突写 4★）场景下全部 `Applied`，每文件仅原位改动 1 字节、总长不变、复读与写后重解码完好。
+  - **诚实边界**：Fujifilm `.RAF` 无内嵌写入适配器，写盘按 `StorageError.Unsupported` 整组拒写、原文件与 sidecar 均零字节改动；另记录 `MetadataExtractor` 对该 X-S10 `.RAF` 内嵌 XMP 返回空 `XmpMeta` 导致读盘报 `Invalid` 的上游解析边界。
+- **极端写回故障与容器安全回归**：在 `ContainerSafetyRegressionChecks` 与 `RatingChecks` 新增 45 项确定性回归（CR3 顶层 XMP `uuid` 盒正反与多候选拒写、无 EXIF 尺寸标签 JPEG 的 SOF 尺寸读取、多文件组第 2 成员 `WriteAsync` 抛 `IOException(ENOSPC)` 的逆序补偿与补偿双失败 `Partial`、只读内嵌文件预检拒写、预检取消），本机复跑 Release 共享契约：[标准版](../artifacts/acceptance/p3-fixes/core-standard.log) 4,984 PASS / 6 SKIP / 0 FAIL、[AI 版](../artifacts/acceptance/p3-fixes/core-ai.log) 5,081 PASS / 6 SKIP / 0 FAIL。
+
+## Windows 独占桌面收尾（第四期）
+
+在 `DOUDOU-PC`（RTX 4080、双 4K 150% SDR、基于 `15ff774e`，证据位于该机 `artifacts/acceptance/win-final-099/`，21 份 `Fixtures/` SHA-256 前后未变）完成双版完整回归：
+- Release 共享契约：标准版 4,932 PASS / 3 SKIP / 0 FAIL、AI 版 5,029 PASS / 3 SKIP / 0 FAIL。
+- 独占桌面原生回归（全部使用独立隔离数据根，未改动用户进程或电源方案）：标准版冒烟 62/62 通过（此前受桌面干扰的标题栏屏幕取色实测 `#333333`，目标 `#323232` ±3 通过）、AI 版冒烟 65/65 通过（此前受干扰的小键盘 3 星映射通过）、双版色彩各 26/26（各含 1 项物理校色边界说明）、评分各 3/3。
+- 正式 Release 构建双版均 0 错误 0 警告，`--check-native-logs` 门禁、`ColorTestTool`（68/68）与 `HeifFastDecodeTest`（`selftest`/`e2e`/`smoke`/`read`）全通过。
 
 ### UI 行为报审
 
@@ -180,13 +206,13 @@ R2 新增的重点确定性回归（全部包含在上述双版 `CoreContractChe
 
 ## 未闭环、未验项与保留待验范围
 
-- **发布前复核**。独占 Windows 桌面重跑双版原生冒烟。Mac AI 版需在低内存设备与真实混合图库复核 CoreML 高占用、长批次耗电和卸载后的常驻开销。HEIF 内嵌小图需使用带 `thmb` 的实拍样本。
+- **发布前复核**。Mac AI 版在 8 GB 低内存设备与真实混合图库的长期耗电/体验复核。HEIF 内嵌小图需使用带 `thmb` 的实拍样本。
 - **无本机运行/真机条件的未验项（明确未验）**：
-  - **macOS / iOS / iPadOS**。Mac 外置盘、跨屏和多进程长事务仍需专项验证（区分大小写 APFS 卷的存储身份与真实本地侧车读写/歧义拒写已通过共享契约双版实测）。iOS 与 iPadOS 仍需真机验证 CoreML 推理与批处理、Files 和第三方文件提供器的实际授权、后台执行时间耗尽、内存压力终止及恢复，以及 VoiceOver 实听。
+  - **macOS / iOS / iPadOS**。Mac 外置盘、跨屏和多进程长事务仍需专项验证（区分大小写 APFS 卷的存储身份与真实本地侧车读写/歧义拒写已通过共享契约双版实测）。iPad 真机（XJH-mini7）已完成 11 项核心套件与 CPU 推理/批量验证，当前 iOS ONNX Runtime NuGet 未编入 CoreML EP；Files 与第三方文件提供器的实际授权、后台执行时间耗尽、系统强杀恢复及 VoiceOver 实听仍待专项验证。
   - **Android**。还需其他厂商与低内存机型、外置慢介质及第三方云盘、实拍 10 位与 4:2:2 HIF、息屏恢复、写回中断电或强杀、长时间发热和耗电测试。AI 版需核实 NNAPI 支持及 CPU 回落下的长期性能，另查 Debug 直接启动混合图库压测时的原生退出。
-  - **Windows 真多屏/HDR/ACM 切换与硬件设备恢复**：需物理显示器与系统配置实测。
+  - **Windows 真多屏/HDR/ACM 切换与硬件设备恢复**：需物理显示器与系统配置实测（双 4K SDR 独占桌面双版完整回归已闭环）。
 - **按口径保留的有证据待验项（未擅自改算法、UI 或阈值）**：
-  - 多品牌独立实拍 RAW 样本矩阵（NEF/CR2/CR3/DNG/RAF/ORF/RW2）与低预算 RAW 首帧/正式图策略取舍；
+  - 其余品牌实拍 RAW 样本矩阵（CR2/DNG/ORF/RW2/SRW，ARW/CR3/NEF/RAF 已完成首轮实测，RAF 内嵌解析与写入边界已记录）与低预算 RAW 首帧/正式图策略取舍；
   - HDR（PQ/HLG）支持评估（当前保持明确拒绝，不做隐式 tone map）；
   - 抖动判断算法（独立盲测集评估后再决定是否换算法）；
   - 跨端 DINO 模型导出数值一致性比对与重训；
