@@ -431,15 +431,16 @@ internal static class WindowsControlStyles
     /// <param name="button">卡片星级槽位按钮。</param>
     public static void ApplyHoverlessTransparentButton(Button button)
     {
-        SetBrush(button, "ButtonBackground", Transparent);
-        SetBrush(button, "ButtonBackgroundPointerOver", Transparent);
-        SetBrush(button, "ButtonBackgroundPressed", Transparent);
-        SetBrush(button, "ButtonBackgroundDisabled", Transparent);
-        SetBrush(button, "ButtonBorderBrush", Transparent);
-        SetBrush(button, "ButtonBorderBrushPointerOver", Transparent);
-        SetBrush(button, "ButtonBorderBrushPressed", Transparent);
-        SetBrush(button, "ButtonBorderBrushDisabled", Transparent);
-        button.Background = new SolidColorBrush(Transparent);
+        var transparent = new SolidColorBrush(Transparent);
+        SetBrush(button, "ButtonBackground", transparent);
+        SetBrush(button, "ButtonBackgroundPointerOver", transparent);
+        SetBrush(button, "ButtonBackgroundPressed", transparent);
+        SetBrush(button, "ButtonBackgroundDisabled", transparent);
+        SetBrush(button, "ButtonBorderBrush", transparent);
+        SetBrush(button, "ButtonBorderBrushPointerOver", transparent);
+        SetBrush(button, "ButtonBorderBrushPressed", transparent);
+        SetBrush(button, "ButtonBorderBrushDisabled", transparent);
+        button.Background = transparent;
         button.BorderThickness = new Thickness(0);
         button.Padding = new Thickness(0);
     }

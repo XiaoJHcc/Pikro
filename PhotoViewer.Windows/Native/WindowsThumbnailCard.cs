@@ -45,7 +45,8 @@ internal sealed class WindowsThumbnailCard : Grid
     private readonly Border _secondLineFill;
     private readonly StackPanel _stars;
     private readonly TextBlock[] _starGlyphs = new TextBlock[6];
-    private readonly DropShadow[] _starShadows = new DropShadow[6];
+    private readonly Grid[] _starShadowHosts = new Grid[6];
+    private readonly DropShadow?[] _starShadows = new DropShadow?[6];
     private readonly Button[] _starButtons = new Button[6];
     private readonly SolidColorBrush _starClearBrush;
     private readonly SolidColorBrush _starConflictBrush;
@@ -76,6 +77,14 @@ internal sealed class WindowsThumbnailCard : Grid
     private bool _ignoreNextStarClick;
     private bool _ignoreNextCardTap;
     private double _lastNameScale;
+    private string? _lastDisplayName;
+    private bool? _lastNameSelected;
+    private string? _lastNameToolTip;
+    private string? _lastSecondLineToolTip;
+    private bool _starsInitialized;
+    private int _lastRating;
+    private bool _lastHasConflict;
+    private bool _lastStarsCurrent;
 
     /// <summary>
     /// 创建卡片。
@@ -297,24 +306,13 @@ internal sealed class WindowsThumbnailCard : Grid
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            // FILM-05：大档选中卡片的点亮星与冲突三角使用字形 Alpha 投影，按状态切换 Opacity 不重分配。
+            // FILM-05：大档选中卡片的点亮星与冲突三角使用字形 Alpha 投影，仅在卡片真正选中并点亮时懒建。
             var shadowHost = new Grid
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 VerticalAlignment = VerticalAlignment.Stretch,
                 IsHitTestVisible = false,
             };
-            var compositor = ElementCompositionPreview.GetElementVisual(shadowHost).Compositor;
-            var dropShadow = compositor.CreateDropShadow();
-            dropShadow.Color = WindowsLayout.Token(DesignTokens.ColorFilmCardSelectedStarShadow);
-            dropShadow.BlurRadius = (float)DesignTokens.FilmCardStarShadowBlur;
-            dropShadow.Offset = new Vector3(0f, (float)DesignTokens.FilmCardStarShadowOffsetY, 0f);
-            dropShadow.Opacity = 0f;
-            dropShadow.Mask = glyph.GetAlphaMask();
-            var shadowVisual = compositor.CreateSpriteVisual();
-            shadowVisual.Shadow = dropShadow;
-            ElementCompositionPreview.SetElementChildVisual(shadowHost, shadowVisual);
-            glyph.SizeChanged += (_, e) => shadowVisual.Size = new Vector2((float)e.NewSize.Width, (float)e.NewSize.Height);
             var glyphHost = new Grid
             {
                 HorizontalAlignment = HorizontalAlignment.Center,
@@ -370,7 +368,7 @@ internal sealed class WindowsThumbnailCard : Grid
                 OnRatingSlotClicked(value);
             };
             _starGlyphs[star] = glyph;
-            _starShadows[star] = dropShadow;
+            _starShadowHosts[star] = shadowHost;
             _starButtons[star] = button;
             _stars.Children.Add(button);
         }
@@ -402,7 +400,9 @@ internal sealed class WindowsThumbnailCard : Grid
         if (Math.Abs(scale - _lastNameScale) > 0.01)
         {
             var isCurrent = _highlightMainImage ? _file.IsCurrentImage : _file.IsCurrent;
-            UpdateNameRow(_file, isCurrent);
+            _lastDisplayName = _file.DisplayName;
+            _lastNameSelected = isCurrent;
+            UpdateNameRow(_file, isCurrent, scale);
         }
     }
 
@@ -457,6 +457,14 @@ internal sealed class WindowsThumbnailCard : Grid
         _ignoreNextStarClick = false;
         _ignoreNextCardTap = false;
         _lastNameScale = 0;
+        _lastDisplayName = null;
+        _lastNameSelected = null;
+        _lastNameToolTip = null;
+        _lastSecondLineToolTip = null;
+        if (_lastStarsCurrent)
+        {
+            _starsInitialized = false;
+        }
         foreach (var tagImage in _tagImages)
         {
             tagImage.Source = null;
@@ -464,7 +472,10 @@ internal sealed class WindowsThumbnailCard : Grid
         }
         foreach (var shadow in _starShadows)
         {
-            shadow.Opacity = 0f;
+            if (shadow != null)
+            {
+                shadow.Opacity = 0f;
+            }
         }
     }
 
@@ -478,32 +489,73 @@ internal sealed class WindowsThumbnailCard : Grid
 
         var file = _file;
         var isCurrent = _highlightMainImage ? file.IsCurrentImage : file.IsCurrent;
-        ToolTipService.SetToolTip(_nameHost, file.DisplayName);
-        UpdateNameRow(file, isCurrent);
+        var displayName = file.DisplayName;
+        if (!string.Equals(_lastNameToolTip, displayName, StringComparison.Ordinal))
+        {
+            _lastNameToolTip = displayName;
+            ToolTipService.SetToolTip(_nameHost, displayName);
+        }
+
+        double scale = XamlRoot?.RasterizationScale > 0 ? XamlRoot.RasterizationScale : 1.0;
+        if (!string.Equals(_lastDisplayName, displayName, StringComparison.Ordinal)
+            || _lastNameSelected != isCurrent
+            || Math.Abs(scale - _lastNameScale) > 0.01)
+        {
+            _lastDisplayName = displayName;
+            _lastNameSelected = isCurrent;
+            UpdateNameRow(file, isCurrent, scale);
+        }
+
         var secondLine = _secondLineText ?? ShotTimeText.FormatShortShotTime(file.PhotoDate) ?? string.Empty;
-        _secondLine.Text = secondLine;
-        ToolTipService.SetToolTip(_secondLine, _secondLineText == null ? ShotTimeText.FormatShotTime(file.PhotoDate) : null);
+        if (!string.Equals(_secondLine.Text, secondLine, StringComparison.Ordinal))
+        {
+            _secondLine.Text = secondLine;
+        }
+
+        var secondLineToolTip = _secondLineText == null ? ShotTimeText.FormatShotTime(file.PhotoDate) : null;
+        if (!string.Equals(_lastSecondLineToolTip, secondLineToolTip, StringComparison.Ordinal))
+        {
+            _lastSecondLineToolTip = secondLineToolTip;
+            ToolTipService.SetToolTip(_secondLine, secondLineToolTip);
+        }
+
         bool hasProgress = _secondLineProgress.HasValue;
-        _secondLineTrack.Visibility = hasProgress ? Visibility.Visible : Visibility.Collapsed;
-        _secondLineFill.Visibility = hasProgress ? Visibility.Visible : Visibility.Collapsed;
-        _secondLineFill.Width = hasProgress
+        var progressVisibility = hasProgress ? Visibility.Visible : Visibility.Collapsed;
+        if (_secondLineTrack.Visibility != progressVisibility)
+        {
+            _secondLineTrack.Visibility = progressVisibility;
+            _secondLineFill.Visibility = progressVisibility;
+        }
+
+        double fillWidth = hasProgress
             ? Math.Clamp(_secondLineProgress!.Value, 0, 1) * DesignTokens.FilmCardSecondLineWidth
             : 0;
+        if (_secondLineFill.Width != fillWidth)
+        {
+            _secondLineFill.Width = fillWidth;
+        }
 
-        _surface.Background = isCurrent ? _cardSelectedBackgroundBrush : _cardBackgroundBrush;
-        _photoWell.Background = isCurrent ? _thumbnailSelectedWellBrush : _thumbnailWellBrush;
+        var surfaceBrush = isCurrent ? _cardSelectedBackgroundBrush : _cardBackgroundBrush;
+        if (!ReferenceEquals(_surface.Background, surfaceBrush)) _surface.Background = surfaceBrush;
+        var wellBrush = isCurrent ? _thumbnailSelectedWellBrush : _thumbnailWellBrush;
+        if (!ReferenceEquals(_photoWell.Background, wellBrush)) _photoWell.Background = wellBrush;
         var nameBrush = isCurrent ? _selectedNameBrush : _nameBrush;
         var dateBrush = isCurrent ? _selectedSecondLineBrush : _secondLineBrush;
-        _name.Foreground = nameBrush;
+        if (!ReferenceEquals(_name.Foreground, nameBrush)) _name.Foreground = nameBrush;
         // 相似面板带进度条时第二行文字压在深蓝柱条上,保持浅色;其余情况随选中态取 60% 拍摄时间色。
-        _secondLine.Foreground = hasProgress ? _nameBrush : dateBrush;
+        var effectiveSecondBrush = hasProgress ? _nameBrush : dateBrush;
+        if (!ReferenceEquals(_secondLine.Foreground, effectiveSecondBrush)) _secondLine.Foreground = effectiveSecondBrush;
 
-        _shakeBadge.Visibility = file.IsShake == true ? Visibility.Visible : Visibility.Collapsed;
-        _loading.Visibility = file.IsThumbnailLoading && file.Thumbnail == null
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        var shakeVisibility = file.IsShake == true ? Visibility.Visible : Visibility.Collapsed;
+        if (_shakeBadge.Visibility != shakeVisibility) _shakeBadge.Visibility = shakeVisibility;
 
         var thumbnail = file.Thumbnail;
+        var isThumbLoading = file.IsThumbnailLoading;
+        var loadingVisibility = isThumbLoading && thumbnail == null
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (_loading.Visibility != loadingVisibility) _loading.Visibility = loadingVisibility;
+
         // _thumbnailBound 区分"从未绑定"与"已绑定但当前文件没有缩略图":后者也必须清掉旧图。
         if (!_thumbnailBound || !ReferenceEquals(thumbnail, _lastThumbnail))
         {
@@ -512,37 +564,95 @@ internal sealed class WindowsThumbnailCard : Grid
             _photo.Source = ConvertThumbnail(thumbnail);
         }
 
-        _placeholder.Visibility = file.Thumbnail == null && !file.IsThumbnailLoading
+        var placeholderVisibility = thumbnail == null && !isThumbLoading
             ? Visibility.Visible
             : Visibility.Collapsed;
+        if (_placeholder.Visibility != placeholderVisibility) _placeholder.Visibility = placeholderVisibility;
 
-        _stars.Visibility = _showRating ? Visibility.Visible : Visibility.Collapsed;
+        var starsVisibility = _showRating ? Visibility.Visible : Visibility.Collapsed;
+        if (_stars.Visibility != starsVisibility) _stars.Visibility = starsVisibility;
+
         var rating = file.Rating;
         var hasConflict = file.HasRatingConflict;
-        for (var star = 0; star <= 5; star++)
+        if (!_starsInitialized || _lastRating != rating || _lastHasConflict != hasConflict || _lastStarsCurrent != isCurrent)
         {
-            var on = star > 0 && rating >= star;
-            var glyph = _starGlyphs[star];
-            glyph.Text = star == 0
-                ? hasConflict ? WindowsIcons.WarningGlyph : WindowsIcons.ClearGlyph
-                : on ? WindowsIcons.StarGlyph : WindowsIcons.StarOutlineGlyph;
-            glyph.FontFamily = WindowsIcons.FontForGlyph(glyph.Text);
-            glyph.FontSize = star == 0
-                ? hasConflict ? DesignTokens.FilmCardStarFontSize : DesignTokens.FilmCardClearGlyphSize
-                : DesignTokens.FilmCardStarFontSize;
-            glyph.Foreground = star == 0
-                ? hasConflict ? _starConflictBrush : isCurrent ? _selectedNameBrush : _starClearBrush
-                : on ? _starOnBrush : isCurrent ? _selectedNameBrush : _starOffBrush;
-            _starShadows[star].Opacity = isCurrent && (star == 0 ? hasConflict : on) ? 1f : 0f;
+            _starsInitialized = true;
+            _lastRating = rating;
+            _lastHasConflict = hasConflict;
+            _lastStarsCurrent = isCurrent;
+            for (var star = 0; star <= 5; star++)
+            {
+                var on = star > 0 && rating >= star;
+                var glyph = _starGlyphs[star];
+                var text = star == 0
+                    ? hasConflict ? WindowsIcons.WarningGlyph : WindowsIcons.ClearGlyph
+                    : on ? WindowsIcons.StarGlyph : WindowsIcons.StarOutlineGlyph;
+                if (!string.Equals(glyph.Text, text, StringComparison.Ordinal))
+                {
+                    glyph.Text = text;
+                }
+
+                var font = WindowsIcons.FontForGlyph(text);
+                if (!ReferenceEquals(glyph.FontFamily, font)) glyph.FontFamily = font;
+
+                var fontSize = star == 0
+                    ? hasConflict ? DesignTokens.FilmCardStarFontSize : DesignTokens.FilmCardClearGlyphSize
+                    : DesignTokens.FilmCardStarFontSize;
+                if (glyph.FontSize != fontSize) glyph.FontSize = fontSize;
+
+                var foreground = star == 0
+                    ? hasConflict ? _starConflictBrush : isCurrent ? _selectedNameBrush : _starClearBrush
+                    : on ? _starOnBrush : isCurrent ? _selectedNameBrush : _starOffBrush;
+                if (!ReferenceEquals(glyph.Foreground, foreground)) glyph.Foreground = foreground;
+
+                bool showShadow = isCurrent && (star == 0 ? hasConflict : on);
+                if (showShadow)
+                {
+                    EnsureStarShadow(star).Opacity = 1f;
+                }
+                else if (_starShadows[star] is { } existingShadow)
+                {
+                    existingShadow.Opacity = 0f;
+                }
+            }
         }
+    }
+
+    /// <summary>懒建指定星槽的字形 Alpha 投影，只在卡片选中且该星槽点亮/冲突时分配一次。</summary>
+    private DropShadow EnsureStarShadow(int star)
+    {
+        if (_starShadows[star] is { } existing)
+        {
+            return existing;
+        }
+
+        var shadowHost = _starShadowHosts[star];
+        var glyph = _starGlyphs[star];
+        var compositor = ElementCompositionPreview.GetElementVisual(shadowHost).Compositor;
+        var dropShadow = compositor.CreateDropShadow();
+        dropShadow.Color = WindowsLayout.Token(DesignTokens.ColorFilmCardSelectedStarShadow);
+        dropShadow.BlurRadius = (float)DesignTokens.FilmCardStarShadowBlur;
+        dropShadow.Offset = new Vector3(0f, (float)DesignTokens.FilmCardStarShadowOffsetY, 0f);
+        dropShadow.Opacity = 0f;
+        dropShadow.Mask = glyph.GetAlphaMask();
+        var shadowVisual = compositor.CreateSpriteVisual();
+        shadowVisual.Shadow = dropShadow;
+        if (glyph.ActualWidth > 0 && glyph.ActualHeight > 0)
+        {
+            shadowVisual.Size = new Vector2((float)glyph.ActualWidth, (float)glyph.ActualHeight);
+        }
+
+        ElementCompositionPreview.SetElementChildVisual(shadowHost, shadowVisual);
+        glyph.SizeChanged += (_, e) => shadowVisual.Size = new Vector2((float)e.NewSize.Width, (float)e.NewSize.Height);
+        _starShadows[star] = dropShadow;
+        return dropShadow;
     }
 
     /// <summary>
     /// FILM-05：按共享 <see cref="FilmCardNameLayout"/> 更新文件名主体与行内真镂空格式标签。
     /// </summary>
-    private void UpdateNameRow(ImageFile file, bool isCurrent)
+    private void UpdateNameRow(ImageFile file, bool isCurrent, double scale)
     {
-        double scale = XamlRoot?.RasterizationScale > 0 ? XamlRoot.RasterizationScale : 1.0;
         _lastNameScale = scale;
         var resolved = FilmCardNameLayout.Resolve(
             FilmCardTier.Large,
@@ -616,6 +726,7 @@ internal sealed class WindowsThumbnailCard : Grid
 
         private static readonly Dictionary<TagKey, WriteableBitmap> Cache = [];
         private static readonly Dictionary<(string Text, int FontSizeDeci, ushort Weight), double> WidthCache = [];
+        private static readonly Dictionary<(int FontSizeDeci, ushort Weight), CanvasTextFormat> FormatCache = [];
 
         public static double MeasureText(string text, float fontSize, global::Windows.UI.Text.FontWeight weight)
         {
@@ -628,7 +739,7 @@ internal sealed class WindowsThumbnailCard : Grid
             try
             {
                 var device = CanvasDevice.GetSharedDevice();
-                using var format = CreateTextFormat(fontSize, weight);
+                var format = GetTextFormat(fontSize, weight);
                 using var layout = new CanvasTextLayout(device, text, format, 4096f, 256f);
                 width = layout.LayoutBounds.Width;
             }
@@ -675,7 +786,7 @@ internal sealed class WindowsThumbnailCard : Grid
                 using var textList = new CanvasCommandList(device);
                 using (var textDs = textList.CreateDrawingSession())
                 {
-                    using var format = CreateTextFormat(fontSize, FontWeights.Bold);
+                    var format = GetTextFormat(fontSize, FontWeights.Bold);
                     using var layout = new CanvasTextLayout(device, text, format, (float)widthDip * 2f, (float)heightDip * 2f);
                     var bounds = layout.DrawBounds;
                     float drawX = (float)((widthDip - bounds.Width) / 2.0 - bounds.X);
@@ -714,13 +825,23 @@ internal sealed class WindowsThumbnailCard : Grid
             }
         }
 
-        private static CanvasTextFormat CreateTextFormat(float fontSize, global::Windows.UI.Text.FontWeight weight) => new()
+        private static CanvasTextFormat GetTextFormat(float fontSize, global::Windows.UI.Text.FontWeight weight)
         {
-            FontFamily = "Segoe UI",
-            FontSize = fontSize,
-            FontWeight = weight,
-            WordWrapping = CanvasWordWrapping.NoWrap,
-        };
+            var key = ((int)Math.Round(fontSize * 10f), weight.Weight);
+            if (!FormatCache.TryGetValue(key, out var format))
+            {
+                format = new CanvasTextFormat
+                {
+                    FontFamily = "Segoe UI",
+                    FontSize = fontSize,
+                    FontWeight = weight,
+                    WordWrapping = CanvasWordWrapping.NoWrap,
+                };
+                FormatCache[key] = format;
+            }
+
+            return format;
+        }
 
         private static double ApproximateWidth(string text, float fontSize)
         {

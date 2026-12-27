@@ -737,14 +737,23 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
             QueueThumbnailLoad(file, priority: true);
         }
 
-        if (_host.CurrentFile is { } current &&
-            (!ReferenceEquals(current, _metadataPriorityCurrent) || !visible.SequenceEqual(_metadataVisibleFiles)))
+        if (_host.CurrentFile is { } current)
         {
-            var window = ExpandVisibleWindow(visible);
-            _folder.PrioritizeBackgroundMetadata(current, window);
-            _metadataPriorityCurrent = current;
-            _metadataVisibleFiles = visible.ToArray();
-            _metadataVisibleFirst = _metadataVisibleLast = -1;
+            bool matchesReportedIndices = ReferenceEquals(current, _metadataPriorityCurrent)
+                && _metadataVisibleFirst >= 0
+                && _metadataVisibleLast >= _metadataVisibleFirst
+                && _metadataVisibleLast < _filteredFiles.Count
+                && visible.Count == _metadataVisibleLast - _metadataVisibleFirst + 1
+                && ReferenceEquals(visible[0], _filteredFiles[_metadataVisibleFirst])
+                && ReferenceEquals(visible[^1], _filteredFiles[_metadataVisibleLast]);
+            if (!matchesReportedIndices && (!ReferenceEquals(current, _metadataPriorityCurrent) || !visible.SequenceEqual(_metadataVisibleFiles)))
+            {
+                var window = ExpandVisibleWindow(visible);
+                _folder.PrioritizeBackgroundMetadata(current, window);
+                _metadataPriorityCurrent = current;
+                _metadataVisibleFiles = visible.ToArray();
+                _metadataVisibleFirst = _metadataVisibleLast = -1;
+            }
         }
     }
 
@@ -829,6 +838,7 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
         if (_filteredFiles.Count == 0) return;
         if (firstIndex >= _filteredFiles.Count) return;
         if (lastIndex >= _filteredFiles.Count) lastIndex = _filteredFiles.Count - 1;
+        PruneOffscreenQueuedThumbnails(firstIndex, lastIndex);
         if (_host.CurrentFile is { } current &&
             (!ReferenceEquals(current, _metadataPriorityCurrent) ||
              firstIndex != _metadataVisibleFirst || lastIndex != _metadataVisibleLast))
@@ -841,6 +851,25 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
             _metadataVisibleLast = lastIndex;
         }
         _bitmapPrefetcher.PrefetchVisibleCenter(firstIndex, lastIndex);
+    }
+
+    /// <summary>
+    /// 裁剪调度队列中已滚出可见窗的未开跑缩略图项（保留可见窗外 ±4 与当前项，在途项不受影响），
+    /// 避免大幅拉动滚动条手柄时几百张划过的缩略图塞满 P1 FIFO 队列拖慢落点加载与磁盘 I/O。
+    /// </summary>
+    private void PruneOffscreenQueuedThumbnails(int firstIndex, int lastIndex)
+    {
+        if (DecodeScheduler.GetQueuedCount(DecodePriority.P1_HighValue) == 0) return;
+        int keepFirst = Math.Max(0, firstIndex - 4);
+        int keepLast = Math.Min(_filteredFiles.Count - 1, lastIndex + 4);
+        var keep = new HashSet<string>(keepLast - keepFirst + 2, StringComparer.Ordinal);
+        for (int i = keepFirst; i <= keepLast; i++)
+            keep.Add(_filteredFiles[i].File.StorageId.Value + "#thumb");
+        if (_host.CurrentFile is { } current)
+            keep.Add(current.File.StorageId.Value + "#thumb");
+        DecodeScheduler.PruneQueued(
+            key => key.EndsWith("#thumb", StringComparison.Ordinal) && !keep.Contains(key),
+            DecodePriority.P1_HighValue);
     }
 
     /// <summary>

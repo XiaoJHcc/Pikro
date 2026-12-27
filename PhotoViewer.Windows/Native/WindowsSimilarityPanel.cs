@@ -486,9 +486,18 @@ internal sealed class WindowsSimilarityPanel : Grid
     /// <summary>取一张卡片:回收池优先,否则新建。</summary>
     private WindowsThumbnailCard RentCard(SimilarityItem item)
     {
-        var card = _pool.Count > 0
-            ? _pool.Pop()
-            : new WindowsThumbnailCard(SelectItem, _rate, _showSources, _showShake, _showCardRatingPopup);
+        WindowsThumbnailCard? card = null;
+        while (_pool.Count > 0)
+        {
+            var pooled = _pool.Pop();
+            if (pooled.Parent == null || ReferenceEquals(pooled.Parent, _repeater))
+            {
+                card = pooled;
+                break;
+            }
+        }
+
+        card ??= new WindowsThumbnailCard(SelectItem, _rate, _showSources, _showShake, _showCardRatingPopup);
         card.Bind(item.File, _main.Settings.ShowRating,
             secondLineText: $"{Math.Clamp(item.Score, 0, 1) * 100:0}%",
             secondLineProgress: SimilarityProgressFraction(item.Score),

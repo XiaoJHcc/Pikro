@@ -27,7 +27,9 @@ namespace PhotoViewer.Windows.Native;
 internal static class WindowsImageAdapter
 {
     private static readonly ConditionalWeakTable<WriteableBitmap, SourcePixels> Sources = new();
+    private static readonly ConditionalWeakTable<DecodedImage, WriteableBitmap> DecodedBitmaps = new();
     private static readonly List<WeakReference<WriteableBitmap>> Bitmaps = [];
+    private static readonly float[] SrgbDecodeTable = BuildSrgbDecodeTable();
 
     /// <summary>显示器烘焙版本:每轮 <see cref="UpdateDisplayColor"/> 递增,旧结果据此丢弃。</summary>
     private static long s_displayVersion;
@@ -41,11 +43,47 @@ internal static class WindowsImageAdapter
     public static WriteableBitmap? ToSource(DecodedImage? image)
     {
         if (image == null) return null;
-        using var srgb = ColorEngine.ToSrgb8(image);
-        var bytes = new byte[checked(srgb.Width * srgb.Height * 4)];
-        for (int y = 0; y < srgb.Height; y++)
-            srgb.Pixels.AsSpan(y * srgb.Stride, srgb.Width * 4).CopyTo(bytes.AsSpan(y * srgb.Width * 4));
-        return Create(srgb.Width, srgb.Height, bytes);
+        bool cacheable = (long)image.Width * image.Height <= SyncBakePixels;
+        if (cacheable && DecodedBitmaps.TryGetValue(image, out var cached))
+        {
+            return cached;
+        }
+
+        WriteableBitmap bitmap;
+        if (image.Encoding == PixelEncoding.Bgra32 && image.ColorSpace == ImageColorSpace.Srgb)
+        {
+            bitmap = Create(image.Width, image.Height, CopyCompactBgra(image));
+        }
+        else
+        {
+            using var srgb = ColorEngine.ToSrgb8(image);
+            bitmap = Create(srgb.Width, srgb.Height, CopyCompactBgra(srgb));
+        }
+
+        if (cacheable)
+        {
+            DecodedBitmaps.AddOrUpdate(image, bitmap);
+        }
+
+        return bitmap;
+    }
+
+    private static byte[] CopyCompactBgra(DecodedImage srgb)
+    {
+        int rowBytes = checked(srgb.Width * 4);
+        int totalBytes = checked(rowBytes * srgb.Height);
+        var bytes = new byte[totalBytes];
+        if (srgb.Stride == rowBytes)
+        {
+            srgb.Pixels.AsSpan(0, totalBytes).CopyTo(bytes);
+        }
+        else
+        {
+            for (int y = 0; y < srgb.Height; y++)
+                srgb.Pixels.AsSpan(y * srgb.Stride, rowBytes).CopyTo(bytes.AsSpan(y * rowBytes));
+        }
+
+        return bytes;
     }
 
     public static WriteableBitmap ToSource(int width, int height, ReadOnlySpan<byte> bgra)
@@ -183,20 +221,44 @@ internal static class WindowsImageAdapter
     private static byte[] ConvertToDevice(byte[] srgb, WindowsDisplayTransform transform)
     {
         var pixels = (byte[])srgb.Clone(); // alpha 与越界像素(alpha=0)保持原值
+        var decodeTable = SrgbDecodeTable;
         for (int at = 0; at < pixels.Length; at += 4)
         {
-            float alpha = srgb[at + 3] / 255f;
-            if (alpha == 0) continue;
-            var color = transform.MapToDevice(
-                WindowsDisplayTransform.Decode(Math.Clamp(srgb[at + 2] / (255f * alpha), 0, 1)),
-                WindowsDisplayTransform.Decode(Math.Clamp(srgb[at + 1] / (255f * alpha), 0, 1)),
-                WindowsDisplayTransform.Decode(Math.Clamp(srgb[at] / (255f * alpha), 0, 1)));
-            pixels[at] = Quantize(color.B * alpha);
-            pixels[at + 1] = Quantize(color.G * alpha);
-            pixels[at + 2] = Quantize(color.R * alpha);
+            byte a = srgb[at + 3];
+            if (a == 0) continue;
+            if (a == 255)
+            {
+                var color = transform.MapToDevice(
+                    decodeTable[srgb[at + 2]],
+                    decodeTable[srgb[at + 1]],
+                    decodeTable[srgb[at]]);
+                pixels[at] = Quantize(color.B);
+                pixels[at + 1] = Quantize(color.G);
+                pixels[at + 2] = Quantize(color.R);
+            }
+            else
+            {
+                float alpha = a / 255f;
+                float invAlpha = 1f / (255f * alpha);
+                var color = transform.MapToDevice(
+                    WindowsDisplayTransform.Decode(Math.Clamp(srgb[at + 2] * invAlpha, 0, 1)),
+                    WindowsDisplayTransform.Decode(Math.Clamp(srgb[at + 1] * invAlpha, 0, 1)),
+                    WindowsDisplayTransform.Decode(Math.Clamp(srgb[at] * invAlpha, 0, 1)));
+                pixels[at] = Quantize(color.B * alpha);
+                pixels[at + 1] = Quantize(color.G * alpha);
+                pixels[at + 2] = Quantize(color.R * alpha);
+            }
         }
 
         return pixels;
+    }
+
+    private static float[] BuildSrgbDecodeTable()
+    {
+        var table = new float[256];
+        for (int i = 0; i < 256; i++)
+            table[i] = WindowsDisplayTransform.Decode(i / 255f);
+        return table;
     }
 
     /// <summary>变换策略切换时记一条日志:烘焙到显示器 ICC,还是按未烘焙的 sRGB 上屏。</summary>

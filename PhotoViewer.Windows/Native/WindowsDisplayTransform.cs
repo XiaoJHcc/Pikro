@@ -116,28 +116,45 @@ internal sealed partial class WindowsDisplayTransform
     {
         if (Lut == null) return (Encode(r), Encode(g), Encode(b));
         var m = LinearSrgbToWide;
-        float x = Coordinate(m[0] * r + m[1] * g + m[2] * b);
-        float y = Coordinate(m[3] * r + m[4] * g + m[5] * b);
-        float z = Coordinate(m[6] * r + m[7] * g + m[8] * b);
-        int ix = Math.Min((int)x, Size - 2), iy = Math.Min((int)y, Size - 2), iz = Math.Min((int)z, Size - 2);
+        int size = Size;
+        float scale = size - 1;
+        float x = Coordinate(m[0] * r + m[1] * g + m[2] * b, scale);
+        float y = Coordinate(m[3] * r + m[4] * g + m[5] * b, scale);
+        float z = Coordinate(m[6] * r + m[7] * g + m[8] * b, scale);
+        int ix = Math.Min((int)x, size - 2), iy = Math.Min((int)y, size - 2), iz = Math.Min((int)z, size - 2);
         float fx = x - ix, fy = y - iy, fz = z - iz;
-        return (Sample(0), Sample(1), Sample(2));
+        float ox = 1f - fx, oy = 1f - fy, oz = 1f - fz;
 
-        float Coordinate(float value)
+        var lut = Lut;
+        int strideY = size * 4;
+        int strideZ = size * strideY;
+        int baseIdx = iz * strideZ + iy * strideY + ix * 4;
+
+        float w000 = ox * oy * oz, w100 = fx * oy * oz, w010 = ox * fy * oz, w110 = fx * fy * oz;
+        float w001 = ox * oy * fz, w101 = fx * oy * fz, w011 = ox * fy * fz, w111 = fx * fy * fz;
+
+        int i000 = baseIdx;
+        int i100 = baseIdx + 4;
+        int i010 = baseIdx + strideY;
+        int i110 = i010 + 4;
+        int i001 = baseIdx + strideZ;
+        int i101 = i001 + 4;
+        int i011 = i001 + strideY;
+        int i111 = i011 + 4;
+
+        float outR = lut[i000] * w000 + lut[i100] * w100 + lut[i010] * w010 + lut[i110] * w110
+                   + lut[i001] * w001 + lut[i101] * w101 + lut[i011] * w011 + lut[i111] * w111;
+        float outG = lut[i000 + 1] * w000 + lut[i100 + 1] * w100 + lut[i010 + 1] * w010 + lut[i110 + 1] * w110
+                   + lut[i001 + 1] * w001 + lut[i101 + 1] * w101 + lut[i011 + 1] * w011 + lut[i111 + 1] * w111;
+        float outB = lut[i000 + 2] * w000 + lut[i100 + 2] * w100 + lut[i010 + 2] * w010 + lut[i110 + 2] * w110
+                   + lut[i001 + 2] * w001 + lut[i101 + 2] * w101 + lut[i011 + 2] * w011 + lut[i111 + 2] * w111;
+        return (outR, outG, outB);
+
+        static float Coordinate(float value, float scale)
         {
             // NaN 一律当 0（否则 (int)NaN 是不确定值）；±Inf 由 Clamp 收敛到 0/1。
             if (float.IsNaN(value)) return 0;
-            return MathF.Pow(Math.Clamp(value, 0, 1), 1f / 1.80078125f) * (Size - 1);
-        }
-        float Sample(int channel)
-        {
-            float result = 0;
-            for (int dz = 0; dz <= 1; dz++)
-                for (int dy = 0; dy <= 1; dy++)
-                    for (int dx = 0; dx <= 1; dx++)
-                        result += Lut[(((iz + dz) * Size + iy + dy) * Size + ix + dx) * 4 + channel]
-                            * (dx == 0 ? 1 - fx : fx) * (dy == 0 ? 1 - fy : fy) * (dz == 0 ? 1 - fz : fz);
-            return result;
+            return MathF.Pow(Math.Clamp(value, 0, 1), 1f / 1.80078125f) * scale;
         }
     }
 

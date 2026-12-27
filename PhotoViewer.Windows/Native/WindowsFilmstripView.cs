@@ -48,6 +48,9 @@ internal sealed class WindowsFilmstripView : Grid
     /// <summary>当前容器的排布;每个容器各配一份,虚拟化算法把已实现区间存在它自己身上。</summary>
     private StackLayout _stackLayout = new();
 
+    /// <summary>当前容器正在展示的有序文件快照;用于阶段 3 刷新或同内容筛选时跳过整树重建。</summary>
+    private IReadOnlyList<ImageFile>? _boundFiles;
+
     /// <summary>普通列表刷新换容器后要恢复的主轴偏移；FILM-01 的显式定位请求会覆盖它。</summary>
     private double? _pendingOffsetRestore;
 
@@ -143,6 +146,7 @@ internal sealed class WindowsFilmstripView : Grid
             UnbindRealizedCards(repeater);
         }
 
+        _boundFiles = null;
         _pool.Clear();
     }
 
@@ -445,6 +449,8 @@ internal sealed class WindowsFilmstripView : Grid
             Margin = RepeaterMargin(),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Top,
+            HorizontalCacheLength = 1.0,
+            VerticalCacheLength = 1.0,
         };
     }
 
@@ -461,6 +467,20 @@ internal sealed class WindowsFilmstripView : Grid
     {
         StopAnimation();
         var files = _list.FilteredFiles;
+        // 阶段 3 元数据补齐或同内容筛选刷新若未改变任何项及其顺序，保留现有容器与已实现卡片，
+        // 避免拖动手柄过程中拆毁 ItemsRepeater 打断拖动并重建全部卡片。
+        if (_repeater != null && SameFileSequence(_boundFiles, files))
+        {
+            UpdateRepeaterMargin();
+            ReportVisibleRange();
+            if (scrollToCurrent)
+            {
+                ScrollToCurrentAnimated();
+            }
+
+            return;
+        }
+
         var previousOffset = MainAxisOffset;
         if (_repeater is { } previous)
         {
@@ -476,6 +496,7 @@ internal sealed class WindowsFilmstripView : Grid
         repeater.ItemsSource = files;
         _scroll.Content = repeater;
         _repeater = repeater;
+        _boundFiles = files;
         UpdateRepeaterMargin();
         // 换容器会把偏移夹回 0;列表刷新只更新内容,不抢用户位置(FILM-06)。
         // 显式定位请求优先,有定位在排队时不恢复旧偏移。
@@ -486,6 +507,24 @@ internal sealed class WindowsFilmstripView : Grid
         {
             ScrollToCurrentAnimated();
         }
+    }
+
+    private static bool SameFileSequence(IReadOnlyList<ImageFile>? current, IReadOnlyList<ImageFile> next)
+    {
+        if (current == null || current.Count != next.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < current.Count; i++)
+        {
+            if (!ReferenceEquals(current[i], next[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>把换容器前的主轴偏移恢复回去;几何未就绪就等下一轮布局。</summary>
@@ -536,8 +575,9 @@ internal sealed class WindowsFilmstripView : Grid
         while (_pool.Count > 0)
         {
             var pooled = _pool.Pop();
-            // 池里的卡片必须已脱离视觉树;仍挂着父容器的那张是没摘干净的残留,丢弃而不是硬塞回去。
-            if (pooled.Parent == null)
+            // ItemsRepeater 回收卡片时仍保留在自身视觉树内以便直接复用;
+            // 只丢弃仍挂在旧容器上的残留(换数据源时 ReloadItems 已清空 _pool,这里做双保险)。
+            if (pooled.Parent == null || ReferenceEquals(pooled.Parent, _repeater))
             {
                 card = pooled;
                 break;
@@ -610,7 +650,13 @@ internal sealed class WindowsFilmstripView : Grid
         _reportedFirst = first;
         _reportedLast = last;
         _list.ReportVisibleRange(first, last);
-        _list.LoadVisibleThumbnails(files.Skip(first).Take(last - first + 1));
+        var visibleCount = last - first + 1;
+        var visible = new ImageFile[visibleCount];
+        for (int i = 0; i < visibleCount; i++)
+        {
+            visible[i] = files[first + i];
+        }
+        _list.LoadVisibleThumbnails(visible);
     }
 
     /// <summary>滚轮滚动列表:用户接管,撤销在途定位(FILM-03)。</summary>
@@ -628,6 +674,11 @@ internal sealed class WindowsFilmstripView : Grid
     /// <param name="e">指针参数。</param>
     private void OnScrollPointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (!_isAnimating && !_locatePending && _pendingOffsetRestore == null)
+        {
+            return;
+        }
+
         if (e.GetCurrentPoint(_scroll).Properties.IsLeftButtonPressed)
         {
             CancelLocate();
