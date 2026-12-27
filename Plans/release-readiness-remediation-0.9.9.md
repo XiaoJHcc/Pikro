@@ -1,4 +1,4 @@
-# Pikro 0.9.9 发布前整改与验收记录
+# Pikro 正式版前整改与验收记录
 
 > 基线审查报告：[Plans/release-readiness-audit-0.9.9.md](release-readiness-audit-0.9.9.md)（基线提交 `dd0599db`，原报告完整保留未改动）。
 > Gemini Neon 通过 T3 统筹两轮整改，DeepSeek V4.1 Flash 实现模块改动与回归用例。Codex 独立复查、修正跨模块问题并复测。以下结论仅覆盖已验证的平台、构建与样本。
@@ -81,6 +81,9 @@ Apple 证据放在 XJH-M5 隔离工作区的本轮报告根。评分、设置、
 - 原生运行使用独立验收包。iPhone 标准版主图、评分、分析通过 13、36、19 项，iPad AI 版对应 13、31、18 项，另通过相似聚类 10 项、384 维 CPU 推理与 8 组批量写入。Mac 标准版输入 25 项、故障 8 项、JPEG 与 ARW 评分回读通过，AI 版 CoreML 通过 8 组批量写入。仓内 18 份素材校验一致。
 - Mac 分析验收原先在同一张原图上依次切换即时计算开关，要求关闭后显示未提取。两版的隔离库都已有对应的 1,200 × 800 CV 记录。按 AI-03 和 EDITION-03，增强图用来验证独立计算和内存隔离，原图另验尺寸、规格与写库，清空瓦片和内存缓存后关闭计算重读。[标准版](../artifacts/acceptance/apple-final/mac/standard-analysis-functional-cv/artifacts/acceptance/native-p2-acceptance/native-analysis-checks.txt)和 [AI 版](../artifacts/acceptance/apple-final/mac/ai-analysis-functional-activity/artifacts/acceptance/native-p2-acceptance/native-analysis-checks.txt)均通过。此次调整只涉及验收用例。
 - 本机处于锁屏状态。原套件系统窗口捕获失败，SwiftUI 回退图只有背景。独立诊断副本排除依赖窗口合成器的检查后，两版设置、分析和 AI 相似面板的功能断言通过。工具栏命中正确的星级按钮，投递鼠标事件后[等待 3 星写回超时](../artifacts/acceptance/apple-final/mac/standard-toolbar-functional-fixtures/artifacts/acceptance/native-p2-acceptance/native-smoke-error.txt)，原因未定。原版截图和真实指针链路均保留待验。
+- 桌面解锁后在真实 WindowServer 下以独立隔离包与素材副本复测六组未裁剪原版套件（全部 `ok: true`，仓内与副本素材 SHA-256 均无改动）：设置页[标准版](../artifacts/acceptance/apple-099-p2/runs/standard-settings/artifacts/acceptance/native-p2-acceptance/settings-ui-checks.txt)（[元数据](../artifacts/acceptance/apple-099-p2/meta/standard-settings/run-meta.json)）与 [AI 版](../artifacts/acceptance/apple-099-p2/runs/ai-settings/artifacts/acceptance/native-p2-acceptance/settings-ui-checks.txt)（[元数据](../artifacts/acceptance/apple-099-p2/meta/ai-settings/run-meta.json)）各 34 条记录通过，四分类真实窗口捕获、勾选与缩放指示器开关的 SwiftUI 重绘差异、快捷键录制、排序及英文切换提交均生效；分析栏[标准版](../artifacts/acceptance/apple-099-p2/runs/standard-analysis/artifacts/acceptance/native-p2-acceptance/native-analysis-checks.txt)（[元数据](../artifacts/acceptance/apple-099-p2/meta/standard-analysis/run-meta.json)，18 条）与 [AI 版](../artifacts/acceptance/apple-099-p2/runs/ai-analysis/artifacts/acceptance/native-p2-acceptance/native-analysis-checks.txt)（[元数据](../artifacts/acceptance/apple-099-p2/meta/ai-analysis/run-meta.json)，23 条）及相似面板 [AI 版](../artifacts/acceptance/apple-099-p2/runs/ai-similarity/artifacts/acceptance/native-p2-acceptance/native-similarity-checks.txt)（[元数据](../artifacts/acceptance/apple-099-p2/meta/ai-similarity/run-meta.json)，11 条）均通过真实主窗截图与完整交互断言；工具栏[标准版](../artifacts/acceptance/apple-099-p2/runs/standard-toolbar-final-rerun/artifacts/acceptance/native-p2-acceptance/toolbar-ui-checks.txt)（[元数据](../artifacts/acceptance/apple-099-p2/meta/standard-toolbar-final-rerun/run-meta.json)）与 [AI 版](../artifacts/acceptance/apple-099-p2/runs/ai-toolbar-final/artifacts/acceptance/native-p2-acceptance/toolbar-ui-checks.txt)（[元数据](../artifacts/acceptance/apple-099-p2/meta/ai-toolbar-final/run-meta.json)）各 44 条记录通过，覆盖真实窗口/玻璃按钮截图、行/列双方向真实指针评分写回（仅写本轮副本）、增删同名伴侣来源浮窗实时跟随、失败/冲突保留、Esc 与切图/锚点失效关闭及顶部向下/底部向上展开方向。
+- 实测中定位并修复一处共享层来源通知遗漏：`FolderViewModel.Session` 阶段 3 后台元数据完成回调原先只触发 `Rating`/`PhotoDate`，同目录刷新新增同名伴侣时复用组不会再次换组，导致已打开的来源浮窗未刷出新伴侣；现统一触发 `NotifyRatingSourcesChanged()` 并对复用代表补发通知。在 `PhotoGroupChecks` 新增 9 条确定性回归，主仓复跑 Release 共享契约：[标准版](../artifacts/acceptance/apple-099-p2/logs/core-standard-final.log) 4,939 PASS / 6 SKIP / 0 FAIL、[AI 版](../artifacts/acceptance/apple-099-p2/logs/core-ai-final.log) 5,036 PASS / 6 SKIP / 0 FAIL。
+- 共享契约新增 23 项真实本地文件系统 `.XMP` 侧车读写、大小写双侧车歧义拒写与原字节不变验证，并在临时 4 GiB 区分大小写 APFS（APFSX）稀疏镜像（卷内 `TMPDIR`，探针 `case_sensitive_ok`，用后正常卸载清理）复跑 Release 双版：[标准版](../artifacts/acceptance/apple-099-storage/rating-local/run-standard-case-sensitive.log) 4,931 项通过、[AI 版](../artifacts/acceptance/apple-099-storage/rating-local/run-ai-case-sensitive.log) 5,028 项通过，均 0 失败、各跳过 9 项（5 项非 Windows、1 项不区分大小写卷专属、3 项区分大小写卷不适用），新增 23 项全部通过（真卷上 `DSC.XMP` 写回 5 星仅改值区间；`DSC.XMP` 与 `DSC.xmp` 真实并存枚举出不同 `StorageId`、预检整组拒写且照片与两份侧车原字节不变），同时验证 `a.jpg`/`A.JPG` 身份区分与 `CACHE-05` 序数去重键。本机默认不区分大小写 APFS 对照跑[标准版](../artifacts/acceptance/apple-099-storage/rating-local/run-standard-default-apfs.log)为 4,930 PASS / 6 SKIP / 0 FAIL（新增段 11 项通过，双侧车歧义 1 项因同卷指向同一文件预期跳过且不覆盖）。目录枚举不支持等故障注入分支仍由虚拟区分大小写目录替身覆盖。
 
 ### Mac AI 批处理与内存
 
@@ -177,9 +180,9 @@ R2 新增的重点确定性回归（全部包含在上述双版 `CoreContractChe
 
 ## 未闭环、未验项与保留待验范围
 
-- **发布前复核**。独占 Windows 桌面重跑双版原生冒烟。Mac 在解锁且可捕获窗口的桌面复核设置重绘、分析、相似面板和工具栏指针评分。Mac AI 版需在低内存设备与真实混合图库复核 CoreML 高占用、长批次耗电和卸载后的常驻开销。HEIF 内嵌小图需使用带 `thmb` 的实拍样本。
+- **发布前复核**。独占 Windows 桌面重跑双版原生冒烟。Mac AI 版需在低内存设备与真实混合图库复核 CoreML 高占用、长批次耗电和卸载后的常驻开销。HEIF 内嵌小图需使用带 `thmb` 的实拍样本。
 - **无本机运行/真机条件的未验项（明确未验）**：
-  - **macOS / iOS / iPadOS**。Mac 当前卷不区分大小写，大小写敏感卷、外置盘、跨屏和多进程长事务仍需专项验证。iOS 与 iPadOS 仍需真机验证 Files 和第三方文件提供器的实际授权、后台执行时间耗尽、内存压力终止及恢复。
+  - **macOS / iOS / iPadOS**。Mac 外置盘、跨屏和多进程长事务仍需专项验证（区分大小写 APFS 卷的存储身份与真实本地侧车读写/歧义拒写已通过共享契约双版实测）。iOS 与 iPadOS 仍需真机验证 CoreML 推理与批处理、Files 和第三方文件提供器的实际授权、后台执行时间耗尽、内存压力终止及恢复，以及 VoiceOver 实听。
   - **Android**。还需其他厂商与低内存机型、外置慢介质及第三方云盘、实拍 10 位与 4:2:2 HIF、息屏恢复、写回中断电或强杀、长时间发热和耗电测试。AI 版需核实 NNAPI 支持及 CPU 回落下的长期性能，另查 Debug 直接启动混合图库压测时的原生退出。
   - **Windows 真多屏/HDR/ACM 切换与硬件设备恢复**：需物理显示器与系统配置实测。
 - **按口径保留的有证据待验项（未擅自改算法、UI 或阈值）**：

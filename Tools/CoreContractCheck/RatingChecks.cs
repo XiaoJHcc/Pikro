@@ -33,6 +33,7 @@ internal static class RatingChecks
         await CheckStaleIndexWriteAsync(c, root);
         await CheckSidecarStatesAsync(c, root);
         await CheckCaseSensitiveSidecarsAsync(c, root);
+        await CheckRealLocalSidecarAsync(c, root);
         await CheckSidecarAccessFailuresAsync(c, root);
         await CheckOpaqueSidecarParentAsync(c, root);
         await CheckAmbiguousSidecarsAsync(c, root);
@@ -611,6 +612,101 @@ internal static class RatingChecks
                 (await XmpRatingStoreFactory.CreateSidecar(
                     new LocalFileRef(denied.SidecarPhysicals[0])).ReadAsync()).Value);
         }
+    }
+
+    private static async Task CheckRealLocalSidecarAsync(Checks c, string root)
+    {
+        c.Section("真实本地文件系统 .XMP sidecar 读写与大小写双候选安全");
+        var rules = Rules(("jpg", "JPG", ".jpg"));
+        var directory = Path.Combine(root, "real-local-sidecar-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var photoPath = CopyFixture("Fixtures/jpeg/color-srgb.jpg", directory, "DSC.jpg");
+        var upperSidecarPath = Path.Combine(directory, "DSC.XMP");
+        using (var createUpper = new FileStream(upperSidecarPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            createUpper.Write(Sidecar("3"));
+        }
+
+        var photoBaseline = await File.ReadAllBytesAsync(photoPath);
+        var upperBaseline = await File.ReadAllBytesAsync(upperSidecarPath);
+        var photoRef = new LocalFileRef(photoPath);
+        var initialCandidates = await RatingSourceReader.FindSidecarsAsync(photoRef);
+        c.Equal("真实本地大写 .XMP 被目录发现", 1, initialCandidates.Count);
+        c.Equal("真实本地大写 .XMP 保留扩展名拼写", "DSC.XMP", initialCandidates[0].Name);
+        var initialRead = await RatingSourceReader.ReadAsync(photoRef, null);
+        var initialSidecar = initialRead.Sources
+            .SingleOrDefault(source => source.Source == XmpRatingSource.Sidecar);
+        c.Equal("真实本地读取含内嵌与大写 sidecar", 2, initialRead.Sources.Count);
+        c.Equal("真实本地大写 .XMP 读回 3 星", 3, initialSidecar?.NumericValue ?? -1);
+        c.Equal("真实本地大写 .XMP 来源文件名", "DSC.XMP", initialSidecar?.File.Name);
+
+        var upperImage = new ImageFile(photoRef);
+        var upperGroup = PhotoGroupMap.Build([upperImage], false, rules).GroupFor(upperImage)!;
+        var upperResult = await new RatingService().SetRatingAsync(upperGroup, 5, safeMode: true);
+        c.Equal("真实本地大写 .XMP 整组写入 Applied", RatingWriteOutcome.Applied, upperResult.Outcome);
+        var upperOutcomes = upperResult.Files.SelectMany(file => file.Sources).ToArray();
+        c.True("真实本地照片与 .XMP 都是已写来源",
+            upperOutcomes.Any(source => source.Source == XmpRatingSource.Embedded && source.Written)
+            && upperOutcomes.Any(source => source.Source == XmpRatingSource.Sidecar
+                && source.Written && source.File.Name == "DSC.XMP"));
+        var photoAfter = await File.ReadAllBytesAsync(photoPath);
+        var upperAfter = await File.ReadAllBytesAsync(upperSidecarPath);
+        c.Equal("真实本地照片内嵌写后为 5", 5,
+            (await XmpRatingStoreFactory.Create(new LocalFileRef(photoPath)).ReadAsync()).Value);
+        c.Equal("真实本地 .XMP 写后为 5", 5,
+            (await XmpRatingStoreFactory.CreateSidecar(new LocalFileRef(upperSidecarPath)).ReadAsync()).Value);
+        c.True("真实本地照片只改动 Rating 值区间", JpegMinimalRatingEdit(photoBaseline, photoAfter, 5));
+        c.True("真实本地 .XMP 只改动 Rating 值区间", OutsideRatingValueEquals(upperBaseline, upperAfter, 5));
+
+        var lowerSidecarPath = Path.Combine(directory, "DSC.xmp");
+        if (File.Exists(lowerSidecarPath))
+        {
+            c.Skip("真实本地大小写双 sidecar 歧义拒写",
+                "当前卷不区分大小写：DSC.xmp 指向既有 DSC.XMP，跳过且不覆盖");
+            return;
+        }
+
+        using (var createLower = new FileStream(lowerSidecarPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            createLower.Write(Sidecar("4"));
+        }
+        var photoBeforeAmbiguity = await File.ReadAllBytesAsync(photoPath);
+        var upperBeforeAmbiguity = await File.ReadAllBytesAsync(upperSidecarPath);
+        var lowerBeforeAmbiguity = await File.ReadAllBytesAsync(lowerSidecarPath);
+
+        var localFolder = new LocalFolderRef(directory);
+        var localEntries = new List<IStorageItemRef>();
+        await foreach (var item in localFolder.GetItemsAsync())
+            localEntries.Add(item);
+        var localSidecars = localEntries
+            .Where(item => item.Name.Equals("DSC.XMP", StringComparison.Ordinal)
+                || item.Name.Equals("DSC.xmp", StringComparison.Ordinal))
+            .ToArray();
+        c.Equal("真实本地目录枚举到两个大小写 sidecar", 2, localSidecars.Length);
+        c.True("真实本地目录枚举包含两种大小写拼写",
+            localSidecars.Any(item => item.Name == "DSC.XMP")
+            && localSidecars.Any(item => item.Name == "DSC.xmp"));
+        c.Equal("真实本地目录枚举两个 StorageId 不同", 2,
+            localSidecars.Select(item => item.StorageId).Distinct().Count());
+        var ambiguityCandidates = await RatingSourceReader.FindSidecarsAsync(photoRef);
+        c.Equal("真实本地发现两个歧义 sidecar 候选", 2, ambiguityCandidates.Count);
+        c.Equal("真实本地歧义候选 StorageId 两个", 2,
+            ambiguityCandidates.Select(item => item.StorageId).Distinct().Count());
+
+        var ambiguityImage = new ImageFile(photoRef);
+        var ambiguityGroup = PhotoGroupMap.Build([ambiguityImage], false, rules).GroupFor(ambiguityImage)!;
+        var ambiguityResult = await new RatingService().SetRatingAsync(ambiguityGroup, 4, safeMode: true);
+        c.Equal("真实本地大小写双 sidecar 预检整组拒写", RatingWriteOutcome.RolledBack, ambiguityResult.Outcome);
+        c.True("真实本地大小写双 sidecar 不声称成功", !ambiguityResult.IsApplied);
+        c.True("真实本地大小写双 sidecar 不产生物理修改", !ambiguityResult.AnyFileModified);
+        c.True("真实本地大小写双 sidecar 拒写原因明确",
+            ambiguityResult.FailureReason?.Contains(Strings.Reason.SidecarAmbiguous, StringComparison.Ordinal) == true);
+        c.Bytes("真实本地歧义拒写照片不变",
+            photoBeforeAmbiguity, await File.ReadAllBytesAsync(photoPath));
+        c.Bytes("真实本地歧义拒写 DSC.XMP 不变",
+            upperBeforeAmbiguity, await File.ReadAllBytesAsync(upperSidecarPath));
+        c.Bytes("真实本地歧义拒写 DSC.xmp 不变",
+            lowerBeforeAmbiguity, await File.ReadAllBytesAsync(lowerSidecarPath));
     }
 
     private static async Task CheckOpaqueSidecarParentAsync(Checks c, string root)

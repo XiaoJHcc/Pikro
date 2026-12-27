@@ -12,6 +12,7 @@ using PhotoViewer.ViewModels.Settings;
 using ReactiveUI;
 using SkiaSharp;
 using System.ComponentModel;
+using SortMode = PhotoViewer.ViewModels.Main.File.SortMode;
 using SortOrder = PhotoViewer.ViewModels.Main.File.SortOrder;
 using PhotoViewer.Core.Storage.IO;
 
@@ -20,15 +21,28 @@ namespace PhotoViewer.Mac.Native;
 /// <summary>在真实窗口中验证分组、尺寸、排序、快捷键提示、按钮事件和自有素材的评分写回。</summary>
 internal static class NativeToolbarAcceptance
 {
+    /// <summary>本轮评分写回只复制 Fixtures/toolbar 固定的这三张只读输入。</summary>
+    private static readonly string[] ToolbarFixtureNames =
+    [
+        "toolbar-01.jpg",
+        "toolbar-02.jpg",
+        "toolbar-03.jpg",
+    ];
+
     /// <summary>使用隔离设置与自有测试照片运行控制栏回归，结束后恢复设置工作副本。</summary>
     internal static async Task RunAsync(MacMainWindow window, string output)
     {
         var settings = window.Main.Settings;
         var snapshot = settings.CreateSnapshot();
-        var first = window.Main.CurrentFile ?? throw new InvalidOperationException("工具栏验收缺少首图");
+        var initial = window.Main.CurrentFile ?? throw new InvalidOperationException("工具栏验收缺少首图");
+        string initialPath = initial.File.RequireLocalPath();
         var observations = new List<string>();
         try
         {
+            string fixtures = CreateToolbarCopies(output);
+            await window.Main.FolderVM.OpenFolderAsync(new LocalFolderRef(fixtures));
+            await WaitForToolbarCopiesAsync(window, fixtures);
+            var first = window.Main.CurrentFile ?? throw new InvalidOperationException("工具栏验收缺少本轮评分副本首图");
             settings.ShowRating = true;
             window.Main.IsControlViewVisible = true;
             foreach (var hotkey in settings.Hotkeys)
@@ -161,32 +175,26 @@ internal static class NativeToolbarAcceptance
 
             window.Main.CurrentFile = first;
             await Task.Delay(200);
-            if (System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(first.File.RequireLocalPath())) == "toolbar")
+            int originalRating = first.Rating;
+            try
             {
-                int originalRating = first.Rating;
-                try
+                foreach (var mode in new[] { LayoutMode.Row, LayoutMode.Col })
                 {
-                    foreach (var mode in new[] { LayoutMode.Row, LayoutMode.Col })
-                    {
-                        settings.LayoutMode = mode;
-                        await Task.Delay(180);
-                        int targetRating = first.Rating == 3 ? 2 : 3;
-                        await ClickRatingButtonAsync(window, first, targetRating, mode);
-                        var exif = await ExifLoader.LoadExifDataAsync(new LocalFileRef(first.File.RequireLocalPath()));
-                        if (first.Rating != targetRating || exif?.Rating != targetRating || window.Main.CurrentFile != first)
-                            throw new InvalidOperationException($"{mode} 评分按钮写回/主图身份错误");
-                    }
+                    settings.LayoutMode = mode;
+                    await Task.Delay(180);
+                    int targetRating = first.Rating == 3 ? 2 : 3;
+                    await ClickRatingButtonAsync(window, first, targetRating, mode);
                 }
-                finally
-                {
-                    await window.RateAsync(first, originalRating);
-                    settings.LayoutMode = LayoutMode.Row;
-                    await Task.Delay(150);
-                }
-                observations.Add("real pointer down/up changes owned fixture ratings in both row and column layouts and preserves current photo");
             }
-            await VerifyRatingContinuityAsync(window, observations);
-            await VerifyLiveRefreshAsync(window, observations);
+            finally
+            {
+                await window.RateAsync(first, originalRating);
+                settings.LayoutMode = LayoutMode.Row;
+                await Task.Delay(150);
+            }
+            observations.Add("real pointer down/up changes this run's copied toolbar fixture ratings in both row and column layouts and preserves current photo");
+            await VerifyRatingContinuityAsync(window, observations, fixtures);
+            await VerifyLiveRefreshAsync(window, observations, fixtures);
             await VerifyRatingConflictAsync(window, output, observations);
             await VerifyRatingSourcesLiveAsync(window, output, observations);
             await VerifySettingsImpactAsync(window, output, observations);
@@ -206,7 +214,8 @@ internal static class NativeToolbarAcceptance
         finally
         {
             settings.ApplySnapshot(snapshot);
-            window.Main.CurrentFile = first;
+            try { await window.Main.FolderVM.OpenImageAsync(new LocalFileRef(initialPath)); }
+            catch (Exception exception) { Console.Error.WriteLine("[NativeToolbar] 工具栏验收收尾恢复初始打开状态失败：" + exception.Message); }
             await Task.Delay(200);
         }
         await File.WriteAllLinesAsync(System.IO.Path.Combine(output, "toolbar-ui-checks.txt"), observations);
@@ -546,22 +555,69 @@ internal static class NativeToolbarAcceptance
             throw new InvalidOperationException($"{stage}控制栏裁剪区被竖向滚动条挤窄 {gutter:0.##} 点：clip {scroll.ContentView.Bounds.Width} / bar {scroll.Bounds.Width}");
     }
 
-    /// <summary>以窗口中的真实鼠标按下/抬起驱动星级按钮，先核对命中对象再等待磁盘真值。</summary>
+    /// <summary>以窗口中的真实鼠标按下/抬起驱动星级按钮，先核对目标、可用态、命中与有效窗口，再等待写后读盘。</summary>
     private static async Task ClickRatingButtonAsync(MacMainWindow window, ImageFile file, int target, LayoutMode mode)
     {
         var button = window.ControlBar.Ratings[target];
+        var nativeWindow = window.Window;
+        if ((int)button.Tag != target)
+            throw new InvalidOperationException(
+                $"{mode} 评分按钮目标错误：target={target}, tag={button.Tag}");
+        if (!ReferenceEquals(window.Main.CurrentFile, file) || !window.Main.FolderVM.AllFiles.Contains(file))
+            throw new InvalidOperationException(
+                $"{mode} 评分按钮目标不是当前文件夹的当前照片：target={target}, "
+                + $"isCurrent={ReferenceEquals(window.Main.CurrentFile, file)}, inList={window.Main.FolderVM.AllFiles.Contains(file)}");
+        if (!button.Enabled || button.Hidden)
+            throw new InvalidOperationException(
+                $"{mode} 评分按钮不可用：target={target}, enabled={button.Enabled}, hidden={button.Hidden}");
+        if (nativeWindow.WindowNumber <= 0 || button.Window == null || !ReferenceEquals(button.Window, nativeWindow))
+            throw new InvalidOperationException(
+                $"{mode} 评分按钮所在窗口无效：window={nativeWindow.WindowNumber}, buttonWindow={button.Window?.WindowNumber.ToString() ?? "null"}");
         var location = button.ConvertPointToView(new CGPoint(button.Bounds.GetMidX(), button.Bounds.GetMidY()), null);
-        var hit = window.Window.ContentView!.HitTest(location);
+        var hit = nativeWindow.ContentView!.HitTest(location);
         if (!ReferenceEquals(hit, button))
             throw new InvalidOperationException($"{mode} 星级指针命中错误：target={target}, hit={hit?.GetType().FullName ?? "null"}, hitTag={(hit as NSButton)?.Tag.ToString() ?? "-"}, point={location}, button={button.Frame}");
-        foreach (var type in new[] { NSEventType.LeftMouseDown, NSEventType.LeftMouseUp })
+        bool activated = false;
+        EventHandler onActivated = (_, _) => activated = true;
+        button.Activated += onActivated;
+        try
         {
-            using var nativeEvent = NSEvent.MouseEvent(type, location, 0, NSProcessInfo.ProcessInfo.SystemUptime,
-                window.Window.WindowNumber, null!, 1, 1, type == NSEventType.LeftMouseDown ? 1 : 0)
-                ?? throw new InvalidOperationException("星级鼠标事件创建失败");
-            NSApplication.SharedApplication.PostEvent(nativeEvent, false);
+            foreach (var type in new[] { NSEventType.LeftMouseDown, NSEventType.LeftMouseUp })
+            {
+                using var nativeEvent = NSEvent.MouseEvent(type, location, 0, NSProcessInfo.ProcessInfo.SystemUptime,
+                    nativeWindow.WindowNumber, null!, 1, 1, type == NSEventType.LeftMouseDown ? 1 : 0)
+                    ?? throw new InvalidOperationException("星级鼠标事件创建失败");
+                NSApplication.SharedApplication.PostEvent(nativeEvent, false);
+            }
+            try
+            {
+                await WaitAsync(() => activated && file.Rating == target, $"{mode} 真实指针评分写回 {target}");
+            }
+            catch (TimeoutException exception)
+            {
+                var current = window.Main.CurrentFile;
+                var hitNow = nativeWindow.ContentView!.HitTest(location);
+                throw new TimeoutException(
+                    $"{exception.Message}：activated={activated}, windowKey={nativeWindow.IsKeyWindow}, "
+                    + $"appActive={NSApplication.SharedApplication.Active}, "
+                    + $"isTarget={ReferenceEquals(current, file)}, "
+                    + $"currentRating={file.Rating}, targetRating={target}, "
+                    + $"writeError={window.Main.LastRatingWriteError ?? "none"}, "
+                    + $"writeOutcome={window.Main.LastRatingWriteOutcome?.ToString() ?? "none"}, "
+                    + $"buttonEnabled={button.Enabled}, hit={(hitNow == null ? "null" : hitNow.GetType().Name)}",
+                    exception);
+            }
+            var disk = await ExifLoader.LoadExifDataAsync(new LocalFileRef(file.File.RequireLocalPath()));
+            if (!ReferenceEquals(window.Main.CurrentFile, file)
+                || file.Rating != target || disk?.Rating != target || window.Main.LastRatingWriteError != null)
+                throw new InvalidOperationException(
+                    $"{mode} 评分按钮写后读盘不一致：target={target}, isTarget={ReferenceEquals(window.Main.CurrentFile, file)}, memory={file.Rating}, "
+                    + $"disk={disk?.Rating?.ToString() ?? "null"}, error={window.Main.LastRatingWriteError ?? "none"}");
         }
-        await WaitAsync(() => file.Rating == target, $"{mode} 真实指针评分写回 {target}");
+        finally
+        {
+            button.Activated -= onActivated;
+        }
     }
 
     /// <summary>TOOLBAR-03/RATING-04：点亮星 color.star.on、空心星 color.star.off、清零叉中性 color.star.clear；冲突时 0 号取 color.star.conflict。</summary>
@@ -755,7 +811,8 @@ internal static class NativeToolbarAcceptance
     /// FILM-06：用胶片栏卡片的真实星级按钮改写自有可写副本，核对文件级写回、主图身份与筛选连续性的两半
     /// （当前照片改星后落出筛选仍暂留、用户切走后才移除），收尾还原评级与进入本检查时的打开状态。
     /// </summary>
-    private static async Task VerifyRatingContinuityAsync(MacMainWindow window, List<string> observations)
+    private static async Task VerifyRatingContinuityAsync(
+        MacMainWindow window, List<string> observations, string fixtures)
     {
         var settings = window.Main.Settings;
         var filter = window.Main.FileVM.FilterBar;
@@ -765,7 +822,6 @@ internal static class NativeToolbarAcceptance
         var entryId = entryFile.File.StorageId;
         bool entryThumbnailVisible = window.Main.IsThumbnailViewVisible;
         string entryFilter = filter.SelectedRatingFilter;
-        string fixtures = FixturePaths.Resolve("toolbar");
         var entryRatings = new Dictionary<string, int>(StringComparer.Ordinal);
         var entryLocalPaths = new Dictionary<string, string>(StringComparer.Ordinal);
         int entryRating = 0;
@@ -788,11 +844,9 @@ internal static class NativeToolbarAcceptance
 
         try
         {
-            // 只对自有可写副本操作：调用方传入别的图片时先切到副本目录。
-            if (!IsOwnedFixtureFile(window.Main.CurrentFile)) await window.Main.FolderVM.OpenFolderAsync(new LocalFolderRef(fixtures));
+            await WaitForToolbarCopiesAsync(window, fixtures);
             await WaitAsync(() => window.Main.CurrentFile != null && thumbnailList.FilteredFiles.Count == 3, "自有评分副本载入");
             var file = window.Main.CurrentFile!;
-            if (!IsOwnedFixtureFile(file)) throw new InvalidOperationException("评分连续性回归未落在自有可写副本上");
             foreach (var candidate in window.Main.FolderVM.AllFiles)
             {
                 string candidatePath = candidate.File.RequireLocalPath();
@@ -858,7 +912,8 @@ internal static class NativeToolbarAcceptance
     /// SHELL-12：切图与评分写回只刷新内容摘要，不重挂仍在的控件——命令按钮、评分控件与 EXIF 块
     /// 保持同一实例，悬停、按下与键盘焦点因此不被打断。只对自有可写副本改写评级。
     /// </summary>
-    private static async Task VerifyLiveRefreshAsync(MacMainWindow window, List<string> observations)
+    private static async Task VerifyLiveRefreshAsync(
+        MacMainWindow window, List<string> observations, string fixtures)
     {
         var settings = window.Main.Settings;
         var filter = window.Main.FileVM.FilterBar;
@@ -869,7 +924,6 @@ internal static class NativeToolbarAcceptance
         bool entryThumbnailVisible = window.Main.IsThumbnailViewVisible;
         var entryRatings = new Dictionary<string, int>(StringComparer.Ordinal);
         var entryExif = settings.ExifDisplayItems.ToDictionary(item => item.PropertyName, item => item.IsEnabled, StringComparer.Ordinal);
-        var fixtures = FixturePaths.Resolve("toolbar");
         settings.ShowRating = true;
         window.Main.IsThumbnailViewVisible = true;
         filter.SelectedRatingFilter = "All";
@@ -879,7 +933,7 @@ internal static class NativeToolbarAcceptance
         await Task.Delay(250);
         try
         {
-            if (!IsOwnedFixtureFile(window.Main.CurrentFile)) await window.Main.FolderVM.OpenFolderAsync(new LocalFolderRef(fixtures));
+            await WaitForToolbarCopiesAsync(window, fixtures);
             await WaitAsync(() => window.Main.CurrentFile != null && window.Main.FileVM.ThumbnailList.FilteredFiles.Count == 3,
                 "就地刷新回归载入自有副本");
             var files = window.Main.FileVM.ThumbnailList.FilteredFiles;
@@ -959,7 +1013,8 @@ internal static class NativeToolbarAcceptance
         string entryPath = entry.File.RequireLocalPath();
         bool entryShowRating = settings.ShowRating;
         bool entryThumbnailVisible = window.Main.IsThumbnailViewVisible;
-        string root = System.IO.Path.GetFullPath("artifacts/acceptance/native-p2-acceptance/rating-conflict-fixtures");
+        string root = System.IO.Path.GetFullPath(System.IO.Path.Combine(
+            output, $"toolbar-conflict-{Guid.NewGuid():N}"));
         string photoPath = System.IO.Path.Combine(root, "conflict.jpg");
         string cleanPath = System.IO.Path.Combine(root, "clean.jpg");
         string sidecarPath = System.IO.Path.Combine(root, "conflict.xmp");
@@ -970,9 +1025,8 @@ internal static class NativeToolbarAcceptance
             settings.ShowRating = true;
             window.Main.IsThumbnailViewVisible = true;
             Directory.CreateDirectory(root);
-            File.Copy(FixturePaths.Resolve("toolbar", "toolbar-01.jpg"), photoPath, true);
-            File.Copy(FixturePaths.Resolve("toolbar", "toolbar-02.jpg"), cleanPath, true);
-            File.Delete(sidecarPath);
+            File.Copy(FixturePaths.Resolve("toolbar", "toolbar-01.jpg"), photoPath);
+            File.Copy(FixturePaths.Resolve("toolbar", "toolbar-02.jpg"), cleanPath);
             await window.Main.FolderVM.OpenFolderAsync(new LocalFolderRef(root));
             await WaitAsync(() => window.Main.CurrentFile != null && window.Main.FolderVM.AllFiles.Count == 2, "冲突夹具载入");
             var conflict = window.Main.FolderVM.AllFiles.Single(file => file.Name == "conflict.jpg");
@@ -1318,6 +1372,7 @@ internal static class NativeToolbarAcceptance
         string entryPath = entry.File.RequireLocalPath();
         var entryId = entry.File.StorageId;
         string entryFilter = filter.SelectedRatingFilter;
+        var entrySortMode = filter.SortMode;
         var entrySort = filter.SortOrder;
         var entryLayout = settings.LayoutMode;
         bool entryThumbnailVisible = window.Main.IsThumbnailViewVisible;
@@ -1325,11 +1380,13 @@ internal static class NativeToolbarAcceptance
         var entryFrame = window.Window.Frame;
         var pngFormat = settings.FileFormats.FirstOrDefault(item => item.Id == "png");
         bool entryPngEnabled = pngFormat?.IsEnabled ?? true;
-        string root = System.IO.Path.GetFullPath("artifacts/acceptance/native-p2-acceptance/rating-sources-live-fixtures");
+        string root = System.IO.Path.GetFullPath(System.IO.Path.Combine(
+            output, $"toolbar-sources-{Guid.NewGuid():N}"));
         string livePath = System.IO.Path.Combine(root, "live.jpg");
         string otherPath = System.IO.Path.Combine(root, "other.jpg");
         string failPath = System.IO.Path.Combine(root, "fail.jpg");
         string failPngPath = System.IO.Path.Combine(root, "fail.png");
+        string livePngPath = System.IO.Path.Combine(root, "live.png");
         string liveSidecar = System.IO.Path.Combine(root, "live.xmp");
         string failSidecar = System.IO.Path.Combine(root, "fail.xmp");
         int failures = 0;
@@ -1342,12 +1399,9 @@ internal static class NativeToolbarAcceptance
             settings.LayoutMode = LayoutMode.Row;
             filter.SelectedRatingFilter = "All";
             Directory.CreateDirectory(root);
-            File.Copy(FixturePaths.Resolve("toolbar", "toolbar-01.jpg"), livePath, true);
-            File.Copy(FixturePaths.Resolve("toolbar", "toolbar-02.jpg"), otherPath, true);
-            File.Copy(FixturePaths.Resolve("toolbar", "toolbar-01.jpg"), failPath, true);
-            File.Delete(liveSidecar);
-            File.Delete(failSidecar);
-            File.Delete(failPngPath);
+            File.Copy(FixturePaths.Resolve("toolbar", "toolbar-01.jpg"), livePath);
+            File.Copy(FixturePaths.Resolve("toolbar", "toolbar-02.jpg"), otherPath);
+            File.Copy(FixturePaths.Resolve("toolbar", "toolbar-01.jpg"), failPath);
             window.Main.RatingWriteFailed += OnFailed;
             await window.Main.FolderVM.OpenFolderAsync(new LocalFolderRef(root));
             await WaitAsync(() => window.Main.CurrentFile != null && window.Main.FolderVM.AllFiles.Count == 3, "来源实时夹具载入");
@@ -1373,7 +1427,8 @@ internal static class NativeToolbarAcceptance
             if (!live.HasRatingConflict || !fail.HasRatingConflict)
                 throw new InvalidOperationException($"来源实时夹具没有形成冲突：live={live.HasRatingConflict}, fail={fail.HasRatingConflict}");
 
-            // 1) 非当前卡片的浮窗：外部整批刷新 + 组替换后条目实时跟随，不依赖再次 Show 或写评分。
+            // 1) 非当前卡片的浮窗：外部整批刷新后来源实时跟随；成员未变时复用同名组，
+            //    加入/移除同名伴侣时换组并更新来源，不依赖再次 Show 或写评分。
             window.Main.CurrentFile = other;
             await Task.Delay(150);
             var liveGroupBefore = live.Group ?? throw new InvalidOperationException("live.jpg 未参与同名分组");
@@ -1382,13 +1437,45 @@ internal static class NativeToolbarAcceptance
             await WaitAsync(() => popover.IsOpen && ReferenceEquals(window.Main.RatingSources.Target, live), "非当前卡片打开来源浮窗");
             await File.WriteAllTextAsync(liveSidecar, SidecarPacket(4));
             await window.Main.FolderVM.OpenFolderAsync(new LocalFolderRef(root));
+            await WaitAsync(() => window.Main.FolderVM.AreRatingsLoaded, "侧车刷新后元数据载入");
             await WaitAsync(() => window.Main.RatingSources.Items.Any(item =>
                 item.State.Source == XmpRatingSource.Sidecar && item.State.Value == 4), "外部整批刷新后来源条目实时跟随");
-            if (!popover.IsOpen || !ReferenceEquals(window.Main.RatingSources.Target, live))
-                throw new InvalidOperationException("外部整批刷新误关了来源浮窗或切换了目标");
             live = window.Main.FolderVM.AllFiles.Single(file => file.Name == "live.jpg");
-            if (ReferenceEquals(liveGroupBefore, live.Group))
-                throw new InvalidOperationException("目录重开没有替换同名组，实时订阅未被验证");
+            if (!ReferenceEquals(liveGroupBefore, live.Group))
+                throw new InvalidOperationException("目录重开在成员与策略未变时没有复用同名组实例");
+            if (!popover.IsOpen || !ReferenceEquals(window.Main.RatingSources.Target, live)
+                || !live.RatingSources.Any(source => source.Source == XmpRatingSource.Sidecar && source.Value == 4))
+                throw new InvalidOperationException("外部整批刷新误关了来源浮窗、切换了目标或未更新来源");
+
+            File.Copy(failPngPath, livePngPath, overwrite: false);
+            await window.Main.FolderVM.OpenFolderAsync(new LocalFolderRef(root));
+            await WaitAsync(() => window.Main.FolderVM.AreRatingsLoaded, "新增同名伴侣后元数据载入");
+            var liveGroupWithPng = live.Group ?? throw new InvalidOperationException("live.jpg 加入 live.png 后未参与同名分组");
+            if (ReferenceEquals(liveGroupBefore, liveGroupWithPng)
+                || liveGroupWithPng.Files.Count != 2
+                || !liveGroupWithPng.Files.Contains(live)
+                || !liveGroupWithPng.Files.Any(file => file.Name == "live.png")
+                || !popover.IsOpen || !ReferenceEquals(window.Main.RatingSources.Target, live))
+                throw new InvalidOperationException("加入 live.png 后未换组或来源浮窗目标异常");
+            await WaitAsync(() => window.Main.RatingSources.Items.Any(item => item.Name == "live.png")
+                && popover.EntryViews.Any(entry => entry.Name.StringValue == "live.png"),
+                "加入 live.png 后来源条目更新");
+
+            File.Delete(livePngPath);
+            await window.Main.FolderVM.OpenFolderAsync(new LocalFolderRef(root));
+            await WaitAsync(() => window.Main.FolderVM.AreRatingsLoaded, "移除同名伴侣后元数据载入");
+            var liveGroupAfterDelete = live.Group ?? throw new InvalidOperationException("删除 live.png 后 live.jpg 未参与同名分组");
+            if (ReferenceEquals(liveGroupWithPng, liveGroupAfterDelete)
+                || liveGroupAfterDelete.Files.Count != 1
+                || !ReferenceEquals(liveGroupAfterDelete.Files[0], live)
+                || !popover.IsOpen || !ReferenceEquals(window.Main.RatingSources.Target, live))
+                throw new InvalidOperationException("删除 live.png 后未退回单成员组、未换组或来源浮窗目标异常");
+            await WaitAsync(() => window.Main.RatingSources.Items.Count == 2
+                && window.Main.RatingSources.Items.All(item => item.Name != "live.png")
+                && popover.EntryViews.Select(entry => entry.Name.StringValue)
+                    .SequenceEqual(window.Main.RatingSources.Items.Select(item => item.Name)),
+                "移除 live.png 后来源条目更新");
+
             await File.WriteAllTextAsync(liveSidecar, SidecarPacket(5));
             await live.RefreshMetadataAsync();
             await WaitAsync(() => window.Main.RatingSources.Items.Any(item =>
@@ -1396,7 +1483,7 @@ internal static class NativeToolbarAcceptance
             if (!popover.EntryViews.Select(entryView => entryView.Status.StringValue)
                 .SequenceEqual(window.Main.RatingSources.Items.Select(item => item.Status)))
                 throw new InvalidOperationException("来源条目没有随共享 Items 一起刷新");
-            observations.Add("RATING-04: a non-current source popover follows an external full refresh and a replaced photo group without another Show/SetRating");
+            observations.Add("RATING-04: a non-current source popover follows an external full refresh, reuses an unchanged single-member group, and updates when a same-name companion is added and removed without another Show/SetRating");
 
             // 2) 写入失败：按磁盘真值刷新后保留，并给出 STATE-03。
             popover.Close();
@@ -1560,6 +1647,10 @@ internal static class NativeToolbarAcceptance
             await WaitAsync(() => !popover.IsOpen, "收起首卡浮窗");
 
             settings.LayoutMode = LayoutMode.Col;
+            // 按文件名升序固定顺序（fail.jpg / live.jpg / other.jpg），避免写回改写 live.jpg 的 mtime
+            // 后在默认按时间排序下把单来源的 other.jpg 挤到中间，导致底部卡片下方仍留出整张卡片高度。
+            filter.SortMode = SortMode.Name;
+            filter.SortOrder = SortOrder.Ascending;
             window.Window.SetFrame(new CGRect((double)visible.X + 40, (double)visible.Y, width, height), true);
             await Task.Delay(350);
             other = window.Main.FolderVM.AllFiles.Single(file => file.Name == "other.jpg");
@@ -1585,6 +1676,8 @@ internal static class NativeToolbarAcceptance
             observations.Add("RATING-04: the first card opens downward with room below, and a card at the bottom of the screen opens upward using the same content size");
 
             // 6) 锚点失效：隐藏栏位、列表重载、布局变化、滚动移走卡片都关闭浮窗。
+            filter.SortMode = entrySortMode;
+            filter.SortOrder = entrySort;
             window.Window.SetFrame(entryFrame, true);
             settings.LayoutMode = LayoutMode.Row;
             await Task.Delay(350);
@@ -1651,6 +1744,7 @@ internal static class NativeToolbarAcceptance
             window.Main.IsThumbnailViewVisible = entryThumbnailVisible;
             settings.LayoutMode = entryLayout;
             filter.SelectedRatingFilter = entryFilter;
+            filter.SortMode = entrySortMode;
             filter.SortOrder = entrySort;
             window.Window.SetFrame(entryFrame, true);
             try
@@ -1849,7 +1943,32 @@ internal static class NativeToolbarAcceptance
     private static IEnumerable<NSView> Descendants(NSView view)
         => view.Subviews.SelectMany(subview => new[] { subview }.Concat(Descendants(subview)));
 
-    /// <summary>判断照片是否位于本套件自有的可写评分副本目录。</summary>
-    private static bool IsOwnedFixtureFile(ImageFile? file)
-        => file != null && System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(file.File.RequireLocalPath())) == "toolbar";
+    /// <summary>在 output 下新建本轮唯一评分副本目录，仅无覆盖复制三张固定只读 toolbar 输入。</summary>
+    private static string CreateToolbarCopies(string output)
+    {
+        string directory = System.IO.Path.Combine(output, $"toolbar-copies-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        foreach (string name in ToolbarFixtureNames)
+            File.Copy(FixturePaths.Resolve("toolbar", name),
+                System.IO.Path.Combine(directory, name), overwrite: false);
+        return directory;
+    }
+
+    /// <summary>等待当前文件源的实际 StorageId 集合完全匹配本轮副本，当前照片在列表内且 EXIF 与评分元数据就绪。</summary>
+    private static async Task WaitForToolbarCopiesAsync(MacMainWindow window, string directory)
+    {
+        var expectedIds = ToolbarFixtureNames
+            .Select(name => new LocalFileRef(System.IO.Path.Combine(directory, name)).StorageId)
+            .ToHashSet();
+        await WaitAsync(() =>
+        {
+            var all = window.Main.FolderVM.AllFiles;
+            var current = window.Main.CurrentFile;
+            return all.Count == expectedIds.Count
+                && expectedIds.SetEquals(all.Select(file => file.File.StorageId))
+                && current != null && all.Contains(current)
+                && current.IsExifLoaded
+                && window.Main.FolderVM.AreRatingsLoaded;
+        }, "工具栏评分副本三张文件就绪");
+    }
 }

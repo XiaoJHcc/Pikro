@@ -363,10 +363,22 @@ public partial class FolderViewModel
 
                 AreRatingsLoaded = true;
 
+                HashSet<ImageFile>? representativesToNotify = null;
                 foreach (var file in snapshot)
                 {
-                    file.RaisePropertyChanged(nameof(file.Rating));
+                    file.NotifyRatingSourcesChanged();
                     file.RaisePropertyChanged(nameof(file.PhotoDate));
+                    if (file.Group is { Representative: { } representative } && !ReferenceEquals(representative, file))
+                        (representativesToNotify ??= new HashSet<ImageFile>()).Add(representative);
+                }
+
+                // 同目录刷新新增伴侣文件时，代表文件往往在复用集合内而不在本次阶段 3 快照里；
+                // 补发代表文件的来源通知，确保当前图控制栏与已打开的来源浮窗即时感知组级来源与冲突变化。
+                if (representativesToNotify != null)
+                {
+                    foreach (var file in snapshot) representativesToNotify.Remove(file);
+                    foreach (var representative in representativesToNotify)
+                        representative.NotifyRatingSourcesChanged();
                 }
 
                 AllFilesChanged?.Invoke();

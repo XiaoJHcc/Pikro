@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.ComponentModel;
 using System.Reactive.Concurrency;
+using System.Text;
 using ReactiveUI.Builder;
 using PhotoViewer.Core.Exif;
 using PhotoViewer.Core.Library;
@@ -444,6 +446,118 @@ internal static class PhotoGroupChecks
         var groupsBeforePolicy = list.Groups;
         main.Settings.EnableRatingDatabase = true;
         c.True("星级策略设置变化重建 PhotoGroupMap", !ReferenceEquals(groupsBeforePolicy, list.Groups));
+
+        c.Section("同目录刷新新增同名伴侣后来源浮窗自动刷新");
+        var sourcesDirectory = Path.Combine(root, "rating-sources-reopen");
+        Directory.CreateDirectory(sourcesDirectory);
+        var livePath = Path.Combine(sourcesDirectory, "live.jpg");
+        var otherPath = Path.Combine(sourcesDirectory, "other.jpg");
+        var liveSidecarPath = Path.Combine(sourcesDirectory, "live.xmp");
+        var liveCompanionPath = Path.Combine(sourcesDirectory, "live.jpeg");
+        File.Copy("Fixtures/jpeg/color-srgb.jpg", livePath, overwrite: true);
+        File.Copy("Fixtures/jpeg/color-srgb.jpg", otherPath, overwrite: true);
+        await File.WriteAllBytesAsync(liveSidecarPath, XmpRatingSidecar(1));
+
+        using var sourceMain = TestPlatform.CreateMainViewModel();
+        sourceMain.Settings.SameNameAsOnePhoto = true;
+        int sourceEvents = 0;
+        sourceMain.FolderVM.AllFilesChanged += () => Interlocked.Increment(ref sourceEvents);
+        await sourceMain.FolderVM.OpenFolderAsync(new LocalFolderRef(sourcesDirectory));
+        await WaitForConditionAsync(
+            () => sourceMain.FolderVM.AreRatingsLoaded && Volatile.Read(ref sourceEvents) >= 2,
+            "首次打开等待星级元数据就绪");
+        var live = sourceMain.FolderVM.AllFiles.Single(file => file.Name == "live.jpg");
+        var other = sourceMain.FolderVM.AllFiles.Single(file => file.Name == "other.jpg");
+        sourceMain.CurrentFile = other;
+        sourceMain.ShowRatingSources(live);
+        c.True("非当前卡片打开来源浮窗", sourceMain.RatingSources.IsOpen);
+        c.True("来源浮窗包含 live.jpg 与 live.xmp",
+            sourceMain.RatingSources.Items.Any(item => item.Name == "live.jpg")
+            && sourceMain.RatingSources.Items.Any(item => item.Name == "live.xmp"),
+            string.Join(",", sourceMain.RatingSources.Items.Select(item => item.Name)));
+        var singleGroup = live.Group;
+        c.True("初始 live.jpg 为单成员组",
+            singleGroup is { Files.Count: 1 } && ReferenceEquals(singleGroup.Files[0], live));
+
+        File.Copy("Fixtures/jpeg/color-srgb.jpg", liveCompanionPath, overwrite: true);
+        int ratingSourcesNotifications = 0;
+        void OnLivePropertyChanged(object? sender, PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName == nameof(ImageFile.RatingSources))
+                Interlocked.Increment(ref ratingSourcesNotifications);
+        }
+        live.PropertyChanged += OnLivePropertyChanged;
+        try
+        {
+            int eventsBeforeAdd = Volatile.Read(ref sourceEvents);
+            await sourceMain.FolderVM.OpenFolderAsync(new LocalFolderRef(sourcesDirectory));
+            await WaitForConditionAsync(
+                () => sourceMain.FolderVM.AreRatingsLoaded
+                    && Volatile.Read(ref sourceEvents) >= eventsBeforeAdd + 3,
+                "新增同名伴侣后等待阶段 3 元数据与来源通知完成");
+            var grouped = live.Group;
+            c.True("新增同名伴侣后 live.jpg 换组且包含 live.jpg 与 live.jpeg",
+                grouped != null
+                && !ReferenceEquals(singleGroup, grouped)
+                && grouped.Files.Count == 2
+                && grouped.Files.Contains(live)
+                && grouped.Files.Any(file => file.Name == "live.jpeg"),
+                grouped == null ? "组为空" : string.Join(",", grouped.Files.Select(file => file.Name)));
+            c.True("新增同名伴侣后来源浮窗保持打开且目标不变",
+                sourceMain.RatingSources.IsOpen && ReferenceEquals(sourceMain.RatingSources.Target, live));
+            c.True("新增同名伴侣后来源条目自动出现 live.jpeg",
+                sourceMain.RatingSources.Items.Any(item => item.Name == "live.jpeg"),
+                string.Join(",", sourceMain.RatingSources.Items.Select(item => item.Name)));
+            c.True("阶段 3 完成后复用代表 live 收到 RatingSources 通知",
+                Volatile.Read(ref ratingSourcesNotifications) > 0,
+                $"通知次数 {Volatile.Read(ref ratingSourcesNotifications)}");
+
+            int eventsBeforeDelete = Volatile.Read(ref sourceEvents);
+            File.Delete(liveCompanionPath);
+            await sourceMain.FolderVM.OpenFolderAsync(new LocalFolderRef(sourcesDirectory));
+            await WaitForConditionAsync(
+                () => sourceMain.FolderVM.AreRatingsLoaded
+                    && Volatile.Read(ref sourceEvents) >= eventsBeforeDelete + 2,
+                "删除同名伴侣后等待元数据重读完成");
+            var restored = live.Group;
+            c.True("删除同名伴侣后 live.jpg 退回单成员组",
+                restored != null
+                && !ReferenceEquals(grouped, restored)
+                && restored.Files.Count == 1
+                && ReferenceEquals(restored.Files[0], live),
+                restored == null ? "组为空" : string.Join(",", restored.Files.Select(file => file.Name)));
+            c.True("删除同名伴侣后来源条目不再包含 live.jpeg",
+                sourceMain.RatingSources.Items.All(item => item.Name != "live.jpeg"),
+                string.Join(",", sourceMain.RatingSources.Items.Select(item => item.Name)));
+        }
+        finally
+        {
+            live.PropertyChanged -= OnLivePropertyChanged;
+        }
+    }
+
+    private static async Task WaitForConditionAsync(
+        Func<bool> condition, string description, int timeoutMs = 5000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (condition()) return;
+            await Task.Delay(10).ConfigureAwait(false);
+        }
+        if (!condition())
+            throw new TimeoutException($"{description}超时（{timeoutMs}ms）");
+    }
+
+    private static byte[] XmpRatingSidecar(int rating)
+    {
+        var text = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
+            + "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+            + "<rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" "
+            + $"xmp:Rating=\"{rating}\" />"
+            + "</rdf:RDF></x:xmpmeta>"
+            + new string(' ', 4096);
+        return Encoding.UTF8.GetBytes(text);
     }
 
     private static void VerifyProjectionScaleSanity(Checks c, string root)
