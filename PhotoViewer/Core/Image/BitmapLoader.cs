@@ -180,7 +180,9 @@ public static class BitmapLoader
     /// </summary>
     public static long InvalidateStorage(string filePath)
     {
-        if (string.IsNullOrEmpty(filePath) || !Store.IsTracked(filePath)) return 0;
+        if (string.IsNullOrEmpty(filePath)) return 0;
+        Store.ClearSelfWriteState(filePath);
+        if (!Store.IsTracked(filePath)) return 0;
         Decode.CancelOrDetachInFlight(filePath);
         return Store.InvalidateStorage(filePath);
     }
@@ -213,19 +215,47 @@ public static class BitmapLoader
         => Store.GetRecordedContentRevisions(filePath);
 
     /// <summary>
-    /// 本应用自身纯元数据写入后的修订刷新：更新缓存条目的已观察修订并通知同代际活动展示会话，
+    /// 本应用自身纯元数据写入后的修订刷新：更新缓存条目的已观察修订、记录同代际自写谱系并通知同代际活动展示会话，
     /// 不推进像素代际、不失效像素缓存。
     /// </summary>
     public static void RecordSelfMetadataWrite(string filePath, StorageRevision? newRevision)
+        => RecordSelfMetadataWrite(filePath, newRevision, previousRevision: null);
+
+    /// <summary>
+    /// 本应用自身纯元数据写入后的修订刷新（附带写入前修订，供在途解码落库与后续换档/回切平滑升级）。
+    /// </summary>
+    internal static void RecordSelfMetadataWrite(
+        string filePath,
+        StorageRevision? newRevision,
+        StorageRevision? previousRevision)
     {
-        long currentEpoch = Store.GetStorageEpoch(filePath);
-        Store.RecordSelfMetadataWrite(filePath, newRevision);
         if (string.IsNullOrEmpty(filePath)) return;
         var sessions = SnapshotDisplaySessions();
+        if (previousRevision is null && sessions != null)
+        {
+            foreach (var session in sessions)
+            {
+                if (session.TryGetRevisionFor(filePath) is { } sessionRevision)
+                {
+                    previousRevision = sessionRevision;
+                    break;
+                }
+            }
+        }
+
+        long currentEpoch = Store.RecordSelfMetadataWrite(filePath, newRevision, previousRevision);
         if (sessions == null) return;
         foreach (var session in sessions)
             session.RecordSelfMetadataWrite(filePath, currentEpoch, newRevision);
     }
+
+    /// <summary>若候选修订属于同像素代际内的自写谱系，则升级为最新自写修订；否则原样返回。</summary>
+    internal static StorageRevision? ResolveKnownRevision(
+        string filePath,
+        long expectedEpoch,
+        StorageRevision? candidate,
+        TimeSpan tolerance)
+        => Store.ResolveSelfWrittenRevision(filePath, expectedEpoch, candidate, tolerance, out _);
 
     /// <summary>
     /// 取图前复核缓存条目的内容修订与当前磁盘一致；不一致时按存储身份推进像素代际并失效全部尺寸档。

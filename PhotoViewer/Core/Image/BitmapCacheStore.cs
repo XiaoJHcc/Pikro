@@ -77,6 +77,40 @@ internal sealed class BitmapCacheStore
 {
     private static readonly ILogger Log = AppLog.For<BitmapCacheStore>();
     private static readonly ImageSizeClass[] SizeClasses = Enum.GetValues<ImageSizeClass>();
+    private const int MaxSelfWriteStateEntries = 4096;
+    private const int MaxSelfWritePriorRevisions = 16;
+
+    private sealed class SelfWriteRevisionState
+    {
+        public long Epoch;
+        public StorageRevision? BaseRevision;
+        public StorageRevision CurrentRevision;
+        public readonly List<StorageRevision> PriorRevisions = new();
+        public long LastTouchSequence;
+
+        public void RecordPrior(StorageRevision revision)
+        {
+            BaseRevision ??= revision;
+            foreach (var existing in PriorRevisions)
+            {
+                if (existing == revision) return;
+            }
+            if (PriorRevisions.Count >= MaxSelfWritePriorRevisions)
+                PriorRevisions.RemoveAt(0);
+            PriorRevisions.Add(revision);
+        }
+
+        public bool MatchesLineage(StorageRevision candidate, TimeSpan tolerance)
+        {
+            if (CurrentRevision.Matches(candidate, tolerance)) return true;
+            if (BaseRevision is { } baseRevision && baseRevision.Matches(candidate, tolerance)) return true;
+            foreach (var prior in PriorRevisions)
+            {
+                if (prior.Matches(candidate, tolerance)) return true;
+            }
+            return false;
+        }
+    }
 
     private readonly ConcurrentDictionary<BitmapCacheKey, BitmapCacheItem> _cache = new();
     // 全局单调递增的像素代际号（从 1 起，永不复用）。
@@ -87,6 +121,11 @@ internal sealed class BitmapCacheStore
     // 按存储身份维护像素代际；外部修订/显式刷新推进代际并失效全部尺寸档，
     // 旧代际在途解码即使晚到也不得回填。仅在仍有活动跟踪或缓存条目时保留，否则安全回收。
     private readonly ConcurrentDictionary<string, long> _storageEpochs = new(StringComparer.Ordinal);
+    // 同像素代际内本应用纯元数据自写的修订谱系（由 EvictionGate 保护）：
+    // 在途解码落库、后续换档解码与重新切回该图时把旧枚举/写前修订平滑升级到最新自写修订，
+    // 绝不把非本谱系的外部替换修订吸收进来；失效/清库时立即清除。
+    private readonly Dictionary<string, SelfWriteRevisionState> _selfWriteStates = new(StringComparer.Ordinal);
+    private long _selfWriteTouchSequence;
 
     // 分区计数与字节账随字典变更在同一次 EvictionGate 临界区内更新，读侧 O(1)。
     private int _fullCount;
@@ -313,6 +352,7 @@ internal sealed class BitmapCacheStore
         long epoch;
         lock (EvictionGate)
         {
+            _selfWriteStates.Remove(filePath);
             bool hadActiveTracking = _activeTracking.ContainsKey(filePath);
             bool hadCacheEntry = HasAnyCacheEntryLocked(filePath);
             if (!hadActiveTracking && !hadCacheEntry)
@@ -345,21 +385,111 @@ internal sealed class BitmapCacheStore
         return epoch;
     }
 
-    /// <summary>
-    /// 本应用自身纯元数据写入后的修订刷新：只更新缓存条目的已观察修订，
-    /// 不推进像素代际、不失效像素缓存（EXIF-05 自写豁免）。
-    /// </summary>
-    internal void RecordSelfMetadataWrite(string filePath, StorageRevision? newRevision)
+    /// <summary>清除指定存储身份的自写修订谱系（冷路径失效或显式刷新时调用，不创建代际记录）。</summary>
+    internal void ClearSelfWriteState(string filePath)
     {
+        if (string.IsNullOrEmpty(filePath)) return;
+        lock (EvictionGate) _selfWriteStates.Remove(filePath);
+    }
+
+    /// <summary>
+    /// 本应用自身纯元数据写入后的修订刷新：更新现有缓存条目并记录同像素代际的自写修订谱系，
+    /// 使在途解码落库与后续换档/回切不会把旧枚举修订写回覆盖，不推进像素代际、不失效像素缓存（EXIF-05 自写豁免）。
+    /// </summary>
+    internal long RecordSelfMetadataWrite(
+        string filePath,
+        StorageRevision? newRevision,
+        StorageRevision? previousRevision = null)
+    {
+        if (string.IsNullOrEmpty(filePath)) return 0;
         lock (EvictionGate)
         {
-            foreach (var sizeClass in Enum.GetValues<ImageSizeClass>())
+            long currentEpoch = GetStorageEpoch(filePath);
+            StorageRevision? existingItemRevision = null;
+            foreach (var sizeClass in SizeClasses)
             {
                 if (!_cache.TryGetValue(new BitmapCacheKey(filePath, sizeClass), out var item)) continue;
-                item.SelfWriteBaseRevision ??= item.ContentRevision;
+                existingItemRevision ??= item.ContentRevision;
+                item.SelfWriteBaseRevision ??= item.ContentRevision ?? previousRevision;
                 item.ContentRevision = newRevision;
             }
+
+            if (newRevision is not { } confirmed)
+            {
+                _selfWriteStates.Remove(filePath);
+                return currentEpoch;
+            }
+
+            if (!_selfWriteStates.TryGetValue(filePath, out var state) || state.Epoch != currentEpoch)
+            {
+                state = new SelfWriteRevisionState
+                {
+                    Epoch = currentEpoch,
+                    CurrentRevision = confirmed,
+                };
+                if (previousRevision is { } prev) state.RecordPrior(prev);
+                if (existingItemRevision is { } itemRev) state.RecordPrior(itemRev);
+                _selfWriteStates[filePath] = state;
+            }
+            else
+            {
+                state.RecordPrior(state.CurrentRevision);
+                if (previousRevision is { } prev) state.RecordPrior(prev);
+                if (existingItemRevision is { } itemRev) state.RecordPrior(itemRev);
+                state.CurrentRevision = confirmed;
+            }
+
+            state.LastTouchSequence = ++_selfWriteTouchSequence;
+            TrimSelfWriteStatesLocked();
+            return currentEpoch;
         }
+    }
+
+    /// <summary>
+    /// 若候选修订属于同像素代际内的自写修订谱系（例如目录枚举旧快照或在途解码开始时的写前修订），
+    /// 返回最新自写修订；非本谱系的修订（如外部替换）原样返回。
+    /// </summary>
+    internal StorageRevision? ResolveSelfWrittenRevision(
+        string filePath,
+        long expectedEpoch,
+        StorageRevision? candidate,
+        TimeSpan tolerance,
+        out StorageRevision? selfWriteBase)
+    {
+        lock (EvictionGate)
+            return ResolveSelfWrittenRevisionLocked(filePath, expectedEpoch, candidate, tolerance, out selfWriteBase);
+    }
+
+    private StorageRevision? ResolveSelfWrittenRevisionLocked(
+        string filePath,
+        long expectedEpoch,
+        StorageRevision? candidate,
+        TimeSpan tolerance,
+        out StorageRevision? selfWriteBase)
+    {
+        selfWriteBase = null;
+        if (string.IsNullOrEmpty(filePath) || candidate is not { } rev) return candidate;
+        if (!_selfWriteStates.TryGetValue(filePath, out var state) || state.Epoch != expectedEpoch)
+            return candidate;
+        if (!state.MatchesLineage(rev, tolerance)) return candidate;
+        selfWriteBase = state.BaseRevision ?? rev;
+        return state.CurrentRevision;
+    }
+
+    private void TrimSelfWriteStatesLocked()
+    {
+        if (_selfWriteStates.Count <= MaxSelfWriteStateEntries) return;
+        string? oldestKey = null;
+        long oldestSequence = long.MaxValue;
+        foreach (var kv in _selfWriteStates)
+        {
+            if (kv.Value.LastTouchSequence < oldestSequence)
+            {
+                oldestSequence = kv.Value.LastTouchSequence;
+                oldestKey = kv.Key;
+            }
+        }
+        if (oldestKey != null) _selfWriteStates.Remove(oldestKey);
     }
 
     /// <summary>条目记录的修订与当前修订是否兼容；任一侧缺失时放行（兼容合成/非磁盘条目）。</summary>
@@ -503,10 +633,10 @@ internal sealed class BitmapCacheStore
     /// </summary>
     internal DecodedImage StoreProxy(
         string filePath, DecodedImage image, out bool inserted,
-        long? expectedEpoch = null, StorageRevision? contentRevision = null)
+        long? expectedEpoch = null, StorageRevision? contentRevision = null,
+        TimeSpan revisionTolerance = default)
     {
         var key = new BitmapCacheKey(filePath, ImageSizeClass.Proxy);
-        var replacement = new BitmapCacheItem(image, filePath, ImageSizeClass.Proxy, contentRevision);
         bool added = true;
         bool staleEpoch = false;
         DecodedImage result = image;
@@ -520,6 +650,13 @@ internal sealed class BitmapCacheStore
             }
             else
             {
+                long effectiveEpoch = expectedEpoch ?? GetStorageEpoch(filePath);
+                var effectiveRevision = ResolveSelfWrittenRevisionLocked(
+                    filePath, effectiveEpoch, contentRevision, revisionTolerance, out var selfWriteBase);
+                var replacement = new BitmapCacheItem(image, filePath, ImageSizeClass.Proxy, effectiveRevision)
+                {
+                    SelfWriteBaseRevision = selfWriteBase,
+                };
                 while (true)
                 {
                     if (_cache.TryGetValue(key, out var old))
@@ -554,10 +691,10 @@ internal sealed class BitmapCacheStore
     /// <summary>写入 Full 档：同键若有并发收尾的旧条目则原子替换并归还旧条目的缓存租约；旧代际产物不入库。</summary>
     internal bool StoreFull(
         string filePath, DecodedImage image,
-        long? expectedEpoch = null, StorageRevision? contentRevision = null)
+        long? expectedEpoch = null, StorageRevision? contentRevision = null,
+        TimeSpan revisionTolerance = default)
     {
         var key = new BitmapCacheKey(filePath, ImageSizeClass.Full);
-        var replacement = new BitmapCacheItem(image, filePath, ImageSizeClass.Full, contentRevision);
         BitmapCacheItem? replaced = null;
         lock (EvictionGate)
         {
@@ -566,6 +703,13 @@ internal sealed class BitmapCacheStore
                 image.Release();
                 return false;
             }
+            long effectiveEpoch = expectedEpoch ?? GetStorageEpoch(filePath);
+            var effectiveRevision = ResolveSelfWrittenRevisionLocked(
+                filePath, effectiveEpoch, contentRevision, revisionTolerance, out var selfWriteBase);
+            var replacement = new BitmapCacheItem(image, filePath, ImageSizeClass.Full, effectiveRevision)
+            {
+                SelfWriteBaseRevision = selfWriteBase,
+            };
             while (true)
             {
                 if (_cache.TryGetValue(key, out var old))
@@ -642,6 +786,7 @@ internal sealed class BitmapCacheStore
         {
             try
             {
+                _selfWriteStates.Clear();
                 // 逐项走 TryRemove：与并发写入/淘汰竞争时只有真正移除成功的条目会归还租约，
                 // 不会出现“先快照 Clear 再统一释放”导致的重复归还。
                 Evict(_cache.ToList());

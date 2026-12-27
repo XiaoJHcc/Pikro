@@ -680,6 +680,7 @@ internal static class RatingTransactionRegressionChecks
             await CheckExternalModificationBetweenCommitAndVerifyAsync(c, root);
             await CheckFailureRecoveryAndRetryAsync(c, root);
             await CheckHotCacheAndFastOpenRevisionAsync(c, root);
+            await CheckSelfWriteRapidSwitchAndBackgroundMetadataAsync(c, root);
             await CheckRatingDatabaseSyncOrderAsync(c, root);
         }
         finally
@@ -1151,6 +1152,87 @@ internal static class RatingTransactionRegressionChecks
                 .WaitAsync(TimeSpan.FromSeconds(10));
             c.Equal("快速打开基线仍拦住外部替换评分", RatingWriteOutcome.RolledBack, outcome);
             c.Equal("快速打开保护后磁盘保持新文件原星级", 0, await ReadDiskRatingAsync(path));
+        }
+        finally
+        {
+            BitmapLoader.ClearCache();
+        }
+    }
+
+    /// <summary>
+    /// 切图后立即改星、后台基本属性晚到、回切/升档复用旧枚举引用及连续改星都不误报外部修改；
+    /// 自写完成后再发生真实外部替换仍按原规则拒绝。
+    /// </summary>
+    private static async Task CheckSelfWriteRapidSwitchAndBackgroundMetadataAsync(Checks c, string root)
+    {
+        var directory = CreateSubDir(root, "controlled-rapid-switch-self-write");
+        var path = CopyFixture("Fixtures/jpeg/color-srgb.jpg", directory, "rapid-switch.jpg");
+        BitmapLoader.ProxyFitTarget = ProxyFitBox.Empty;
+        BitmapLoader.ClearCache();
+        using var main = TestPlatform.CreateMainViewModel();
+        try
+        {
+            // 1) 未完成后台 LoadBasicPropertiesAsync 时立即改星：晚到的枚举快照不得把 ObservedContentRevision 写回旧值。
+            var folder = new LocalFolderRef(directory);
+            IFileRef? enumeratedFile = null;
+            await foreach (var item in folder.GetItemsAsync())
+            {
+                if (item is IFileRef fileRef && string.Equals(fileRef.Name, "rapid-switch.jpg", StringComparison.Ordinal))
+                {
+                    enumeratedFile = fileRef;
+                    break;
+                }
+            }
+            c.True("快速改星前置：目录枚举携带快照",
+                enumeratedFile?.TryGetEnumeratedBasicProperties()?.Revision != null);
+            if (enumeratedFile == null) return;
+
+            var earlyPhoto = new ImageFile(enumeratedFile);
+            var initialRevision = earlyPhoto.ObservedContentRevision;
+            c.True("快速改星前置：构造初始化观察修订非空", initialRevision != null);
+
+            var firstOutcome = await main.SetRatingWithResultAsync(earlyPhoto, 4)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            c.Equal("首次改星四星成功", RatingWriteOutcome.Applied, firstOutcome);
+            var afterFirstRevision = earlyPhoto.ObservedContentRevision;
+            c.True("首次改星推进已观察修订", afterFirstRevision != null && afterFirstRevision != initialRevision);
+
+            // 模拟阶段 3 后台首读晚到（_basicPropsLoaded 原为 false，携带打开目录时的旧快照）：
+            await earlyPhoto.LoadBasicPropertiesAsync(CancellationToken.None, allowEnumeratedSnapshot: true);
+            c.Equal("后台首读枚举快照不覆盖自写新修订", afterFirstRevision, earlyPhoto.ObservedContentRevision);
+
+            // 2) 使用同一带旧枚举快照的引用在 PhotoLoadSession 中切入、缓存淘汰后重切并连续改星：
+            using var session = new PhotoLoadSession();
+            session.UpdateViewport(2000, 1500, needsFull: true);
+            session.SetFile(earlyPhoto.File);
+            c.True("自写后首次切入会话立即携带新修订",
+                session.TryGetRevisionFor(earlyPhoto.File.StorageId.Value) == afterFirstRevision);
+
+            // 切入尚未完成解码或刚完成解码时立即连续改星：
+            var secondOutcome = await main.SetRatingWithResultAsync(earlyPhoto, 5)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            c.Equal("切入旧枚举引用后立即改星五星成功", RatingWriteOutcome.Applied, secondOutcome);
+            c.Equal("二次改星后磁盘为五星", 5, await ReadDiskRatingAsync(path));
+
+            c.True("等待会话完成解码上屏",
+                await WaitUntilAsync(
+                    () => session.IsDisplaying(earlyPhoto.File) && session.Image != null,
+                    TimeSpan.FromSeconds(5)));
+
+            var thirdOutcome = await main.SetRatingWithResultAsync(earlyPhoto, 2)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            c.Equal("解码上屏后连续改星二星不被误判外部修改", RatingWriteOutcome.Applied, thirdOutcome);
+            c.Equal("三次改星后磁盘为二星", 2, await ReadDiskRatingAsync(path));
+
+            // 3) 自写后再发生真实外部替换：依然必须拦截并拒绝写入。
+            await File.WriteAllBytesAsync(path,
+                await File.ReadAllBytesAsync("Fixtures/jpeg/orientation-6.jpg"));
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(2));
+
+            var blockedOutcome = await main.SetRatingWithResultAsync(earlyPhoto, 1)
+                .WaitAsync(TimeSpan.FromSeconds(10));
+            c.Equal("连续自写后真实外部替换仍被拒绝", RatingWriteOutcome.RolledBack, blockedOutcome);
+            c.Equal("外部替换被拒后新文件保持原星级", 0, await ReadDiskRatingAsync(path));
         }
         finally
         {

@@ -130,7 +130,7 @@ public partial class ImageFile
                 properties = await File.GetBasicPropertiesAsync(cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             if (properties.Exists && IsCurrentMetadataVersion(version))
-                SetObservedContentRevision(properties.Revision);
+                TrySetInitialObservedContentRevision(properties.Revision);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

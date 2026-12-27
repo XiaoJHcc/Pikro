@@ -54,15 +54,17 @@ public sealed partial class PhotoLoadSession
         _pendingProxy = proxy;
         _pendingGeneration = _requestGeneration;
         _pendingProxyBox = _proxyFitBox;
+        StorageRevision? effectivePendingRevision;
         lock (_revisionGate)
         {
             _pendingSource = source;
             _pendingStorageEpoch = storageEpoch;
-            _pendingRevision = storageRevision;
+            effectivePendingRevision = ResolveRevisionWithSelfWrites(_file, storageEpoch, storageRevision);
+            _pendingRevision = effectivePendingRevision;
         }
         SetEnhancing(true);
         _ = EnhancePendingSwitchAsync(
-            source, proxy, _requestGeneration, _enhanceToken, _enhanceCts.Token, storageEpoch, storageRevision);
+            source, proxy, _requestGeneration, _enhanceToken, _enhanceCts.Token, storageEpoch, effectivePendingRevision);
     }
 
     /// <summary>
@@ -119,13 +121,19 @@ public sealed partial class PhotoLoadSession
                 RestartStaleEpochLoad(_file);
                 return;
             }
-            lock (_revisionGate) _pendingSource = null;
+            StorageRevision? currentPendingRevision;
+            lock (_revisionGate)
+            {
+                currentPendingRevision = _pendingRevision;
+                _pendingSource = null;
+            }
+            var commitRevision = currentPendingRevision ?? storageRevision;
             if (result != null)
                 Replace(source, proxy, precomputedEnhanced: result,
-                    storageEpoch: storageEpoch, shownRevision: storageRevision);
+                    storageEpoch: storageEpoch, shownRevision: commitRevision);
             else
                 Replace(source, proxy, skipEnhance: true,
-                    storageEpoch: storageEpoch, shownRevision: storageRevision);
+                    storageEpoch: storageEpoch, shownRevision: commitRevision);
             ResumeViewportUpgrade(requestGeneration);
         }).ConfigureAwait(false);
     }

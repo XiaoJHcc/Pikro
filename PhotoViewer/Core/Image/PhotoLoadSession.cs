@@ -255,7 +255,7 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
         lock (_revisionGate)
         {
             _requestStorageEpoch = storageEpoch;
-            _requestRevision = requestRevision;
+            _requestRevision = ResolveRevisionWithSelfWrites(file, storageEpoch, requestRevision);
         }
         var hint = !_needsFull && _proxyFitBox.IsValid
             ? DecodeSizeHint.ProxyFit(_proxyFitBox)
@@ -279,6 +279,7 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
             var shownRevision = ResolveDisplayedRevision(file, cached);
             lock (_revisionGate)
             {
+                shownRevision = ResolveRevisionWithSelfWrites(file, shownEpoch, shownRevision);
                 _requestStorageEpoch = shownEpoch;
                 _requestRevision = shownRevision;
             }
@@ -419,6 +420,19 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
         {
             return ResolveEnumeratedRevision(file);
         }
+    }
+
+    private static StorageRevision? ResolveRevisionWithSelfWrites(
+        IFileRef? file,
+        long storageEpoch,
+        StorageRevision? revision)
+    {
+        if (file == null || revision == null) return revision;
+        return BitmapLoader.ResolveKnownRevision(
+            file.StorageId.Value,
+            storageEpoch,
+            revision,
+            file.Profile.RevisionTimeTolerance);
     }
 
     /// <summary>查询本会话对指定存储身份当前展示/加载中的修订快照（后台评分写前保护用）。</summary>
@@ -576,8 +590,10 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
             if (!_preserveGenerationInRequest) _generation = _switchSequence;
             if (image != null)
             {
-                _displayedStorageEpoch = storageEpoch ?? _requestStorageEpoch;
-                _displayedRevision = shownRevision ?? _requestRevision;
+                long effectiveEpoch = storageEpoch ?? _requestStorageEpoch;
+                var effectiveRevision = shownRevision ?? _requestRevision;
+                _displayedStorageEpoch = effectiveEpoch;
+                _displayedRevision = ResolveRevisionWithSelfWrites(_displayedFile, effectiveEpoch, effectiveRevision);
             }
             else
             {

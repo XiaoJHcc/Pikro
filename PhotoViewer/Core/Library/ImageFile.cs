@@ -49,6 +49,20 @@ public partial class ImageFile : ReactiveObject
             Volatile.Write(ref _observedContentRevisionBox, null);
     }
 
+    /// <summary>仅在尚未观察到任何内容修订时原子写入初值，避免后台首读用旧快照覆盖自写或刷新后的新修订。</summary>
+    internal void TrySetInitialObservedContentRevision(StorageRevision? revision)
+    {
+        if (revision is { } value)
+            Interlocked.CompareExchange(ref _observedContentRevisionBox, value, null);
+    }
+
+    /// <summary>本应用自身评分写入证实后推进元数据世代并记录新修订，阻断更早开始的后台属性读取回写旧值。</summary>
+    internal void ApplySelfWriteRevision(StorageRevision revision)
+    {
+        Interlocked.Increment(ref _metadataVersion);
+        SetObservedContentRevision(revision);
+    }
+
     /// <summary>
     /// 同目录刷新复用到新枚举的文件引用时更新底层引用（保持相同存储身份），
     /// 让本次枚举的修订快照与 SAF 投影不被丢弃。
@@ -293,7 +307,8 @@ public partial class ImageFile : ReactiveObject
             {
                 _modifiedDate = snapshot.DateModified;
                 _fileSize = snapshot.Size;
-                if (snapshot.Exists) SetObservedContentRevision(snapshot.Revision);
+                if (snapshot.Exists && IsCurrentMetadataVersion(version))
+                    TrySetInitialObservedContentRevision(snapshot.Revision);
                 _basicPropsLoaded = true;
                 return;
             }
@@ -306,7 +321,7 @@ public partial class ImageFile : ReactiveObject
             // 调用方在全部加载完成后统一在 UI 线程批量通知。
             _modifiedDate = props.DateModified;
             _fileSize = props.Size;
-            if (props.Exists) SetObservedContentRevision(props.Revision);
+            if (props.Exists) TrySetInitialObservedContentRevision(props.Revision);
             _basicPropsLoaded = true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

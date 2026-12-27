@@ -1077,6 +1077,93 @@ internal static class PresentationCacheChecks
                 c.True("活动展示修订保持旧修订",
                     replaceActive.Count == 1 && replaceActive[0] == oldRevision);
             }
+
+            // 在途解码期间发生纯元数据自写（例如切图后立即改星）：
+            // 解码落库、展示修订与后续使用旧目录枚举快照的回切/升档都必须收敛到自写新修订，不回退旧修订。
+            const string inflightName = "revision-inflight-self-write.jpg";
+            string inflightPath = Path.Combine(directory, inflightName);
+            await File.WriteAllBytesAsync(inflightPath, Enumerable.Repeat((byte)5, 64).ToArray());
+            File.SetLastWriteTimeUtc(inflightPath, fixedTime);
+            decoder.Sources[inflightName] = (1600, 1200);
+            decoder.Orientations.Remove(inflightName);
+
+            var inflightFolder = new LocalFolderRef(directory);
+            IFileRef? enumeratedInflight = null;
+            await foreach (var item in inflightFolder.GetItemsAsync())
+            {
+                if (item is IFileRef fileRef && string.Equals(fileRef.Name, inflightName, StringComparison.Ordinal))
+                {
+                    enumeratedInflight = fileRef;
+                    break;
+                }
+            }
+            c.True("在途自写前置：取得带枚举快照的文件引用",
+                enumeratedInflight?.TryGetEnumeratedBasicProperties()?.Revision != null);
+            if (enumeratedInflight != null)
+            {
+                var baseRevision = enumeratedInflight.TryGetEnumeratedBasicProperties()!.Revision!.Value;
+                var selfWriteRev = new StorageRevision(baseRevision.Size, fixedTime.AddSeconds(30));
+                var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                decoder.Gate = gate;
+                decoder.Started = started;
+                decoder.GatedSources = new HashSet<string>(StringComparer.Ordinal) { inflightName };
+                try
+                {
+                    using var inflightSession = new PhotoLoadSession();
+                    inflightSession.UpdateViewport(400, 300, needsFull: false);
+                    inflightSession.SetFile(enumeratedInflight);
+                    await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                    // 解码仍在途时写入星级并记录自写修订（此时缓存中尚无任何条目）。
+                    File.SetLastWriteTimeUtc(inflightPath, fixedTime.AddSeconds(30));
+                    BitmapLoader.RecordSelfMetadataWrite(
+                        enumeratedInflight.StorageId.Value, selfWriteRev, baseRevision);
+
+                    gate.TrySetResult();
+                    c.True("在途自写后代理完成上屏",
+                        await WaitUntilAsync(
+                            () => inflightSession.IsDisplaying(enumeratedInflight) && inflightSession.Image != null,
+                            TimeSpan.FromSeconds(5)));
+                    c.Equal("在途自写落库后展示修订保持新修订", selfWriteRev, inflightSession.DisplayedRevision);
+                    var inflightRecorded = BitmapLoader.GetRecordedContentRevisions(enumeratedInflight.StorageId.Value);
+                    c.True("在途自写落库后缓存条目记录新修订",
+                        inflightRecorded.Count == 1 && inflightRecorded[0] == selfWriteRev);
+
+                    // 同一带旧枚举快照的引用升档 Full，Full 缓存与展示修订均不得回退为旧枚举修订。
+                    decoder.Gate = null;
+                    decoder.Started = null;
+                    decoder.GatedSources = null;
+                    inflightSession.UpdateViewport(2000, 1500, needsFull: true);
+                    c.True("自写后 Full 升档完成",
+                        await WaitUntilAsync(
+                            () => BitmapLoader.IsInCache(enumeratedInflight.StorageId.Value, ImageSizeClass.Full)
+                                && !inflightSession.IsProxy,
+                            TimeSpan.FromSeconds(5)));
+                    c.Equal("自写后 Full 升档展示修订不回退旧枚举修订", selfWriteRev, inflightSession.DisplayedRevision);
+                    var fullRecorded = BitmapLoader.GetRecordedContentRevisions(enumeratedInflight.StorageId.Value);
+                    c.True("自写后 Proxy/Full 缓存修订集合唯一收敛到新修订",
+                        fullRecorded.Count == 1 && fullRecorded[0] == selfWriteRev);
+
+                    // 切走再切回同一带旧枚举快照的引用：不触发误失效且展示修订保持新修订。
+                    inflightSession.SetFile(null);
+                    inflightSession.SetFile(enumeratedInflight);
+                    c.Equal("回切旧枚举引用仍保持自写新修订", selfWriteRev, inflightSession.DisplayedRevision);
+
+                    // 自写后再发生真实外部替换：修订校验仍能识别并失效缓存。
+                    File.WriteAllBytes(inflightPath, Enumerable.Repeat((byte)11, 128).ToArray());
+                    File.SetLastWriteTimeUtc(inflightPath, fixedTime.AddMinutes(3));
+                    c.True("自写后外部替换仍触发缓存校验失效",
+                        !await BitmapLoader.ValidateCacheRevisionAsync(enumeratedInflight));
+                }
+                finally
+                {
+                    gate.TrySetResult();
+                    decoder.Gate = null;
+                    decoder.Started = null;
+                    decoder.GatedSources = null;
+                }
+            }
         }
         finally
         {

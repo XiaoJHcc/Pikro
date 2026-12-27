@@ -56,6 +56,8 @@ public sealed record RatingFileOutcome(
     public bool Written => Sources.Any(source => source.Written);
 }
 
+internal readonly record struct ConfirmedRevision(StorageRevision? Before, StorageRevision? After);
+
 /// <summary>
 /// 同组星级写入的结果。<see cref="Files"/> 按实际写入顺序排列；失败路径会把组内每个文件与其全部来源都列出来。
 /// </summary>
@@ -68,7 +70,7 @@ public sealed record RatingWriteResult(
 {
     internal IReadOnlyDictionary<StorageItemId, IReadOnlyList<RatingSourceState>>? VerifiedSources { get; init; }
 
-    internal IReadOnlyDictionary<StorageItemId, StorageRevision?>? ConfirmedRevisions { get; init; }
+    internal IReadOnlyDictionary<StorageItemId, ConfirmedRevision>? ConfirmedRevisions { get; init; }
 
     internal bool ExternalRevisionMismatch { get; init; }
 
@@ -474,15 +476,15 @@ public sealed class RatingService
         {
             var outcomes = BuildOutcomes(group, preparations, receipts, compensationErrors: [], failedSource: null, failedSourceError: null);
             var allNoChange = preparations.All(item => item.Preparation.NoChange);
-            var confirmedRevisions = new Dictionary<StorageItemId, StorageRevision?>();
+            var confirmedRevisions = new Dictionary<StorageItemId, ConfirmedRevision>();
             foreach (var (source, preparation) in preparations)
             {
                 if (source.Kind != XmpRatingSource.Embedded) continue;
                 var receipt = FindReceipt(receipts, source);
-                StorageRevision? revision = preparation.NoChange
+                StorageRevision? after = preparation.NoChange
                     ? preparation.Revision
                     : receipt?.Revision;
-                confirmedRevisions[source.Target.StorageId] = revision;
+                confirmedRevisions[source.Target.StorageId] = new ConfirmedRevision(preparation.Revision, after);
             }
 
             return new RatingWriteResult(
@@ -527,6 +529,35 @@ public sealed class RatingService
         var suffix = FailureSuffix(
             receipts.Count, safeMode, compensationErrors.Count > 0, sourceSetChanged, restorationUnverified);
 
+        Dictionary<StorageItemId, ConfirmedRevision>? restoredRevisions = null;
+        if (!isPartial && !externalRevisionMismatch && receipts.Count > 0 && safeMode)
+        {
+            // 已证实逐字节回滚恢复原值且无外部改动：回滚写盘本身会推进文件修改时间，
+            // 在组锁内记录回滚后的自写修订，避免后续评分误判为外部修改。
+            foreach (var (source, preparation) in preparations)
+            {
+                if (source.Kind != XmpRatingSource.Embedded) continue;
+                var receipt = FindReceipt(receipts, source);
+                if (receipt is null || receipt.NoChange) continue;
+                try
+                {
+                    var properties = await source.Target
+                        .GetBasicPropertiesAsync(CancellationToken.None)
+                        .ConfigureAwait(false);
+                    if (properties.Exists && properties.Revision is { } restoredRevision)
+                    {
+                        restoredRevisions ??= new Dictionary<StorageItemId, ConfirmedRevision>();
+                        restoredRevisions[source.Target.StorageId] =
+                            new ConfirmedRevision(preparation.Revision, restoredRevision);
+                    }
+                }
+                catch
+                {
+                    // 读取失败时不强行更新，交由后续刷新处理。
+                }
+            }
+        }
+
         return new RatingWriteResult(
             group.Id,
             rating,
@@ -534,6 +565,7 @@ public sealed class RatingService
             finalOutcomes,
             Combine(failureReason, suffix))
         {
+            ConfirmedRevisions = restoredRevisions,
             ExternalRevisionMismatch = externalRevisionMismatch,
             ExternallyChangedFiles = externallyChangedFiles.Count > 0
                 ? (IReadOnlyList<StorageItemId>)externallyChangedFiles

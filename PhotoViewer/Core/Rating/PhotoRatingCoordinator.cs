@@ -260,11 +260,14 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
                 {
                     foreach (var member in group.Files)
                     {
-                        if (confirmedRevisions.TryGetValue(member.File.StorageId, out var revision) &&
-                            revision is { } confirmed)
+                        if (confirmedRevisions.TryGetValue(member.File.StorageId, out var confirmed) &&
+                            confirmed.After is { } afterRevision)
                         {
-                            member.SetObservedContentRevision(confirmed);
-                            BitmapLoader.RecordSelfMetadataWrite(member.File.StorageId.Value, confirmed);
+                            member.ApplySelfWriteRevision(afterRevision);
+                            BitmapLoader.RecordSelfMetadataWrite(
+                                member.File.StorageId.Value,
+                                afterRevision,
+                                confirmed.Before);
                         }
                     }
                 }
@@ -346,6 +349,23 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
                     file, rating, result.Outcome, externalReason,
                     isPartial: result.Outcome == RatingWriteOutcome.Partial).ConfigureAwait(false);
                 return result.Outcome;
+            }
+
+            if (result.Outcome == RatingWriteOutcome.RolledBack &&
+                result.ConfirmedRevisions is { Count: > 0 } restoredRevisions)
+            {
+                foreach (var member in group.Files)
+                {
+                    if (restoredRevisions.TryGetValue(member.File.StorageId, out var restored) &&
+                        restored.After is { } afterRevision)
+                    {
+                        member.ApplySelfWriteRevision(afterRevision);
+                        BitmapLoader.RecordSelfMetadataWrite(
+                            member.File.StorageId.Value,
+                            afterRevision,
+                            restored.Before);
+                    }
+                }
             }
 
             // 文件格式不支持或无 canonical XMP 包：回退为仅写入星级数据库。

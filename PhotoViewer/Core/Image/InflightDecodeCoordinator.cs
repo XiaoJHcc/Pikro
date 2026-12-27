@@ -416,7 +416,8 @@ internal sealed class InflightDecodeCoordinator
                     image.Release();
                     return null;
                 }
-                var stored = _cache.StoreProxy(filePath, image, out bool inserted, startEpoch, startRevision);
+                var stored = _cache.StoreProxy(
+                    filePath, image, out bool inserted, startEpoch, startRevision, file.Profile.RevisionTimeTolerance);
                 if (_cache.GetStorageEpoch(filePath) != startEpoch) return null;
                 if (!inserted) return stored;
 
@@ -558,7 +559,8 @@ internal sealed class InflightDecodeCoordinator
                 }
                 // 添加到缓存(Full 档;创建者租约归缓存持有)。同键若有并发收尾的旧条目,
                 // 原子替换并归还旧条目的缓存租约,不把旧像素泄漏在缓存之外。
-                if (!_cache.StoreFull(filePath, image, startEpoch, startRevision))
+                if (!_cache.StoreFull(
+                        filePath, image, startEpoch, startRevision, file.Profile.RevisionTimeTolerance))
                     return null;
                 if (_cache.GetStorageEpoch(filePath) != startEpoch) return null;
 
