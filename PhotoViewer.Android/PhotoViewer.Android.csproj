@@ -170,15 +170,16 @@
 </Target>
 
 <!--
-  主清单把 android:label 写死为 PhotoViewer，而清单合并中主清单属性优先于
+  主清单的 android:label 指向 @string/app_name，而清单合并中主清单属性优先于
   AndroidManifestOverlay（实测 overlay 的 label 不会覆盖主清单），ApplicationTitle
   无法可靠改写它。这里把清单复制到当前 edition 的 obj 下改写 label，再让
   AndroidManifest 指向副本（与 Mac/iOS 同步 Info.plist 同法）；源清单保持仓库原样。
   副本随 edition 的 obj 隔离，标准版与 AI 版不会互相复用。
+  Directory.Build.props 是显示名真源，须列为输入，否则仅更名时增量构建不会重写副本。
 -->
 <Target Name="_SyncAndroidManifestLabel"
         BeforeTargets="_GetAndroidPackageName"
-        Inputs="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', 'Properties', 'AndroidManifest.xml'));$(MSBuildProjectFullPath)"
+        Inputs="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', 'Properties', 'AndroidManifest.xml'));$(MSBuildProjectFullPath);$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '..', 'Directory.Build.props'))"
         Outputs="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'AndroidManifest.label.xml'))">
     <PropertyGroup>
         <_PvAndroidManifestSource>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', 'Properties', 'AndroidManifest.xml'))</_PvAndroidManifestSource>
