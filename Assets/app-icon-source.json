@@ -18,10 +18,10 @@
       "starOpacity" : 1
     },
     "tinted" : {
-      "backdropOpacity" : 0.35000000000000003,
+      "backdropOpacity" : 0.3,
       "enabled" : true,
       "frameBrightness" : 0.55,
-      "starBrightness" : 0.98
+      "starBrightness" : 0.95
     }
   },
   "backdrop" : {
@@ -44,12 +44,12 @@
     "dropShadowBlur" : 28,
     "dropShadowOffsetX" : 4,
     "dropShadowOffsetY" : 18,
-    "dropShadowOpacity" : 0.1,
+    "dropShadowOpacity" : 0.25,
     "dropShadowSpread" : 0,
     "refractDepth" : 0.2,
     "refractStrength" : 0.5,
     "shadowKind" : "layer-color",
-    "shadowOpacity" : 0.2,
+    "shadowOpacity" : 0.4,
     "specular" : true,
     "topColor" : [
       1,
@@ -61,12 +61,13 @@
   },
   "outerRadius" : 266.24,
   "star" : {
-    "centerX" : 777,
-    "centerY" : 777,
+    "centerX" : 755,
+    "centerY" : 755,
     "innerRatio" : 0.5,
-    "outerRadius" : 256,
+    "outerRadius" : 277,
     "rotationDeg" : -7,
     "tipRadius" : 28,
     "valleyRadius" : 28
-  }
+  },
+  "useSystemFrameColor" : true
 }

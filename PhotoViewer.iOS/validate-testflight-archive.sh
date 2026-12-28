@@ -1,5 +1,5 @@
 #!/bin/bash
-# 用法：bash validate-testflight-archive.sh [归档路径] [--edition standard|ai]
+# 用法：bash validate-testflight-archive.sh [归档路径] [--edition standard|ai] [--build-number 正整数]
 # 检查 TestFlight 分发归档：版本号/构建号、Apple Distribution 签名、entitlements、
 # dSYM 符号材料、App Store 图标，并调用 Tools/check-ios-package.py 按发行版本扫描
 # 实际 .app（standard 不得有模型/ORT，ai 必须有固定模型、许可证与 ONNX Runtime 静态
@@ -13,7 +13,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BUILD_PROPS="${REPO_ROOT}/Directory.Build.props"
 source "${SCRIPT_DIR}/edition-identity.sh"
 VERSION="$(sed -n 's:.*<AppVersion>\(.*\)</AppVersion>.*:\1:p' "${BUILD_PROPS}" | head -n 1)"
-BUILD="$(sed -n 's:.*<AppBuildNumber>\(.*\)</AppBuildNumber>.*:\1:p' "${BUILD_PROPS}" | head -n 1)"
+BUILD=""
 SCANNER="${REPO_ROOT}/Tools/check-ios-package.py"
 REPORT_DIR="${REPO_ROOT}/artifacts/acceptance/ios-editions"
 
@@ -32,6 +32,11 @@ while [[ $# -gt 0 ]]; do
         --edition=*)
             EDITION="${1#*=}"
             shift
+            ;;
+        --build-number)
+            [[ $# -ge 2 && "$2" =~ ^[1-9][0-9]*$ ]] || { echo "--build-number 需要正整数" >&2; exit 1; }
+            BUILD="$2"
+            shift 2
             ;;
         -h|--help)
             sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
@@ -70,7 +75,12 @@ else
     ARCHIVE_PATH="$(find "${REPO_ROOT}/release/testflight" -maxdepth 2 -name '*.xcarchive' 2>/dev/null | sort | tail -n 1 || true)"
 fi
 [[ -n "${ARCHIVE_PATH}" && -d "${ARCHIVE_PATH}" ]] || fail "未找到归档：${ARCHIVE_ARG:-release/testflight/}"
+ARCHIVE_PATH="$(cd "$ARCHIVE_PATH" && pwd)"
 
+ARCHIVE_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleVersion' "$ARCHIVE_PATH/Info.plist")"
+[[ "$ARCHIVE_BUILD" =~ ^[1-9][0-9]*$ ]] || fail "归档构建号无效"
+BUILD="${BUILD:-$ARCHIVE_BUILD}"
+[[ "$BUILD" == "$ARCHIVE_BUILD" ]] || fail "归档构建号 $ARCHIVE_BUILD 与预期 $BUILD 不符"
 APP_PATH="${ARCHIVE_PATH}/Products/Applications/PhotoViewer.iOS.app"
 [[ -d "${APP_PATH}" ]] || fail "应用不存在：${APP_PATH}"
 
@@ -90,6 +100,10 @@ pv_load_edition_identity "${EDITION}" "${BUILD_PROPS}" \
     || fail "无法从 ${BUILD_PROPS} 读取 ${EDITION} 版产品身份。"
 PACKAGE_PRODUCT="${PV_DISTRIBUTION_NAME}"
 [[ "${BUNDLE_ID}" == "${PV_PACKAGE_ID}" ]] || fail "Bundle ID 不匹配：期望 ${PV_PACKAGE_ID}，实际 ${BUNDLE_ID}"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleIdentifier' "$ARCHIVE_PATH/Info.plist")" == "$BUNDLE_ID" ]] \
+    || fail "归档记录的 Bundle ID 与应用不一致"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$ARCHIVE_PATH/Info.plist")" == "$VERSION" ]] \
+    || fail "归档记录的市场版本与预期不一致"
 
 DISPLAY_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "${APP_PATH}/Info.plist" 2>/dev/null || true)"
 [[ "${DISPLAY_NAME}" == "${PV_DISPLAY_NAME}" ]] \
@@ -99,7 +113,7 @@ DISPLAY_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "${APP_PATH}/In
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_PATH}/Info.plist")" == "${VERSION}" ]] || fail "CFBundleShortVersionString 不是 ${VERSION}"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${APP_PATH}/Info.plist")" == "${BUILD}" ]] || fail "CFBundleVersion 不是 ${BUILD}"
 
-if [[ "${ARCHIVE_PATH}" == *"/release/testflight/"* ]]; then
+if [[ "${ARCHIVE_PATH}" == *"/release/testflight/"* || "${ARCHIVE_PATH}" == *"/ios-testflight-export/"* ]]; then
     # 归档目录属于打包产物，文件名继续用 Pikro-AI。
     EXPECTED_NAME="${PACKAGE_PRODUCT}-${VERSION}-${BUILD}.xcarchive"
     [[ "$(basename "${ARCHIVE_PATH}")" == "${EXPECTED_NAME}" ]] \

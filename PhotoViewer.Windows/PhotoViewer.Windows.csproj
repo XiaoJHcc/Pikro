@@ -42,11 +42,7 @@
         <DefineConstants Condition="'$(PhotoViewerDinoEnabled)' == 'true'">$(DefineConstants);PHOTOVIEWER_DINO</DefineConstants>
     </PropertyGroup>
 
-    <!--
-      主发布形态是每版一个独立的 MSIX（WindowsPackageForm=msix，由发布脚本传入）。
-      便携单文件 EXE 是附加形态，仍是未打包（WindowsPackageType=None）：
-      开发机直接 dotnet run/build 的默认形态保持不变。
-    -->
+    <!-- 直接分发便携 EXE，MSIX 由发布脚本显式选择。 -->
     <PropertyGroup>
         <WindowsPackageForm Condition="'$(WindowsPackageForm)' == ''">portable</WindowsPackageForm>
         <WindowsPackageType Condition="'$(WindowsPackageForm)' == 'msix'">MSIX</WindowsPackageType>

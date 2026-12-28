@@ -297,28 +297,28 @@
     {
       "label": "Publish Windows Packages (Release, Standard + AI)",
       "type": "shell",
-      "command": "powershell -ExecutionPolicy Bypass -File ${workspaceFolder}/PhotoViewer.Windows/publish-win-x64-singlefile.ps1 -Edition both",
+      "command": "powershell -ExecutionPolicy Bypass -File ${workspaceFolder}/PhotoViewer.Windows/publish-win-x64-singlefile.ps1 -Edition both -Form portable",
       "group": "build",
       "problemMatcher": "$msCompile"
     },
     {
       "label": "Publish Windows Packages (Release, Standard)",
       "type": "shell",
-      "command": "powershell -ExecutionPolicy Bypass -File ${workspaceFolder}/PhotoViewer.Windows/publish-win-x64-singlefile.ps1 -Edition standard",
+      "command": "powershell -ExecutionPolicy Bypass -File ${workspaceFolder}/PhotoViewer.Windows/publish-win-x64-singlefile.ps1 -Edition standard -Form portable",
       "group": "build",
       "problemMatcher": "$msCompile"
     },
     {
       "label": "Publish Windows Packages (Release, AI)",
       "type": "shell",
-      "command": "powershell -ExecutionPolicy Bypass -File ${workspaceFolder}/PhotoViewer.Windows/publish-win-x64-singlefile.ps1 -Edition ai",
+      "command": "powershell -ExecutionPolicy Bypass -File ${workspaceFolder}/PhotoViewer.Windows/publish-win-x64-singlefile.ps1 -Edition ai -Form portable",
       "group": "build",
       "problemMatcher": "$msCompile"
     },
     {
       "label": "Publish Windows Packages (Local Check)",
       "type": "shell",
-      "command": "powershell -ExecutionPolicy Bypass -File ${workspaceFolder}/PhotoViewer.Windows/publish-win-x64-singlefile.ps1 -Edition both -Local",
+      "command": "powershell -ExecutionPolicy Bypass -File ${workspaceFolder}/PhotoViewer.Windows/publish-win-x64-singlefile.ps1 -Edition both -Form both -Local",
       "group": "build",
       "problemMatcher": "$msCompile"
     },

@@ -17,7 +17,7 @@
     -Edition 默认 both。版本号、构建号与产品身份唯一来源是根 Directory.Build.props。
     构建与还原都显式传 -p:PhotoViewerEdition=standard|ai，两版 bin/obj 按 edition 隔离；
     只清当前 edition 的发布输出，不删共享工程 obj。
-    签名凭据只进命令行参数，不打印。
+    签名密码通过环境变量传入。
 #>
 [CmdletBinding()]
 param(
@@ -120,7 +120,7 @@ if (-not (Test-Path $AndroidSdkDirectory)) {
 }
 
 # ──────────────────────────────────────────────────────────────
-# 读取签名配置（signing.json 或环境变量）；凭据只进参数，不打印
+# 读取签名配置（signing.json 或环境变量）
 # ──────────────────────────────────────────────────────────────
 $signingJsonPath = Join-Path $PSScriptRoot 'signing.json'
 $signingConfig = $null
@@ -137,9 +137,18 @@ elseif ($env:ANDROID_KEYSTORE_PATH -and $env:ANDROID_KEYSTORE_PASSWORD -and
         keyPassword      = $env:ANDROID_KEY_PASSWORD
     }
 }
+elseif (-not $Local) {
+    throw '正式 APK 缺少签名配置，请恢复 signing.json 和原始 keystore，或配置签名环境变量。'
+}
 else {
-    Write-Warning '未找到签名配置：signing.json 不存在，且未设置 ANDROID_KEYSTORE_PATH 等环境变量。'
-    Write-Warning '发布的 APK 将使用自动生成的临时签名，无法用于正式更新。请运行 setup-android-signing.ps1 生成证书。'
+    Write-Warning '仅本地检查使用临时签名。'
+}
+if ($signingConfig) {
+    foreach ($key in 'keystoreFile', 'keystorePassword', 'keyAlias', 'keyPassword') {
+        if ([string]::IsNullOrEmpty($signingConfig.$key)) { throw "签名配置无效：$key" }
+    }
+} elseif (-not $Local) {
+    throw '签名配置为空。'
 }
 
 $sdkConfig = Get-Content $globalJson -Raw | ConvertFrom-Json
@@ -223,6 +232,9 @@ if ($temporarilyBypassGlobalJson) {
 }
 
 $globalJsonBackup = "$globalJson.publishbak"
+$previousKeyPassword = $env:ANDROID_KEY_PASSWORD
+$previousStorePassword = $env:ANDROID_KEYSTORE_PASSWORD
+$previousSdk = $env:ANDROID_SDK_ROOT
 
 try {
     if ($temporarilyBypassGlobalJson -and (Test-Path $globalJson)) {
@@ -237,18 +249,23 @@ try {
             [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot $signingConfig.keystoreFile))
         }
         if (-not (Test-Path $keystoreFullPath)) {
-            throw "Keystore 文件不存在：$keystoreFullPath`n请运行 setup-android-signing.ps1 重新生成证书。"
+            throw "找不到原始签名密钥库：$keystoreFullPath"
         }
+        $env:ANDROID_KEY_PASSWORD = $signingConfig.keyPassword
+        $env:ANDROID_KEYSTORE_PASSWORD = $signingConfig.keystorePassword
         $signingArgs = @(
             '/p:AndroidKeyStore=true',
             "/p:AndroidSigningKeyStore=$keystoreFullPath",
             "/p:AndroidSigningKeyAlias=$($signingConfig.keyAlias)",
-            "/p:AndroidSigningKeyPass=$($signingConfig.keyPassword)",
-            "/p:AndroidSigningStorePass=$($signingConfig.keystorePassword)"
+            '/p:AndroidSigningKeyPass=env:ANDROID_KEY_PASSWORD',
+            '/p:AndroidSigningStorePass=env:ANDROID_KEYSTORE_PASSWORD'
         )
     }
 
-    $destinationDirectory = if ($Local) { $localDirectory } else { $packageDirectory }
+    $env:ANDROID_SDK_ROOT = $AndroidSdkDirectory
+    $outputs = @()
+    $scanArgs = @()
+    if (-not $Local) { $scanArgs += '--require-release-signature' }
     if ($Local) {
         Write-Host '[发布] 本地验证模式：产物写入 artifacts\scratch\android-local-publish，不写 release'
     }
@@ -282,19 +299,11 @@ try {
             throw "dotnet publish 失败（${edition}），退出码：$LASTEXITCODE"
         }
 
-        $candidates = @(
-            (Join-Path $publishDirectory "$($identity.PackageId)-Signed.apk"),
-            (Join-Path $publishDirectory "$($identity.PackageId).apk")
-        )
-        $apkPath = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-        if (-not $apkPath) {
-            $apkPath = Get-ChildItem $publishDirectory -Filter '*.apk' -File -ErrorAction SilentlyContinue |
-                Select-Object -First 1 -ExpandProperty FullName
+        $apkPath = Join-Path $publishDirectory "$($identity.PackageId)-Signed.apk"
+        if (-not (Test-Path -LiteralPath $apkPath -PathType Leaf)) {
+            throw "${edition} 未找到签名 APK：$apkPath"
         }
-        if (-not $apkPath) {
-            throw "${edition} 发布完成后未找到 APK：$publishDirectory"
-        }
-
+        $destinationDirectory = if ($Local) { $localDirectory } else { $publishDirectory }
         if (-not (Test-Path $destinationDirectory)) {
             New-Item -ItemType Directory -Path $destinationDirectory | Out-Null
         }
@@ -304,18 +313,20 @@ try {
 
         $destApk = Join-Path $destinationDirectory "$($identity.DistributionName)-$appVersion-android-arm64.apk"
         Copy-Item $apkPath $destApk -Force
-        Write-Host "[发布] 产物：$destApk"
+        $outputs += $destApk
 
         # 把 edition 对应的期望身份显式交给扫描器：实际 APK 与期望值都写进报告。
         & $pythonPath $scanner $destApk --edition $edition `
             --package-id $identity.PackageId --display-name $identity.DisplayName `
-            --output (Join-Path $reportDirectory "$edition-package.json")
+            --output (Join-Path $reportDirectory "$edition-package.json") @scanArgs
         if ($LASTEXITCODE -ne 0) {
             throw "${edition} 包扫描未通过，发布中止。"
         }
     }
 
     if (-not $Local) {
+        New-Item -ItemType Directory -Path $packageDirectory -Force | Out-Null
+        Copy-Item -LiteralPath $outputs -Destination $packageDirectory -Force
         & $pythonPath (Join-Path $repoRoot 'Tools\check-release.py') --write
         if ($LASTEXITCODE -ne 0) {
             throw 'check-release.py 校验 release/ 失败。'
@@ -325,6 +336,9 @@ try {
     Write-Host "[发布] 完成：$($editions -join ', ')"
 }
 finally {
+    $env:ANDROID_KEY_PASSWORD = $previousKeyPassword
+    $env:ANDROID_KEYSTORE_PASSWORD = $previousStorePassword
+    $env:ANDROID_SDK_ROOT = $previousSdk
     if (Test-Path $globalJsonBackup) {
         Move-Item $globalJsonBackup $globalJson -Force
     }

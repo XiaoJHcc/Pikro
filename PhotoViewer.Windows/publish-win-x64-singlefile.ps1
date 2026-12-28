@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [ValidateSet('standard', 'ai', 'both')][string]$Edition = 'both',
-    [ValidateSet('msix', 'portable', 'both')][string]$Form = 'both',
+    [ValidateSet('msix', 'portable', 'both')][string]$Form = 'portable',
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
     [string]$RuntimeIdentifier = 'win-x64',
     [string]$OutputDirectory = '',
@@ -15,9 +15,9 @@ param(
     [switch]$KeepSymbols
 )
 
-# -Form msix 是主发布形态：每个产品一个独立 MSIX（Identity.Name 用规范包 ID，显示名分别
+# -Form msix 为可选打包形态：每个产品一个独立 MSIX（Identity.Name 用规范包 ID，显示名分别
 # 由 PhotoViewerDisplayName 决定，AUMID/文件关联/单实例键随包身份分离）。
-# -Form portable 是附加形态：单文件 EXE 沿用同一产品身份与数据规则，不另建身份。
+# -Form portable 默认直发未签名 EXE：单文件 EXE 沿用同一产品身份与数据规则，不另建身份。
 # 产品显示名、包 ID、分发名与 DINO 能力都从 PhotoViewer.Windows.csproj 的 MSBuild 求值读取，
 # 脚本不再自带一套产品判断；只把 edition 作为唯一外部身份输入传进去。
 
@@ -564,6 +564,7 @@ function Publish-WindowsPortable {
     $manifest = [pscustomobject]@{
         Edition = $Identity.Edition
         Form = 'portable'
+        Signed = $false
         Local = [bool]$Local
         PackageId = $Identity.PackageId
         ProductId = $Identity.ProductId

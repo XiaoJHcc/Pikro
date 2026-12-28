@@ -98,6 +98,6 @@
 
 - 应用 ID 只区分产品，不添加平台、架构、渠道或构建号后缀；macOS 不使用 `.Mac`。非公开 Debug 包如需与正式包并存，可统一使用 `<应用ID>.Debug`，但不进入公开发行矩阵。
 - 外部构建入口统一为 `PhotoViewerEdition=standard|ai`；DINO 编译能力、依赖和资产由 edition 派生，禁止把 `PhotoViewerEnableDino` 作为另一套手工身份输入。
-- Windows 主发布形态为独立签名 MSIX；macOS 为独立签名、公证的 DMG；iOS/iPadOS 使用两个 App Store Connect App 与独立 TestFlight/App Store 轨道；Android Play 渠道使用 AAB，直接分发使用签名 APK。便携 EXE 与本地 IPA 只是附加或验收载体，不形成第三套身份。
+- Windows 直接分发未签名的 x64 单文件 EXE，保留可选 MSIX 打包能力。macOS 直接分发 Developer ID 签名并经 Apple 公证的 DMG。Android 直接分发签名 APK，两版均核对正式证书指纹。iOS/iPadOS 使用两个 App Store Connect App 与独立 TestFlight/App Store 轨道，本地 IPA 用于验收。
 - 八条轨道的输出、还原资产和中间目录完全隔离。每份产物生成包含产品键、实际包 ID、edition、平台、渠道、架构、版本、构建号、签名信息与 SHA-256 的机器可读清单，不能只从构建参数推断身份。
-- 各产品、各商店的构建号独立递增；两个产品可以使用相同版本号和构建号，不要求跨 edition 避让。
+- 构建号按产品和渠道独立管理。iOS 同一 Bundle ID、同一版本号内上传的构建号递增，新版本可从 1 开始。macOS 和 Android 各自跨版本递增。两版可以使用相同版本号和构建号。

@@ -84,7 +84,7 @@ Pikro 是一款专为摄影师打造的高效选片工具，支持 Windows、mac
 ### 下载安装
 [Releases 页面](https://github.com/XiaoJHcc/Pikro/releases) 
 
-- **Windows** : 下载 `Pikro-<版本>-win-x64.msix` 或 `Pikro-<版本>-win-x64.exe` 运行安装。
+- **Windows** : 下载 `Pikro-<版本>-win-x64.exe`，无需安装。此版本未签名，Windows 可能显示安全提示。
 - **Android** : 下载 `Pikro-<版本>-android-arm64.apk` 并安装。
 - **macOS 26+**（Apple Silicon）: 下载 `Pikro-<版本>-mac-arm64.dmg`，打开映像，将 `Pikro.app` 拖入右侧 `Applications` 文件夹后启动。发布包使用 Developer ID 签名并通过 Apple 公证，无需手动解除隔离。
 

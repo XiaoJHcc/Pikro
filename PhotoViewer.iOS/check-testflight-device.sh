@@ -62,9 +62,12 @@ echo "核对身份：${EDITION} / ${BUNDLE_ID} / ${EXPECTED_DISPLAY}（ProductId
 
 DEVICE="${DEVICE:-XJH-mini7}"
 VERSION="$(sed -n 's:.*<AppVersion>\(.*\)</AppVersion>.*:\1:p' "${BUILD_PROPS}" | head -n 1)"
-BUILD="$(sed -n 's:.*<AppBuildNumber>\(.*\)</AppBuildNumber>.*:\1:p' "${BUILD_PROPS}" | head -n 1)"
+BUILD="$(pv_latest_testflight_build "$REPO_ROOT/release/testflight/$EDITION" "$BUNDLE_ID" "$VERSION")"
+if [[ "$BUILD" == 0 ]]; then
+    BUILD="$(sed -n 's:.*<AppBuildNumber>\(.*\)</AppBuildNumber>.*:\1:p' "${BUILD_PROPS}" | head -n 1)"
+fi
 
-APPS_JSON="$(xcrun devicectl device info apps --device "${DEVICE}" --search PhotoViewer --json-output -)"
+APPS_JSON="$(xcrun devicectl device info apps --device "${DEVICE}" --search "$BUNDLE_ID" --json-output -)"
 APPS_JSON="${APPS_JSON}" python3 - "${VERSION}" "${BUILD}" "${BUNDLE_ID}" "${EXPECTED_DISPLAY}" "${EDITION}" <<'PY'
 import json
 import os

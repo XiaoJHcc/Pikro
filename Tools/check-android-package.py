@@ -4,7 +4,7 @@
 用法：
   python3 Tools/check-android-package.py <app.apk> --edition standard|ai --output <报告.json>
         [--version 0.9.0] [--build-number 90]
-        [--package-id cc.xiaojh.pikro] [--display-name Pikro] [--channel direct]
+        [--package-id cc.xiaojh.pikro] [--display-name Pikro] [--channel direct] [--require-release-signature]
   python3 Tools/check-android-package.py --self-test
 
 只做本地文件检查：不联网、不解密签名凭据、不安装到设备。
@@ -56,6 +56,8 @@ import zipfile
 from pathlib import Path
 
 EDITIONS = ("standard", "ai")
+# 两个直发产品共用的发布证书。指纹独立于构建机上的 keystore，防止误选密钥。
+RELEASE_CERT_SHA256 = "4177f9edbccdc2fc52933ddf669a657348c4d4df74e43ff509bfaa6d77e1d988"
 
 # 方案 §2 固定的产品身份；根 Directory.Build.props 是唯一来源，这里是读取失败时的兜底。
 CANONICAL_IDENTITY = {
@@ -451,6 +453,18 @@ def apksigner_result(apk: Path) -> dict:
 # ──────────────────────────────────────────────────────────────
 
 
+def check_signature(signature: dict, required_cert: str | None, errors: list[str]) -> None:
+    if not signature.get("available"):
+        if required_cert:
+            errors.append("正式发布必须使用 Android SDK Build Tools 的 apksigner 验签")
+    elif not signature.get("verified"):
+        errors.append("apksigner 校验未通过（APK 未签名或签名无效）")
+    elif required_cert:
+        signers = [cert.get("sha256", "").lower() for cert in signature["certificates"]]
+        if signers != [required_cert]:
+            errors.append(f"APK 签名证书 SHA-256 与发布证书不一致：期望 {required_cert}，实际 {signers}")
+
+
 def classify(path: str) -> str:
     lower = path.lower()
     name = lower.rsplit("/", 1)[-1]
@@ -824,8 +838,7 @@ def scan(apk: Path, expectations: dict, external_tools: bool = True) -> dict:
                 errors.append(f"aapt2 badging 的 native-code 只允许 {TARGET_ABI}，实际：{'、'.join(aapt2_abis)}")
         if external_tools:
             signature = apksigner_result(apk)
-        if signature.get("available") and not signature.get("verified"):
-            errors.append("apksigner 校验未通过（APK 未签名或签名无效）")
+        check_signature(signature, expectations.get("signerSha256"), errors)
 
     summary = build_summary(records)
     report = {
@@ -1061,6 +1074,22 @@ def self_test() -> int:
     for edition in EDITIONS:
         if PACKAGE_IDS[edition] != CANONICAL_IDENTITY[edition]["PhotoViewerPackageId"]:
             failures.append(f"{edition} 包名与方案身份不符：{PACKAGE_IDS[edition]}")
+
+    signer = {"sha256": RELEASE_CERT_SHA256}
+    valid = {"available": True, "verified": True, "certificates": [signer]}
+    signature_cases = (
+        ("发布证书", valid, True),
+        ("缺少验签工具", {"available": False}, False),
+        ("无效签名", {**valid, "verified": False}, False),
+        ("缺失指纹", {**valid, "certificates": [{}]}, False),
+        ("其他证书", {**valid, "certificates": [{"sha256": "0" * 64}]}, False),
+        ("多签名者", {**valid, "certificates": [signer, signer]}, False),
+    )
+    for label, result, expected in signature_cases:
+        errors = []
+        check_signature(result, RELEASE_CERT_SHA256, errors)
+        if (not errors) != expected:
+            failures.append(f"签名检查结果错误：{label}")
 
     tiny_model = b"onnx-self-test" * 64
     tiny_contract = {"name": MODEL_NAME, "bytes": len(tiny_model), "sha256": sha256_bytes(tiny_model)}
@@ -1351,7 +1380,7 @@ def self_test() -> int:
         for message in failures:
             print(f"  - {message}", file=sys.stderr)
         return 1
-    print(f"自检通过（{len(cases)} 项）")
+    print(f"自检通过（{len(cases)} 项包检查 + {len(signature_cases)} 项签名检查）")
     return 0
 
 
@@ -1371,6 +1400,8 @@ def main() -> int:
     parser.add_argument("--display-name",
                         help="期望的显示名；缺省按 edition 从根 Directory.Build.props 读取")
     parser.add_argument("--channel", default="direct", help="发行渠道（默认 direct）")
+    parser.add_argument("--require-release-signature", action="store_true",
+                        help="要求 apksigner 验签通过且唯一签名者为直发证书")
     args = parser.parse_args(argv)
 
     props = read_root_props()
@@ -1393,6 +1424,7 @@ def main() -> int:
         "distributionName": identity["PhotoViewerDistributionName"],
         "platform": "android",
         "channel": args.channel,
+        "signerSha256": RELEASE_CERT_SHA256 if args.require_release_signature else None,
         "version": version,
         "buildNumber": build_number,
         "packageId": package_id,

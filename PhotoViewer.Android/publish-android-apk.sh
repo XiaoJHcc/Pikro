@@ -188,9 +188,10 @@ else
 fi
 
 # ──────────────────────────────────────────────────────────────
-# 4. 读取签名配置（signing.json 或环境变量）；凭据只进命令行参数，不打印
+# 4. 读取签名配置（signing.json 或环境变量）；签名密码通过环境变量传入
 # ──────────────────────────────────────────────────────────────
 SIGNING_ARGS=()
+KEYSTORE_FILE=""
 if [[ -f "$SIGNING_JSON" ]]; then
     SIGNING_VALUES=$(python3 - "$SIGNING_JSON" <<'PY'
 import json
@@ -199,38 +200,41 @@ import sys
 with open(sys.argv[1], encoding="utf-8-sig") as handle:
     data = json.load(handle)
 for key in ("keystoreFile", "keystorePassword", "keyAlias", "keyPassword"):
-    print(data[key])
+    value = data[key]
+    if not isinstance(value, str) or not value or "\n" in value or "\r" in value:
+        sys.exit("签名配置无效：" + key)
+    print(value)
 PY
 )
     KEYSTORE_FILE=$(printf '%s\n' "$SIGNING_VALUES" | sed -n '1p')
     KEYSTORE_PASS=$(printf '%s\n' "$SIGNING_VALUES" | sed -n '2p')
     KEY_ALIAS=$(printf '%s\n' "$SIGNING_VALUES" | sed -n '3p')
     KEY_PASS=$(printf '%s\n' "$SIGNING_VALUES" | sed -n '4p')
+elif [[ -n "${ANDROID_KEYSTORE_PATH:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" && \
+        -n "${ANDROID_KEY_ALIAS:-}" && -n "${ANDROID_KEY_PASSWORD:-}" ]]; then
+    KEYSTORE_FILE="$ANDROID_KEYSTORE_PATH"
+    KEYSTORE_PASS="$ANDROID_KEYSTORE_PASSWORD"
+    KEY_ALIAS="$ANDROID_KEY_ALIAS"
+    KEY_PASS="$ANDROID_KEY_PASSWORD"
+elif [[ "$LOCAL_ONLY" -eq 0 ]]; then
+    fail "正式 APK 缺少签名配置，请恢复 signing.json 和原始 keystore，或配置签名环境变量。"
+else
+    echo "警告：仅本地检查使用临时签名。" >&2
+fi
+
+if [[ -n "$KEYSTORE_FILE" ]]; then
+    [[ -n "$KEYSTORE_FILE" && -n "$KEYSTORE_PASS" && -n "$KEY_ALIAS" && -n "$KEY_PASS" ]] || fail "签名配置不完整"
     if [[ "$KEYSTORE_FILE" != /* ]]; then
         KEYSTORE_FILE="$SCRIPT_DIR/$KEYSTORE_FILE"
     fi
-    if [[ ! -f "$KEYSTORE_FILE" ]]; then
-        fail "Keystore 文件不存在：${KEYSTORE_FILE}（运行 bash PhotoViewer.Android/setup-android-signing.sh 重新生成）"
-    fi
+    [[ -f "$KEYSTORE_FILE" ]] || fail "找不到原始签名密钥库：$KEYSTORE_FILE"
     SIGNING_ARGS=(
         "/p:AndroidKeyStore=true"
         "/p:AndroidSigningKeyStore=$KEYSTORE_FILE"
         "/p:AndroidSigningKeyAlias=$KEY_ALIAS"
-        "/p:AndroidSigningKeyPass=$KEY_PASS"
-        "/p:AndroidSigningStorePass=$KEYSTORE_PASS"
+        "/p:AndroidSigningKeyPass=env:ANDROID_KEY_PASSWORD"
+        "/p:AndroidSigningStorePass=env:ANDROID_KEYSTORE_PASSWORD"
     )
-elif [[ -n "${ANDROID_KEYSTORE_PATH:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" && \
-        -n "${ANDROID_KEY_ALIAS:-}" && -n "${ANDROID_KEY_PASSWORD:-}" ]]; then
-    SIGNING_ARGS=(
-        "/p:AndroidKeyStore=true"
-        "/p:AndroidSigningKeyStore=$ANDROID_KEYSTORE_PATH"
-        "/p:AndroidSigningKeyAlias=$ANDROID_KEY_ALIAS"
-        "/p:AndroidSigningKeyPass=$ANDROID_KEY_PASSWORD"
-        "/p:AndroidSigningStorePass=$ANDROID_KEYSTORE_PASSWORD"
-    )
-else
-    echo "警告：未找到签名配置，APK 将使用临时签名，无法用于正式更新。" >&2
-    echo "运行 bash PhotoViewer.Android/setup-android-signing.sh 生成证书。" >&2
 fi
 
 echo "[发布] Android SDK: $ANDROID_SDK"
@@ -242,6 +246,7 @@ fi
 # ──────────────────────────────────────────────────────────────
 # 5. 逐版发布：身份按 edition 从根 props 读取；只清当前 edition 的发布输出
 # ──────────────────────────────────────────────────────────────
+outputs=()
 for edition in "${EDITIONS[@]}"; do
     IDENTITY=$(read_edition_identity "$edition")
     PACKAGE_ID=$(printf '%s\n' "$IDENTITY" | sed -n '1p')
@@ -259,6 +264,9 @@ for edition in "${EDITIONS[@]}"; do
 
     (
         cd "$PUBLISH_WORK_DIR"
+        if [[ ${#SIGNING_ARGS[@]} -gt 0 ]]; then
+            export ANDROID_KEY_PASSWORD="$KEY_PASS" ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PASS"
+        fi
         dotnet publish "$ANDROID_PROJECT" \
             -c Release \
             -f net10.0-android \
@@ -268,42 +276,36 @@ for edition in "${EDITIONS[@]}"; do
             "${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"}"
     )
 
-    apk=""
-    for candidate in "$publish_dir/$PACKAGE_ID-Signed.apk" "$publish_dir/$PACKAGE_ID.apk"; do
-        if [[ -f "$candidate" ]]; then
-            apk="$candidate"
-            break
-        fi
-    done
-    if [[ -z "$apk" && -d "$publish_dir" ]]; then
-        apk=$(find "$publish_dir" -maxdepth 1 -name '*.apk' -type f -print -quit)
+    apk="$publish_dir/$PACKAGE_ID-Signed.apk"
+    [[ -f "$apk" ]] || fail "$edition 未找到签名 APK：$apk"
+    stage_dir="$publish_dir"
+    if [[ "$LOCAL_ONLY" -eq 1 ]]; then
+        stage_dir="$LOCAL_DIR"
     fi
-    if [[ -z "$apk" || ! -f "$apk" ]]; then
-        fail "$edition 发布完成后未找到 APK：$publish_dir"
-    fi
-
-    if [[ $LOCAL_ONLY -eq 1 ]]; then
-        dest_dir="$LOCAL_DIR"
-    else
-        dest_dir="$RELEASE_DIR"
-    fi
-    mkdir -p "$dest_dir" "$REPORT_DIR"
-    dest_apk="$dest_dir/$DISTRIBUTION_NAME-$APP_VERSION-android-arm64.apk"
+    mkdir -p "$stage_dir" "$REPORT_DIR"
+    dest_apk="$stage_dir/$DISTRIBUTION_NAME-$APP_VERSION-android-arm64.apk"
     cp "$apk" "$dest_apk"
-    echo "[发布] 产物：$dest_apk"
+    outputs+=("$dest_apk")
+    scan_args=()
+    if [[ "$LOCAL_ONLY" -eq 0 ]]; then
+        scan_args+=(--require-release-signature)
+    fi
 
     # 把 edition 对应的期望身份显式交给扫描器：实际 APK 与期望值都写进报告。
     python3 "$SCANNER" "$dest_apk" \
         --edition "$edition" \
         --package-id "$PACKAGE_ID" \
         --display-name "$DISPLAY_NAME" \
-        --output "$REPORT_DIR/$edition-package.json"
+        --output "$REPORT_DIR/$edition-package.json" \
+        "${scan_args[@]+"${scan_args[@]}"}"
 done
 
 # ──────────────────────────────────────────────────────────────
 # 6. 正式发布后刷新 release/SHA256SUMS；本地验证不动 release/
 # ──────────────────────────────────────────────────────────────
 if [[ $LOCAL_ONLY -eq 0 ]]; then
+    mkdir -p "$RELEASE_DIR"
+    cp "${outputs[@]}" "$RELEASE_DIR/"
     python3 "$REPO_ROOT/Tools/check-release.py" --write
 fi
 

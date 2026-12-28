@@ -9,7 +9,7 @@ release/ 允许的顶层内容：
   README.md    可选说明
 
 双版本发布矩阵（见 Design/spec/editions.md 与 Plans/distribution-package-size-optimization-plan.md）：
-  -win-x64 .msix（附加/历史 .exe） · -mac-arm64 .dmg · -android-arm64 .aab（直接分发/历史 .apk） · -ios .ipa（-ios-arm64 同义）
+  -win-x64 .exe（可选 .msix） · -mac-arm64 .dmg · -android-arm64 .apk（商店 .aab） · iOS TestFlight（本地 -ios / -ios-arm64 .ipa）
 历史包继续按原后缀接受：-arm64 .dmg（macOS 0.8.x）、-android-signed .apk（Android 尚未迁移）。
 Android 只发布 arm64-v8a，x86_64/x64/x86/arm 后缀一律拒绝。
 
@@ -201,7 +201,7 @@ def main() -> int:
                 errors.append(f"release/packages/{entry.name} 命名不符合 <Pikro|Pikro-AI>-<版本>-<平台后缀>")
                 continue
             if entry.name.endswith("-android.apk"):
-                errors.append(f"release/packages/{entry.name} 是未签名 APK；只归档 -android-signed.apk")
+                errors.append(f"release/packages/{entry.name} 使用历史命名；直接分发 APK 应使用 -android-arm64.apk")
                 continue
 
             suffix = match.group(3)
@@ -237,7 +237,6 @@ def main() -> int:
                 continue
             packages.append(entry)
 
-    seen: dict[tuple[str, str, str], str] = {}
     seen_artifacts: dict[tuple[str, str, str, str], str] = {}
     history: list[Path] = []
     for package in packages:
@@ -245,8 +244,7 @@ def main() -> int:
         if not match:
             continue
         product, version, platform = match.group(1), match.group(2), match.group(3)
-        key = (product, version, platform)
-        artifact_key = (*key, package.suffix.lower())
+        artifact_key = (product, version, platform, package.suffix.lower())
         if artifact_key in seen_artifacts:
             errors.append(
                 f"release/packages 中 {product} {version} 的 {platform}{package.suffix} 出现多次："
@@ -254,29 +252,11 @@ def main() -> int:
             )
         else:
             seen_artifacts[artifact_key] = package.name
-        seen[key] = package.name
         if current_version and version != current_version:
             history.append(package)
 
-    if current_version:
-        for product in ("Pikro", "Pikro-AI"):
-            if (product, current_version, "mac-arm64") not in seen:
-                warnings.append(
-                    f"当前版本 {current_version} 尚无 {product}-{current_version}-mac-arm64.dmg"
-                )
-            if (product, current_version, "ios") not in seen and (
-                product,
-                current_version,
-                "ios-arm64",
-            ) not in seen:
-                warnings.append(
-                    f"当前版本 {current_version} 尚无 {product}-{current_version}-ios.ipa"
-                )
-
     ios_stable = RELEASE / "ios-stable"
-    if not ios_stable.is_dir():
-        warnings.append("尚无 release/ios-stable/（Publish iOS IPA 后生成）")
-    else:
+    if ios_stable.is_dir():
         errors.extend(check_ios_stable(ios_stable))
 
     testflight = RELEASE / "testflight"
@@ -298,18 +278,24 @@ def main() -> int:
         warnings.append("release/packages/ 为空")
 
     if current_version:
-        print(f"\n当前版本 {current_version} 发布矩阵")
-        variants = ("Pikro", "Pikro-AI")
-        for platform in ("win-x64", "mac-arm64", "android-arm64", "ios"):
+        print(f"\n当前版本 {current_version} 发布矩阵（本地文件）")
+        variants = {"Pikro": "standard", "Pikro-AI": "ai"}
+        for platform, extension in (("win-x64", ".exe"), ("mac-arm64", ".dmg"), ("android-arm64", ".apk")):
             cells = []
             for product in variants:
-                found = seen.get((product, current_version, platform)) or seen.get(
-                    (product, current_version, "ios-arm64" if platform == "ios" else platform)
-                )
+                found = seen_artifacts.get((product, current_version, platform, extension))
+                if not found:
+                    warnings.append(f"尚无 {product}-{current_version}-{platform}{extension}")
                 cells.append(found or "—")
             print(f"  -{platform:<14} {' | '.join(cells)}")
-        if not any(version == current_version for _product, version, _platform in seen):
-            warnings.append(f"当前版本 {current_version} 尚无分发包")
+        cells = []
+        for product, edition in variants.items():
+            pattern = re.compile(rf"{re.escape(product)}-{re.escape(current_version)}-[1-9][0-9]*\.xcarchive")
+            found = next((a.name for a in archives if a.parent.name == edition and pattern.fullmatch(a.name)), None)
+            if not found:
+                warnings.append(f"尚无 {product} {current_version} 的本地 TestFlight 归档")
+            cells.append(found or "—")
+        print(f"  {'iOS TestFlight':<15} {' | '.join(cells)}")
 
     if archives:
         print("\nrelease/testflight/")

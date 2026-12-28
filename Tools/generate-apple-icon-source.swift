@@ -2,7 +2,7 @@
 //
 // 单一信源参数位于 Assets/app-icon-source.json，生成目标位于 Assets/AppIcon.icon：
 //   - Assets/backdrop.png：中心画面（默认 MeshGradient 或本地位图）
-//   - Assets/frame.svg：按 Apple 26+ 连续曲率（style: .continuous）计算的同心圆角白框
+//   - Assets/frame.svg：按 Apple 26+ 连续曲率（style: .continuous）计算的同心圆角边框
 //   - Assets/star.svg：右下角圆润五角星矢量轮廓
 //   - icon.json：Icon Composer / ictool 原生液态玻璃、折射、模糊、高光与阴影定义
 //
@@ -220,6 +220,7 @@ struct BackdropSpec: Codable, Equatable, Sendable {
 struct IconSpec: Codable, Equatable, Sendable {
     var outerRadius: Double = 266.24
     var borderWidth: Double = 152.0
+    var useSystemFrameColor: Bool = false
     var star: StarSpec = StarSpec()
     var material: MaterialSpec = MaterialSpec()
     var backdrop: BackdropSpec = BackdropSpec()
@@ -231,6 +232,7 @@ struct IconSpec: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         outerRadius = try c.decodeIfPresent(Double.self, forKey: .outerRadius) ?? 266.24
         borderWidth = try c.decodeIfPresent(Double.self, forKey: .borderWidth) ?? 152.0
+        useSystemFrameColor = try c.decodeIfPresent(Bool.self, forKey: .useSystemFrameColor) ?? false
         star = try c.decodeIfPresent(StarSpec.self, forKey: .star) ?? StarSpec()
         material = try c.decodeIfPresent(MaterialSpec.self, forKey: .material) ?? MaterialSpec()
         backdrop = try c.decodeIfPresent(BackdropSpec.self, forKey: .backdrop) ?? BackdropSpec()
@@ -637,13 +639,22 @@ func writeIconBundle(
     let tinted = spec.appearances.tinted
 
     // Top-level background fill specializations
-    var rootFillSpecs: [[String: Any]] = [
-        ["value": ["solid": "srgb:1.00000,1.00000,1.00000,1.00000"]]
-    ]
+    var rootFillSpecs: [[String: Any]]
+    if spec.useSystemFrameColor {
+        rootFillSpecs = [["value": "system-light"]]
+    } else {
+        rootFillSpecs = [["value": ["solid": "srgb:1.00000,1.00000,1.00000,1.00000"]]]
+    }
+    let darkFrameFill: Any
+    if spec.useSystemFrameColor {
+        darkFrameFill = "system-dark"
+    } else {
+        darkFrameFill = ["linear-gradient": [formatSRGB(dark.frameTopColor), formatSRGB(dark.frameBottomColor)]]
+    }
     if dark.enabled {
         rootFillSpecs.append([
             "appearance": "dark",
-            "value": ["linear-gradient": [formatSRGB(dark.frameTopColor), formatSRGB(dark.frameBottomColor)]]
+            "value": darkFrameFill
         ])
     }
     if tinted.enabled {
@@ -698,26 +709,23 @@ func writeIconBundle(
         "image-name": "frame.svg",
         "name": "WhiteFrame"
     ]
-    if dark.enabled || tinted.enabled {
-        var frameFillSpecs: [[String: Any]] = [
-            [
-                "value": [
-                    "linear-gradient": [
-                        "srgb:1.00000,1.00000,1.00000,1.00000",
-                        "srgb:0.96471,0.96863,0.98039,1.00000"
-                    ]
+    if spec.useSystemFrameColor || dark.enabled || tinted.enabled {
+        let defaultFrameFill: Any
+        if spec.useSystemFrameColor {
+            defaultFrameFill = "system-light"
+        } else {
+            defaultFrameFill = [
+                "linear-gradient": [
+                    "srgb:1.00000,1.00000,1.00000,1.00000",
+                    "srgb:0.96471,0.96863,0.98039,1.00000"
                 ]
             ]
-        ]
+        }
+        var frameFillSpecs: [[String: Any]] = [["value": defaultFrameFill]]
         if dark.enabled {
             frameFillSpecs.append([
                 "appearance": "dark",
-                "value": [
-                    "linear-gradient": [
-                        formatSRGB(dark.frameTopColor),
-                        formatSRGB(dark.frameBottomColor)
-                    ]
-                ]
+                "value": darkFrameFill
             ])
         }
         if tinted.enabled {
@@ -803,7 +811,7 @@ func writeIconBundle(
             "squares": "shared"
         ]
     ]
-    if dark.enabled || tinted.enabled {
+    if spec.useSystemFrameColor || dark.enabled || tinted.enabled {
         iconJSON["fill-specializations"] = rootFillSpecs
     } else {
         iconJSON["fill"] = ["solid": "srgb:1.00000,1.00000,1.00000,1.00000"]
@@ -1609,9 +1617,13 @@ struct IconStudioView: View {
 
     private var frameSection: some View {
         InspectorSection(
-            "白框",
+            "边框",
             trailing: String(format: "R %.1f", model.spec.innerCornerRadius)
         ) {
+            Toggle("使用系统颜色", isOn: $model.spec.useSystemFrameColor)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.system(size: 12, weight: .medium))
             ParamSlider(
                 "边框宽度",
                 value: $model.spec.borderWidth,
@@ -1741,7 +1753,7 @@ struct IconStudioView: View {
                     .controlSize(.mini)
                     .font(.system(size: 12, weight: .medium))
                 Spacer()
-                if model.spec.appearances.dark.enabled {
+                if model.spec.appearances.dark.enabled && !model.spec.useSystemFrameColor {
                     ColorPicker("", selection: darkTopBinding, supportsOpacity: false)
                         .labelsHidden()
                     ColorPicker("", selection: darkBotBinding, supportsOpacity: false)

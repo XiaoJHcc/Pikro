@@ -8,7 +8,7 @@
 - **Windows**：发布需安装 Visual Studio / Build Tools 的 Release x64 C++ Redistributable 组件，供脚本取得官方 CRT；不从 Windows 系统目录复制 DLL。
 - **macOS / iOS**：安装 Xcode，执行 `sudo dotnet workload install macos ios`。Xcode 与 workload 版本须匹配；临时关闭版本校验的配置在升级工具链时应复核。
 - **Android**：安装 `dotnet workload install android`、JDK 17+ 和 Android SDK。macOS 默认 SDK/ADB 路径为 `~/Library/Android/sdk`；Apple Silicon 模拟器使用 `arm64-v8a` 镜像。
-- **本地专属内容（不入库）**：iOS 的 `Tools/RefreshIosProfile/Local.xcconfig`（Team ID）与 `PhotoViewer.iOS/ExportOptions.AppStore.Local.plist`、Android 的 `signing.json` 与 `keystore/`，分别由同目录 `.sample` 或 `setup-android-signing.sh` 生成；`TestCase/` 是本地自备照片样本（`Tools/ColorEngineLutCheck` 等可选工具用），`native-p2-raw/` 是 RAW 就地评分冒烟用的副本；DINOv3 模型受许可约束不入库，见 [DINOv3 ONNX 模型](#dinov3-onnx-模型)。除这些与本机凭据外，构建、运行与验收所需文件都随仓库分发。
+- **本地专属内容（不入库）**：iOS 的 `Tools/RefreshIosProfile/Local.xcconfig`（Team ID）与 `PhotoViewer.iOS/ExportOptions.AppStore.Local.plist` 按同目录示例配置，Android 的 `signing.json` 与 `keystore/` 从原发布凭据恢复；`TestCase/` 是本地自备照片样本（`Tools/ColorEngineLutCheck` 等可选工具用），`native-p2-raw/` 是 RAW 就地评分冒烟用的副本；DINOv3 模型受许可约束不入库，见 [DINOv3 ONNX 模型](#dinov3-onnx-模型)。除这些与本机凭据外，构建、运行与验收所需文件都随仓库分发。
 - 若不同平台需要不同 SDK，使用临时目录中的 `global.json` 与绝对项目路径构建，不为本机环境随意改仓库 SDK 约束。
 
 通过 `F1` → **Tasks: Run Task** 选择任务，不使用通用 UI Publish 菜单代替项目发布脚本。**Clean Build Caches (All Platforms)** 会清理平台 `bin/obj` 及相关工具链缓存，仅在版本切换或疑似脏缓存时使用。
@@ -251,26 +251,26 @@ python3 Tools/check-release.py --write   # 校验 release 布局并重写 SHA256
 bash Tools/clean-artifacts.sh            # 预览可清理项；加 --yes 执行
 ```
 
-`check-release.py` 按双产品矩阵校验平台后缀与扩展名：`-win-x64` 主发布 `.msix`、附加/历史 `.exe`，`-mac-arm64` `.dmg`，`-android-arm64` 商店 `.aab`、直接分发/历史 `.apk`，`-ios`/`-ios-arm64` `.ipa`；历史包继续接受 `-arm64` `.dmg` 与 `-android-signed` `.apk`，`-android-x86_64` 等架构后缀直接拒绝。`release/ios-stable/` 与 `release/testflight/` 按 `standard/`、`ai/` 分目录校验（旧布局仍接受并提示迁移），每个版本目录只允许一个归档。当前版本缺 Mac 或 iOS 双版本包时给出提示，不阻断其他平台尚未迁移的归档。`clean-artifacts.sh` 会清空 `artifacts/scratch/`，删除各套件目录中的数据库、烟测设置与夹具副本，把 `release/testflight/` 收敛到各版本最新归档，并将 mac/ios/android 轮次目录收敛到最近 2 份。旧布局的顶层单归档在新 `standard/`、`ai/` 归档出现前保留最新一份（仅有的 dSYM 符号材料不会被清空），出现新变体归档后才收敛掉。
+`check-release.py` 按双产品矩阵校验平台后缀与扩展名：`-win-x64` 直接分发 `.exe`、可选 `.msix`，`-mac-arm64` `.dmg`，`-android-arm64` 直接分发 `.apk`、商店 `.aab`，`-ios`/`-ios-arm64` `.ipa`；历史包继续接受 `-arm64` `.dmg` 与 `-android-signed` `.apk`，`-android-x86_64` 等架构后缀直接拒绝。`release/ios-stable/` 与 `release/testflight/` 按 `standard/`、`ai/` 分目录校验（旧布局仍接受并提示迁移），每个版本目录只允许一个归档。当前版本矩阵按产品列出官网直发的 EXE、DMG、APK 和本机 TestFlight 归档，缺项仅提示。可选的 MSIX、AAB 和直装 IPA 单独保留。矩阵只检查本地文件布局，App Store Connect 的处理状态需另行确认。`clean-artifacts.sh` 会清空 `artifacts/scratch/`，删除各套件目录中的数据库、烟测设置与夹具副本，把 `release/testflight/` 收敛到各版本最新归档，并将 mac/ios/android 轮次目录收敛到最近 2 份。旧布局的顶层单归档在新 `standard/`、`ai/` 归档出现前保留最新一份（仅有的 dSYM 符号材料不会被清空），出现新变体归档后才收敛掉。
 
 `--write` 生成的校验清单统一为 UTF-8、LF 换行，路径相对 `release/`，核对在 `release/` 内进行：`cd release && shasum -a 256 -c SHA256SUMS`。
 
 ## 打包发布
 
-版本号由根目录 `Directory.Build.props` 的 `AppVersion` / `AppBuildNumber` 统一控制，发布脚本不另行改版本；分发包位于 `release/packages/`，打包过程产物位于 `release/ios-stable/` 与 `release/testflight/`。
+版本号由根目录 `Directory.Build.props` 的 `AppVersion` 统一控制。macOS、Android 与普通本地构建使用根 `AppBuildNumber`；TestFlight 按产品和市场版本独立递增构建号，由 `publish-testflight.sh --build-number` 指定或根据该产品最近一次成功上传的归档递增，不改写根属性。分发包位于 `release/packages/`，打包过程产物位于 `release/ios-stable/` 与 `release/testflight/`。
 
 应用图标源资产固定位于 `Assets/`：参数真源 `Assets/app-icon-source.json` 与背景底图经 macOS 上的 `./Tools/icon-studio.sh`（可视化调参或 `--cli` 无头生成）产出 `Assets/AppIcon.icon`（Apple 26+ 分层图标包，含深色与单色/透明适配）与 `Assets/icon-rendered.png`（1024×1024 标准成品图）。`python3 Tools/generate-app-icons.py` 跨平台运行（不依赖 macOS `ictool`），统一规范化至标准 sRGB（IEC 61966-2.1）并写入标准 `sRGB` chunk：同步 `PhotoViewer.Apple/AppIcon.icon`（无 alpha 背景层，构建时由 macOS/iOS 工程经 `actool` 编译进 `Assets.car`），并由 `Assets/icon-rendered.png` 生成 Windows ICO / MSIX、Android Legacy 与 API 26+ 自适应图标（`mipmap-anydpi-v26/ic_launcher.xml` 及五档密度前景/背景）。各发布脚本在构建前自动运行 `python3 Tools/generate-app-icons.py`（需要 Pillow 10.2+ 含 LittleCMS），手动更新后可用 `python3 Tools/generate-app-icons.py --check` 校验全部产物。
 
 **产品名与打包命名**：用户可见的产品名标准版是 `Pikro`、AI 版是 `Pikro AI`（空格），用于窗口标题与菜单、macOS `.app` 目录名与 DMG 卷名、`CFBundleName` / `CFBundleDisplayName`、Android `android:label`、Windows 版本资源 `ProductName`；横线只出现在打包命名上——`release/packages/<Pikro|Pikro-AI>-<版本>-<平台后缀>`、Windows 程序集/EXE 名、TestFlight `.xcarchive` 名。`Pikro-AI` 不得作为显示名重新出现在界面或包身份里。
 
-Mac 采用 Developer ID 公证直发，不进入 Mac App Store。首次发布前在 Xcode 的 **Settings → Accounts → Manage Certificates** 创建带本机私钥的 **Developer ID Application** 证书，再把 App 专用密码存入本机钥匙串：
+Mac 采用 Developer ID 公证直发。发布机需要带私钥的 **Developer ID Application** 证书，可在 Xcode 的 **Settings → Accounts → Manage Certificates** 管理。首次配置公证凭据时，在 [Apple 账户](https://account.apple.com/) 的 **登录和安全 → App 专用密码** 生成密码，运行以下命令并在安全提示中输入密码。
 
 ```bash
 xcrun notarytool store-credentials "PhotoViewer-notary" \
-    --apple-id "<Apple ID>" --team-id "<Team ID>" --password "<App 专用密码>"
+    --apple-id "<Apple ID>" --team-id "<Team ID>"
 ```
 
-可用 `MAC_DEVELOPER_ID_IDENTITY` 指定签名身份、`MAC_NOTARY_PROFILE` 指定其他钥匙串配置；默认自动选择首个 Developer ID Application 身份并读取 `PhotoViewer-notary`。凭据不得写入仓库。若 Apple 已返回 `Accepted`、但附加票据时网络失败，运行 `bash PhotoViewer.Mac/publish.sh --staple-only --edition <standard|ai|both>`，只重试对应变体的票据附加与验证，不重新构建或上传。
+`PhotoViewer-notary` 是两个产品共用的钥匙串配置名，沿用工程代号，与应用显示名和 Bundle ID 无关。已有有效配置时直接复用。脚本默认选择首个 Developer ID Application 身份，可用 `MAC_DEVELOPER_ID_IDENTITY` 指定签名身份、`MAC_NOTARY_PROFILE` 指定其他钥匙串配置。凭据不得写入仓库。若 Apple 已返回 `Accepted`、但附加票据时网络失败，运行 `bash PhotoViewer.Mac/publish.sh --staple-only --edition <standard|ai|both>`，只重试对应变体的票据附加与验证，不重新构建或上传。
 
 Mac 发布脚本以根 `Directory.Build.props` 的 `AppVersion` / `AppBuildNumber` 为唯一版本来源；兼容位置参数（`bash PhotoViewer.Mac/publish.sh 0.9.0`），但与之一致才继续，不一致立即报错退出，不擅自改写版本或构建号。正式发布在 `artifacts/acceptance/mac-editions/<edition>-publish.json` 保存机器可读证据：签名身份、`codesign` 校验、公证提交与状态、`stapler` 与 Gatekeeper 结果、DMG 大小与 SHA-256、只读挂载后卷内 `.app` 的扫描报告路径；公证状态非 `Accepted` 时保留 `<edition>-notarization-log.json` 并终止。发布与挂载核对都调用 `Tools/check-mac-package.py`，按 `--version` / `--build-number`（缺省读根 props）核对包目录名、`Info.plist` 身份与主程序 arm64 架构，并分别约束两版的模型、许可证与托管/原生推理资产。
 
@@ -284,7 +284,7 @@ python3 Tools/check-mac-package.py --self-test    # 正反判定自检
 
 | Task | 产物与说明 |
 |---|---|
-| **Publish Windows Packages (Release, Standard + AI / Standard / AI)** | 默认 `-Form both`：以 MSIX 为主发布形态，同时保留便携单文件 EXE；分别归档 `PhotoViewer[-AI]-<版本>-win-x64.msix` 与 `.exe`。正式 MSIX 必须签名，脚本按实际包核对身份、版本、架构、资源、AUMID 与分版能力资产。 |
+| **Publish Windows Packages (Release, Standard + AI / Standard / AI)** | 默认 `-Form portable`：构建未签名的便携单文件 EXE 并归档 `Pikro[-AI]-<版本>-win-x64.exe`。可用 `-Form msix` 或 `both` 保留 MSIX 打包能力；正式 MSIX 必须签名，脚本按实际包核对身份、版本、架构、资源、AUMID 与分版能力资产。 |
 | **Publish Windows Packages (Local Check)** | 构建并扫描 MSIX 与便携 EXE，便携形态执行原生验收；产物留在 `artifacts/scratch/windows-local-publish/<standard\|ai>/`，不改正式归档。可用 `-Form msix|portable|both` 限定形态。 |
 | **Scan Windows Package (Self-Test)** | `Tools/check-windows-package.py --self-test`，验证 MSIX 与单文件 EXE 的身份、资源、架构及分版资产正反判定。 |
 | **Publish Android APK (Release, Standard + AI / Standard / AI)** | 构建、签名并扫描仅 arm64 的 APK，归档 `release/packages/Pikro-<版本>-android-arm64.apk` 与 `Pikro-AI-<版本>-android-arm64.apk`。命令行可用 `bash PhotoViewer.Android/publish-android-apk.sh --edition standard|ai|both`。 |
@@ -299,11 +299,11 @@ python3 Tools/check-mac-package.py --self-test    # 正反判定自检
 | **Check iOS TestFlight Device (Standard / AI)** | 按 `--edition` 核对实际 Bundle ID、显示名与设备版本，连续 5 次冷启动并确认进程存活、无新增崩溃报告。 |
 | **Scan iOS Package (Self-Test)** | `Tools/check-ios-package.py --self-test`，用真实 clang 合成包并走真实 `nm` / `otool` 核对正反判定。 |
 
-每个 iOS App 内每次上传前递增 `AppBuildNumber`，即使 `AppVersion` 不变也不复用构建号；标准版与 AI 版是两个独立 App，构建号各自递增，可以使用相同版本号和构建号。TestFlight 上传复用 Xcode 中已登录的开发者账号，不改变 Release 真机安装所用的开发签名。iOS Release 通过 `MtouchNoSymbolStrip=true` 保留 Mono AOT 启动符号，不能为缩减体积重新开启符号剥离。首次上传前复制 `PhotoViewer.iOS/ExportOptions.AppStore.Local.sample.plist` 为同目录 `ExportOptions.AppStore.Local.plist`，填写本机 Team ID 及两个 Bundle ID 对应的描述文件；该文件已忽略，不提交。
+每个 iOS App 内每次上传使用新的构建号，即使 `AppVersion` 不变也不复用；标准版与 AI 版是两个独立 App，构建号各自递增，可以使用相同版本号和构建号。上传命令为 `bash PhotoViewer.iOS/publish-testflight.sh --edition standard|ai [--build-number <正整数>]`；显式构建号必须高于本机该产品同版本的最近上传记录，换机后应依据 App Store Connect 记录显式接续。TestFlight 上传复用 Xcode 中已登录的开发者账号，不改变 Release 真机安装所用的开发签名。iOS Release 通过 `MtouchNoSymbolStrip=true` 保留 Mono AOT 启动符号，不能为缩减体积重新开启符号剥离。首次上传前复制 `PhotoViewer.iOS/ExportOptions.AppStore.Local.sample.plist` 为同目录 `ExportOptions.AppStore.Local.plist`，填写本机 Team ID 及两个 Bundle ID 对应的描述文件；该文件已忽略，不提交。
 
 iOS 发布脚本 `PhotoViewer.iOS/publish.sh` 以根 `Directory.Build.props` 的 `AppVersion` / `AppBuildNumber` 为唯一版本来源，兼容位置参数但必须与之一致，不一致立即报错，不擅自改写版本。它显式传 `PhotoViewerEdition=standard|ai`，构建后先用 `Tools/check-ios-package.py` 扫描实际 `.app`（身份、版本/构建号、arm64、模型/许可证/ORT 托管与原生资产、主执行文件 ORT 符号、文件大小与 SHA-256 分类），再生成**不带 IPA 顶层 `Symbols/` 的本地直装 IPA**：只重打包 IPA 容器，不 strip、不重签 `.app`、不改 AOT；`Symbols/` 移存到 `bin/<edition>/…/publish/Symbols`，dSYM 留在同一目录继续可用于符号化。机器可读证据在 `artifacts/acceptance/ios-editions/<edition>[-local]-publish.json`。定位产物只认当前 `bin/<edition>/Release/net10.0-ios/ios-arm64/` 下的 `.app` 与 `publish/PhotoViewer.iOS.ipa`，不扫描其他 RID、Debug 或陈旧目录，缺失即报错。
 
-`publish-testflight.sh` 必须显式给 `--edition standard|ai`：缺省或传 `both` 直接报错，每次只归档并上传一个 App。默认流程是分发签名归档、`validate-testflight-archive.sh --edition …` 校验，再按 `ExportOptions` 的 `destination=upload` 上传对应的 App Store Connect App（复用 Xcode 已登录账号）；`--archive-only` 在归档与校验后结束，不导出、不上传。新归档先构建在 `<standard|ai>/.staging-<构建号>/` 下的同名 `.xcarchive`（校验仍按正式命名规则），通过后才置换正式路径并收敛旧归档；构建或校验失败时保留上一份归档、清掉本次临时产物。脚本不改版本号、不创建签名资料；导出目录落在 `artifacts/scratch/ios-testflight-export/`。两个产品分别上传属于需要本机凭据的独立操作，本仓库的脚本验证不代替真实渠道验收。
+`publish-testflight.sh` 必须显式给 `--edition standard|ai`：缺省或传 `both` 直接报错，每次只归档并上传一个 App。默认流程是分发签名归档、`validate-testflight-archive.sh --edition … --build-number …` 校验，再按 `ExportOptions` 的 `destination=upload` 上传对应的 App Store Connect App（复用 Xcode 已登录账号）；`--archive-only` 在归档与校验后结束，不导出、不上传。新归档先构建在 `artifacts/scratch/ios-testflight-export/` 的临时目录，上传成功后才移到 `release/testflight/<edition>/` 并收敛旧归档；失败时保留上一份成功上传的归档。脚本不改根版本属性、不创建签名资料，并要求 `manageAppVersionAndBuildNumber=false`，避免 Xcode 上传时改写构建号。两个产品分别上传属于需要本机凭据的独立操作，本仓库的脚本验证不代替真实渠道验收。
 
 单独扫描任一架包（`.app` 或 `.ipa`）：
 
@@ -313,21 +313,13 @@ python3 Tools/check-ios-package.py PhotoViewer.iOS/bin/standard/Release/net10.0-
 python3 Tools/check-ios-package.py --self-test    # 正反判定自检
 ```
 
-Windows 发布脚本 `PhotoViewer.Windows/publish-win-x64-singlefile.ps1 -Edition standard|ai|both [-Form msix|portable|both] [-Local]` 默认同时构建两种形态，MSIX 是主发布形态，便携 EXE 是附加形态。脚本自动定位 Visual Studio 官方 Release x64 CRT，自定义构建环境可传 `-VCRedistDirectory`；正式 MSIX 用 `-CertificatePath/-CertificatePassword` 或 `-CertificateThumbprint` 签名，缺签名参数直接失败，本地验证可用 `-Local` 或 `-AllowUnsigned`。`-OutputDirectory` 指定输出根目录，缺省本地验证输出到 `artifacts/scratch/windows-local-publish/`，正式归档写入 `release/packages/`。MSIX 与便携 EXE 的发布件都是不含端内验收/探针代码的纯 Release；MSIX 扫描实际清单、BlockMap、签名、PFN/AUMID、主程序集元数据、资源与分版资产，便携 EXE 扫描 bundle 与嵌入资源，并在同配置、同发行版且带 `-p:PhotoViewerAcceptance=true` 的临时验证构建上，于原名/中文空格路径改名副本的独立空缓存中执行原生验收，检查通过后清理临时构建。所有请求的形态通过后才归档，本地验证不写 `release/`。报告与绑定产物 SHA-256 的 `deployment.json` 位于 `artifacts/acceptance/windows-editions/<轮次>/<edition>/`；双 MSIX 安装、同时运行、更新和卸载另在 Windows 真实环境验收，脚本不安装包。CRT 来源须符合 [微软再分发许可](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution#visual-c-runtime-files)。
+Windows 发布脚本 `PhotoViewer.Windows/publish-win-x64-singlefile.ps1 -Edition standard|ai|both [-Form msix|portable|both] [-Local]` 默认只构建用于官网直发的未签名便携 EXE，Windows 可能显示 SmartScreen 提示；`-Form msix` 与 `both` 保留可选 MSIX 打包能力。脚本自动定位 Visual Studio 官方 Release x64 CRT，自定义构建环境可传 `-VCRedistDirectory`；正式 MSIX 用 `-CertificatePath/-CertificatePassword` 或 `-CertificateThumbprint` 签名，缺签名参数直接失败，本地验证可用 `-Local` 或 `-AllowUnsigned`。`-OutputDirectory` 指定输出根目录，缺省本地验证输出到 `artifacts/scratch/windows-local-publish/`，正式归档写入 `release/packages/`。MSIX 与便携 EXE 的发布件都是不含端内验收/探针代码的纯 Release；MSIX 扫描实际清单、BlockMap、签名、PFN/AUMID、主程序集元数据、资源与分版资产，便携 EXE 扫描 bundle 与嵌入资源，并在同配置、同发行版且带 `-p:PhotoViewerAcceptance=true` 的临时验证构建上，于原名/中文空格路径改名副本的独立空缓存中执行原生验收，检查通过后清理临时构建。所有请求的形态通过后才归档，本地验证不写 `release/`。报告与绑定产物 SHA-256 的 `deployment.json` 位于 `artifacts/acceptance/windows-editions/<轮次>/<edition>/`；双 MSIX 安装、同时运行、更新和卸载另在 Windows 真实环境验收，脚本不安装包。CRT 来源须符合 [微软再分发许可](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution#visual-c-runtime-files)。
 
-Android 首次发布前，在对应宿主执行：
+**Android 发布签名与备份**。两个直发 APK 共用同一把发布密钥。将 `PhotoViewer.Android/keystore/release.keystore` 加密异地备份，将别名、密钥库密码和密钥密码保存在密码管理器中。`PhotoViewer.Android/signing.json` 含明文密码，与密钥库一起由 Git 忽略。换机时恢复原密钥库，按本机路径重建签名配置。也可以省略该文件，改用 `ANDROID_KEYSTORE_PATH`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。仅在创建全新签名身份时使用 `setup-android-signing.sh` 或 `.ps1`，重新生成密钥会导致已安装的直发版本无法正常覆盖更新。
 
-```powershell
-# Windows
-PhotoViewer.Android/setup-android-signing.ps1
-```
+正式发布脚本要求完整的签名配置，并调用 `Tools/check-android-package.py --require-release-signature`，由 Android SDK Build Tools 的 `apksigner` 验签。只有唯一签名者的证书 SHA-256 与项目记录一致且所有请求的包通过检查后，才写入 `release/packages/`。本地检查可使用调试签名。
 
-```bash
-# macOS
-bash PhotoViewer.Android/setup-android-signing.sh
-```
-
-签名配置写入被忽略的 `signing.json`。iOS IPA 仅能安装到签名与预配允许的设备；重新安装归档稳定版本使用 **Install iOS Stable (Standard / AI, Release)**（按变体读取 `release/ios-stable/<standard|ai>/PhotoViewer.iOS.app`）。
+iOS IPA 仅能安装到签名与预配允许的设备；重新安装归档稳定版本使用 **Install iOS Stable (Standard / AI, Release)**（按变体读取 `release/ios-stable/<standard|ai>/PhotoViewer.iOS.app`）。
 
 ## 维护工具
 

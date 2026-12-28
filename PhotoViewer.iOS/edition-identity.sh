@@ -113,3 +113,21 @@ pv_require_profile_mapping() {
     fi
     printf '%s' "${value}"
 }
+
+# 上传成功的归档才参与计数。只比较同一应用、同一市场版本的实际归档元数据。
+pv_latest_testflight_build() {
+    local directory="$1" package_id="$2" version="$3"
+    local archive info identifier short_version build latest=0
+    for archive in "$directory"/*.xcarchive; do
+        [[ -d "$archive" ]] || continue
+        info="$archive/Info.plist"
+        identifier="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleIdentifier' "$info")" || return 1
+        [[ "$identifier" == "$package_id" ]] || continue
+        short_version="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' "$info")" || return 1
+        [[ "$short_version" == "$version" ]] || continue
+        build="$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleVersion' "$info")" || return 1
+        [[ "$build" =~ ^[1-9][0-9]*$ ]] || { echo "无效的归档构建号：$archive" >&2; return 1; }
+        if [[ "$build" -gt "$latest" ]]; then latest="$build"; fi
+    done
+    printf '%s\n' "$latest"
+}

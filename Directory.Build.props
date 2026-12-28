@@ -1,8 +1,9 @@
 <Project TreatAsLocalProperty="PhotoViewerEnableDino">
   <PropertyGroup>
-    <!-- 统一版本号：修改此处即可同步所有平台项目 -->
-    <AppVersion>0.9.9</AppVersion>
-    <AppBuildNumber>99</AppBuildNumber>
+    <!-- 市场版本全平台统一；此构建号用于 macOS、Android 与普通本地构建。 -->
+    <!-- TestFlight 由 publish-testflight.sh 按产品独立指定或递增构建号。 -->
+    <AppVersion>1.0.0</AppVersion>
+    <AppBuildNumber>100</AppBuildNumber>
 
     <!-- .NET 程序集版本 -->
     <Version>$(AppVersion)</Version>
