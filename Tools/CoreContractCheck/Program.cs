@@ -133,6 +133,7 @@ internal static class Program
             OnnxSessionHostChecks.RunAsync(checks).GetAwaiter().GetResult();
             VisionModelSpecChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             BlurAnalysisChecks.RunAsync(checks).GetAwaiter().GetResult();
+            OnnxBlurAnalyzerChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             PhotoIdentityChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             PhotoLibraryChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             RatingDatabaseIntegrationChecks.RunAsync(checks, root).GetAwaiter().GetResult();

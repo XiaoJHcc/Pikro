@@ -43,6 +43,7 @@
 
     <ItemGroup Condition="'$(PhotoViewerEdition)' == 'standard'">
         <Compile Remove="ViewModels/Analysis/DinoDiagnosticPresenter.cs" />
+        <Compile Remove="Core/AI/BlurModelSpec.cs" />
         <Compile Remove="Core/AI/DinoFeatureCache.cs" />
         <Compile Remove="Core/AI/DinoFeatureExtractor.cs" />
         <Compile Remove="Core/AI/DinoModelResources.cs" />
@@ -50,6 +51,7 @@
         <Compile Remove="Core/AI/FolderFeatureIndexSession.cs" />
         <Compile Remove="Core/AI/IVisionEmbeddingEngine.cs" />
         <Compile Remove="Core/AI/OnnxInferenceRuntime.cs" />
+        <Compile Remove="Core/AI/OnnxPatchBlurAnalyzer.cs" />
         <Compile Remove="Core/AI/OnnxPriorityGate.cs" />
         <Compile Remove="Core/AI/OnnxSessionHost.cs" />
         <Compile Remove="Core/AI/PatchHeatmap.cs" />

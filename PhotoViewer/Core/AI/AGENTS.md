@@ -21,6 +21,8 @@ DINOv3 特征提取与相似聚类、CV 网格与抖动判定、分析派生现�
 | [OnnxPriorityGate.cs](OnnxPriorityGate.cs) | **仅 AI 版**：进程级 ONNX 推理优先级闸：交互请求跨会话优先于批量后台，取消安全出队。 |
 | [OnnxInferenceRuntime.cs](OnnxInferenceRuntime.cs) | **仅 AI 版**：进程级共享推理闸、由 `AppBootstrap` 冻结写入的平台加速回调与 `OnnxBackendPolicy`。 |
 | [OnnxSessionHost.cs](OnnxSessionHost.cs) | **仅 AI 版**：可实例化的 ONNX 会话宿主：每会话隔离 GPU 回退、独立 `IMemoryClient` 与批量准入/卸载生命周期。 |
+| [BlurModelSpec.cs](BlurModelSpec.cs) | **仅 AI 版**：1:1 神经模糊模型静态 shape 规格与 `dev-models/blur/spec.json` 外挂解析。 |
+| [OnnxPatchBlurAnalyzer.cs](OnnxPatchBlurAnalyzer.cs) | **仅 AI 版**：基于 `OnnxSessionHost` 的 1:1 固定批 ONNX 模糊分析引擎（`BlurOnnxSession`、批间取消与 `OnnxBlurModelLoader`）。 |
 | [VisionModelSpec.cs](VisionModelSpec.cs) | **仅 AI 版**：视觉模型运行时规格、`ScoreCalibration` 单调分数标定、FP16/FP32 patch 编解码与 `dev-models/vision/` 外挂解析。 |
 | [IVisionEmbeddingEngine.cs](IVisionEmbeddingEngine.cs) | **仅 AI 版**：`IVisionEmbeddingEngine` 端口、`OnnxVisionEmbeddingEngine`（支持 uint8/float32 与无 patch 退化）及 `VisionModelRegistry`。 |
 | [DinoModelResources.cs](DinoModelResources.cs) | **仅 AI 版**：默认 518 模型逻辑资源标识、流读取工具与默认常量。 |

@@ -231,9 +231,10 @@ flowchart LR
 - **AI 抖动模型**：基于自有 `D:\PhotoDB` 清晰原片在线性光域合成 6-DoF 手抖 PSF + 散景核 + 多解码器退化增强，训练 0.2–0.5M 参数定制轻量 CNN（`[B_fixed, 3, 256, 256] uint8 → [B_fixed, 6]`）；在 **RealBlur-J（外部）+ CUHK（内部）** 同台评测现行 v5、S1′ 与轻量 CNN。
 - **真实库实测与 S2 裁定**：将通过公开集门槛的候选直接装入产品在个人风光/扫街照片库实测徽标准确度（重点检验慢门流水/建筑误报与失焦徽标误报率）；若 S1′ 表现显著落后于 AI 轻量 CNN，再立项实现标准版 S2（`<1 MiB` 纯 C# SIMD 推理器 + `CoreContractCheck` 逐值对拍）。
 
-### M2b：AI 版抖动 ONNX 接入
+### M2b：AI 版抖动 ONNX 接入 *(已完成)*
 
-- 基于 `M1a` 的 `OnnxSessionHost` 与 `M2a` 的 `IBlurShakeAnalyzer` 实现 `OnnxPatchBlurAnalyzer`（固定 `B_fixed` 分批推理、批间取消、独立 GPU 回退与内存客户端），登记 `MEM-05` 修剪策略并纳入标准版 `Compile Remove` 清单。
+- 已在 `PhotoViewer/Core/AI/` 实现仅 AI 版编译的 `BlurModelSpec`（静态 `[B_fixed, 3, 256, 256] uint8 → [B_fixed, 6] float32` 协议与 `dev-models/blur/spec.json` 解析）、`OnnxPatchBlurAnalyzer`（复用独立 `OnnxSessionHost`、`BlurOnnxSession` 内存客户端、静态固定批与尾批零填充、批间取消、独立 GPU 回退及数值防御解码）与 `OnnxBlurModelLoader`（`DEBUG || PHOTOVIEWER_ACCEPTANCE` 下随 `AppBootstrap.VerifyAssemblyComplete` 在冻结前自动探测 `dev-models/blur/`）。
+- 已将 `BlurModelSpec.cs` 与 `OnnxPatchBlurAnalyzer.cs` 纳入标准版 `Compile Remove`，新增 `OnnxBlurAnalyzerChecks` 并通过双版 `CoreContractCheck`（AI 5397 PASS / 标准 5118 PASS）及四端双版编译验证。
 
 ### M4：统一模型入包、扫描器升级与全端收尾
 

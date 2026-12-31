@@ -400,6 +400,7 @@ public static class AppBootstrap
 
 #if PHOTOVIEWER_DINO && (DEBUG || PHOTOVIEWER_ACCEPTANCE)
         VisionModelRegistry.TryLoadDevModelOverride();
+        OnnxBlurModelLoader.TryLoadDevModelOverride();
 #endif
         PlatformFreezeGate.Freeze();
         AppLog.Freeze();
