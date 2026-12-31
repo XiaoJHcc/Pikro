@@ -1062,6 +1062,60 @@ internal static class PtpRemoteIntegrationChecks
             c.True("等待凭据时断开使连接任务取消", canceled);
             c.Equal("断开后状态回到 Disconnected", CameraConnectionState.Disconnected, harness.Service.State);
         }
+
+        // 错误密码不写入权威存储；历史密码失效时自动清除并重新进入 AwaitingCredentials。
+        {
+            var credentials = new MemoryCameraCredentialStore();
+            await credentials.SaveHostKeySha256Async("ssh-auth-retry", "fp-retry").ConfigureAwait(false);
+            var state = new FakeCameraState
+            {
+                SerialNumber = "SSH-006",
+                SshHostKeyFingerprint = "fp-retry",
+                ExpectedSshPassword = "correct-password",
+            };
+            using var harness = CameraHarness.Create(
+                Path.Combine(root, "auth-retry"), state, credentials, [], simulateSsh: true);
+            var profile = new SavedCameraProfile(
+                "ssh-auth-retry", CameraBrand.Sony, "SSH Retry", "ILCE-7CM2", "SSH-006", "192.168.1.50", RequiresSsh: true);
+
+            // (1) 提交错误密码失败后，权威存储保持为空。
+            Task<CameraConnectionInfo> badAttempt = harness.Service.ConnectAsync(profile);
+            await WaitUntilAsync(() => harness.Service.State == CameraConnectionState.AwaitingCredentials)
+                .ConfigureAwait(false);
+            await harness.Service
+                .SubmitSshCredentialsAsync(new CameraSshCredentials("camera", "wrong-password"))
+                .ConfigureAwait(false);
+            bool badFailed = false;
+            try
+            {
+                await badAttempt.WaitAsync(DefaultTimeout).ConfigureAwait(false);
+            }
+            catch (FakeSshAuthenticationException)
+            {
+                badFailed = true;
+            }
+
+            c.True("错误 SSH 密码连接失败", badFailed);
+            c.True("错误密码不会污染权威凭据存储",
+                await credentials.GetSshCredentialsAsync("ssh-auth-retry").ConfigureAwait(false) is null);
+
+            // (2) 已保存的过期密码认证失败后自动清除并回退交互式 AwaitingCredentials。
+            await credentials.SaveSshCredentialsAsync("ssh-auth-retry", new CameraSshCredentials("camera", "stale-password"))
+                .ConfigureAwait(false);
+            Task<CameraConnectionInfo> staleAttempt = harness.Service.ConnectAsync(profile);
+            await WaitUntilAsync(() => harness.Service.State == CameraConnectionState.AwaitingCredentials)
+                .ConfigureAwait(false);
+            c.True("过期缓存密码失败后自动清除",
+                await credentials.GetSshCredentialsAsync("ssh-auth-retry").ConfigureAwait(false) is null);
+            await harness.Service
+                .SubmitSshCredentialsAsync(new CameraSshCredentials("camera", "correct-password"))
+                .ConfigureAwait(false);
+            await staleAttempt.WaitAsync(DefaultTimeout).ConfigureAwait(false);
+            c.Equal("重新输入正确密码后连接成功", CameraConnectionState.Connected, harness.Service.State);
+            CameraSshCredentials? updated = await credentials.GetSshCredentialsAsync("ssh-auth-retry").ConfigureAwait(false);
+            c.True("认证通过后新密码写入权威存储",
+                updated is { Username: "camera", Password: "correct-password" });
+        }
     }
 
     private static async Task CheckLayer2FaultAndLifecycleAsync(Checks c, string root)
@@ -1276,9 +1330,11 @@ internal static class PtpRemoteIntegrationChecks
             using var vm = new CameraConnectionViewModel(harness.Service, _ => Task.CompletedTask);
             await vm.InitializeAsync().ConfigureAwait(false);
             c.Equal("初始页为首页", CameraConnectPage.Home, vm.Page);
+            vm.OpenSonyMode();
+            c.Equal("进入 Sony 连接方式页", CameraConnectPage.SonyMode, vm.Page);
             vm.OpenSonyGuide();
             c.Equal("进入 Sony 引导页", CameraConnectPage.SonyGuide, vm.Page);
-            c.Equal("默认热点地址为 192.168.122.1", "192.168.122.1", vm.HostAddress);
+            c.Equal("本地局域网模式默认主机地址为空", string.Empty, vm.HostAddress);
             var profile = new SavedCameraProfile(
                 "vm-profile", CameraBrand.Sony, "VM Camera", "ILCE-7CM2", "VM-001", "192.168.122.1", RequiresSsh: false);
             await vm.ConnectSavedProfileAsync(profile).WaitAsync(DefaultTimeout).ConfigureAwait(false);
@@ -1567,9 +1623,10 @@ internal static class PtpRemoteIntegrationChecks
         {
             if (simulateSsh)
             {
+                SdiSshCredentials? supplied = null;
                 if (request.RequestSshCredentialsAsync is not null)
                 {
-                    _ = await request.RequestSshCredentialsAsync(
+                    supplied = await request.RequestSshCredentialsAsync(
                         new SdiSshCredentialRequest(request.Host, request.SshPort, null), token)
                         .ConfigureAwait(false);
                 }
@@ -1583,6 +1640,12 @@ internal static class PtpRemoteIntegrationChecks
                         state.SshHostKeyFingerprint ?? "SHADOW");
                     bool accepted = await request.VerifySshHostKeyAsync(hostKey, token).ConfigureAwait(false);
                     if (!accepted) throw new SshHostKeyRejectedException(hostKey);
+                }
+
+                if (state.ExpectedSshPassword is not null
+                    && !string.Equals(supplied?.Password, state.ExpectedSshPassword, StringComparison.Ordinal))
+                {
+                    throw new FakeSshAuthenticationException("simulated ssh authentication failed");
                 }
             }
 
@@ -1625,6 +1688,7 @@ internal static class PtpRemoteIntegrationChecks
         public string SerialNumber { get; set; } = "SIM-SERIAL";
         public string FirmwareVersion { get; set; } = "2.00";
         public string? SshHostKeyFingerprint { get; set; }
+        public string? ExpectedSshPassword { get; set; }
         public Dictionary<uint, List<ulong>> CapturedDates { get; } = [];
         public Dictionary<uint, List<ContentInfo>> Contents { get; } = [];
         public Dictionary<uint, ulong> RegenerateTimes { get; } = [];
@@ -1688,6 +1752,8 @@ internal static class PtpRemoteIntegrationChecks
             lock (_gate) return _chunkRequestCount++;
         }
     }
+
+    private sealed class FakeSshAuthenticationException(string message) : Exception(message);
 
     private sealed class FakePtpTransport : IPtpTransport
     {

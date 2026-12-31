@@ -18,7 +18,7 @@ namespace PhotoViewer.iOS.Native;
 
 /// <summary>
 /// 相机连接浮窗展示器：沿用原生窗口展示器模式由壳层启动期直接注入，不进入 AppBootstrap。
-/// 每次展示创建一份共享 <see cref="CameraConnectionViewModel"/>，关闭时统一走浮窗关闭收口。
+/// 每次展示创建一份共享 <see cref="CameraConnectionViewModel"/> 与原生多级导航协调器，关闭时统一收口。
 /// </summary>
 internal sealed class iOSCameraConnectPresenter : INativeCameraConnectPresenter
 {
@@ -27,6 +27,7 @@ internal sealed class iOSCameraConnectPresenter : INativeCameraConnectPresenter
     private readonly ICameraConnectionManager _manager;
     private readonly Func<IFolderRef, Task> _openFolderAsync;
     private iOSCameraConnectNavigationController? _navigation;
+    private iOSCameraConnectFlowCoordinator? _coordinator;
     private CameraConnectionViewModel? _viewModel;
 
     internal iOSCameraConnectPresenter(
@@ -54,14 +55,18 @@ internal sealed class iOSCameraConnectPresenter : INativeCameraConnectPresenter
         if (host == null) return;
 
         var viewModel = new CameraConnectionViewModel(_manager, _openFolderAsync);
-        Action? notifyDismissed = null;
-        var root = new iOSCameraConnectSheetController(viewModel, () => notifyDismissed?.Invoke());
-        iOSCameraConnectNavigationController navigation = null!;
-        navigation = new iOSCameraConnectNavigationController(root, () => notifyDismissed?.Invoke());
-        notifyDismissed = () => HandleDismissed(navigation);
+        iOSCameraConnectNavigationController? navigation = null;
+        void OnDismissed()
+        {
+            if (navigation != null) HandleDismissed(navigation);
+        }
+
+        var coordinator = new iOSCameraConnectFlowCoordinator(viewModel, OnDismissed);
+        navigation = coordinator.Navigation;
         navigation.ConfigureSheet();
 
         _viewModel = viewModel;
+        _coordinator = coordinator;
         _navigation = navigation;
         host.PresentViewController(navigation, true, null);
         _ = InitializeViewModelAsync(viewModel);
@@ -86,8 +91,12 @@ internal sealed class iOSCameraConnectPresenter : INativeCameraConnectPresenter
     {
         if (!ReferenceEquals(_navigation, navigation)) return;
         _navigation = null;
+        iOSCameraConnectFlowCoordinator? coordinator = _coordinator;
+        _coordinator = null;
         CameraConnectionViewModel? viewModel = _viewModel;
         _viewModel = null;
+
+        coordinator?.Dispose();
         if (viewModel == null) return;
         _ = CleanupViewModelAsync(viewModel);
     }
@@ -156,881 +165,172 @@ internal sealed class iOSCameraConnectNavigationController : UINavigationControl
 }
 
 /// <summary>
-/// 相机连接浮窗根控制器：单页 InsetGrouped 列表直接映射共享 <see cref="CameraConnectionViewModel"/> 页面状态。
-/// 不复制连接业务逻辑，只按页面构建表单、输入行与选择列表。
+/// 多级原生导航流协调器：维护真实 <see cref="UINavigationController"/> 压栈层级
+/// （首页 → SONY 连接方式 → 本地局域网 → 访问身份验证 → 选择照片范围），
+/// 集中管理取消令牌与原生弹窗（错误、SSH 主机指纹、非 SSH 配对等待）。
 /// </summary>
-internal sealed class iOSCameraConnectSheetController : UITableViewController
+internal sealed class iOSCameraConnectFlowCoordinator : IDisposable
 {
-    private const string BasicCellId = "CameraConnectBasicCell";
+    private static readonly ILogger Logger = AppLog.For<iOSCameraConnectFlowCoordinator>();
 
     private readonly CameraConnectionViewModel _viewModel;
-    private readonly Action _dismissed;
-    private readonly List<SectionModel> _sections = [];
-    private CancellationTokenSource _lifetimeCts = new();
+    private readonly Action _onDismissed;
+    private readonly iOSCameraConnectNavigationController _navigation;
+    private readonly CameraHomeViewController _homeController;
+    private readonly CancellationTokenSource _lifetimeCts = new();
+
     private CancellationTokenSource? _connectCts;
-    private string _lastSignature = string.Empty;
+    private CancellationTokenSource? _scopeCts;
+    private bool _awaitingScopePush;
     private bool _dismissing;
-    private bool _resourcesDisposed;
+    private bool _disposed;
 
-    private UITextField? _manualHostField;
-    private UIButton? _manualConnectButton;
-    private UITextField? _usernameField;
-    private UITextField? _passwordField;
-    private UIButton? _credentialsSubmitButton;
+    private string? _connectingSavedProfileId;
+    private bool _switchingScope;
+    private string? _openingScopeKey;
 
-    internal iOSCameraConnectSheetController(CameraConnectionViewModel viewModel, Action dismissed)
-        : base(UITableViewStyle.InsetGrouped)
+    private UIAlertController? _pairingAlert;
+    private UIAlertController? _hostKeyAlert;
+    private string? _presentedHostKeySignature;
+    private UIAlertController? _errorAlert;
+    private string? _presentedErrorMessage;
+
+    internal iOSCameraConnectFlowCoordinator(
+        CameraConnectionViewModel viewModel,
+        Action onDismissed)
     {
         _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
-        _dismissed = dismissed ?? throw new ArgumentNullException(nameof(dismissed));
+        _onDismissed = onDismissed ?? throw new ArgumentNullException(nameof(onDismissed));
+        _homeController = new CameraHomeViewController(this);
+        _navigation = new iOSCameraConnectNavigationController(_homeController, NotifyDismissed);
         _viewModel.PropertyChanged += OnViewModelPropertyChanged;
     }
 
-    public override void ViewDidLoad()
+    internal CameraConnectionViewModel ViewModel => _viewModel;
+
+    internal iOSCameraConnectNavigationController Navigation => _navigation;
+
+    internal string? ConnectingSavedProfileId => _connectingSavedProfileId;
+
+    internal bool IsSwitchingScope => _switchingScope;
+
+    internal string? OpeningScopeKey => _openingScopeKey;
+
+    internal bool IsLanConnecting
+        => _viewModel.IsBusy
+            && _connectingSavedProfileId == null
+            && !_switchingScope
+            && _viewModel.ConnectionState != CameraConnectionState.AwaitingCredentials;
+
+    internal void DismissSheet()
     {
-        base.ViewDidLoad();
-        NavigationItem.RightBarButtonItem = new UIBarButtonItem(UIBarButtonSystemItem.Close, (_, _) => DismissSheet());
-        TableView.BackgroundColor = UIColor.SystemGroupedBackground;
-        TableView.CellLayoutMarginsFollowReadableWidth = false;
-        TableView.KeyboardDismissMode = UIScrollViewKeyboardDismissMode.Interactive;
-        TableView.RowHeight = UITableView.AutomaticDimension;
-        TableView.EstimatedRowHeight = (nfloat)iOSNativeSettingsMetrics.ListRowHeight;
-        TableView.SectionHeaderHeight = UITableView.AutomaticDimension;
-        TableView.SectionFooterHeight = UITableView.AutomaticDimension;
-
-        var dismissKeyboard = new UITapGestureRecognizer(() => View?.EndEditing(true)) { CancelsTouchesInView = false };
-        dismissKeyboard.Delegate = new iOSNonControlTapDelegate();
-        TableView.AddGestureRecognizer(dismissKeyboard);
-        ReloadContent(force: true);
-    }
-
-    public override void ViewWillDisappear(bool animated)
-    {
-        View?.EndEditing(true);
-        base.ViewWillDisappear(animated);
-    }
-
-    public override void ViewDidDisappear(bool animated)
-    {
-        base.ViewDidDisappear(animated);
-        if (IsBeingDismissed || NavigationController?.IsBeingDismissed == true) _dismissed();
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing && !_resourcesDisposed)
-        {
-            _resourcesDisposed = true;
-            _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
-            CancelConnectOperation();
-            try { _lifetimeCts.Cancel(); } catch (ObjectDisposedException) { }
-            _lifetimeCts.Dispose();
-        }
-
-        base.Dispose(disposing);
-    }
-
-    public override nint NumberOfSections(UITableView tableView) => _sections.Count;
-
-    public override nint RowsInSection(UITableView tableView, nint section)
-        => section >= 0 && section < _sections.Count ? _sections[(int)section].Rows.Count : 0;
-
-    public override string? TitleForHeader(UITableView tableView, nint section)
-    {
-        if (section < 0 || section >= _sections.Count) return null;
-        string? header = _sections[(int)section].Header;
-        return string.IsNullOrWhiteSpace(header) ? null : header;
-    }
-
-    public override nfloat EstimatedHeightForHeader(UITableView tableView, nint section)
-        => section >= 0 && section < _sections.Count && !string.IsNullOrWhiteSpace(_sections[(int)section].Header)
-            ? 32
-            : 0;
-
-    public override UITableViewCell GetCell(UITableView tableView, NSIndexPath indexPath)
-    {
-        RowModel row = _sections[(int)indexPath.Section].Rows[(int)indexPath.Row];
-        if (row.CustomCell != null)
-        {
-            UITableViewCell custom = row.CustomCell();
-            custom.SelectionStyle = row.Tap != null && row.Enabled
-                ? UITableViewCellSelectionStyle.Default
-                : UITableViewCellSelectionStyle.None;
-            return custom;
-        }
-
-        var cell = tableView.DequeueReusableCell(BasicCellId)
-            ?? new UITableViewCell(UITableViewCellStyle.Default, BasicCellId);
-        ApplyBasicCell(cell, row);
-        return cell;
-    }
-
-    public override void RowSelected(UITableView tableView, NSIndexPath indexPath)
-    {
-        tableView.DeselectRow(indexPath, true);
-        if (indexPath.Section < 0 || indexPath.Section >= _sections.Count) return;
-        IReadOnlyList<RowModel> rows = _sections[(int)indexPath.Section].Rows;
-        if (indexPath.Row < 0 || indexPath.Row >= rows.Count) return;
-        RowModel row = rows[(int)indexPath.Row];
-        if (row.Enabled) row.Tap?.Invoke();
-    }
-
-    public override bool CanEditRow(UITableView tableView, NSIndexPath indexPath)
-        => GetRow(indexPath)?.Swipe != null;
-
-    public override UITableViewCellEditingStyle EditingStyleForRow(UITableView tableView, NSIndexPath indexPath)
-        => UITableViewCellEditingStyle.None;
-
-    public override UISwipeActionsConfiguration? GetTrailingSwipeActionsConfiguration(
-        UITableView tableView,
-        NSIndexPath indexPath)
-        => GetRow(indexPath)?.Swipe?.Invoke();
-
-    private RowModel? GetRow(NSIndexPath indexPath)
-    {
-        if (indexPath.Section < 0 || indexPath.Section >= _sections.Count) return null;
-        IReadOnlyList<RowModel> rows = _sections[(int)indexPath.Section].Rows;
-        return indexPath.Row >= 0 && indexPath.Row < rows.Count ? rows[(int)indexPath.Row] : null;
-    }
-
-    private void DismissSheet()
-    {
-        if (_dismissing) return;
+        if (_dismissing || _disposed) return;
         _dismissing = true;
-        View?.EndEditing(true);
-        UIViewController host = (UIViewController?)NavigationController ?? this;
-        host.DismissViewController(true, null);
+        _navigation.TopViewController?.View?.EndEditing(true);
+        _navigation.DismissViewController(true, NotifyDismissed);
     }
 
-    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    internal void NotifyDismissed()
     {
-        if (!NSThread.IsMain)
-        {
-            string? propertyName = args.PropertyName;
-            UiDispatcher.Post(() => HandleViewModelPropertyChanged(propertyName));
-            return;
-        }
-
-        HandleViewModelPropertyChanged(args.PropertyName);
+        if (_disposed) return;
+        _dismissing = true;
+        _onDismissed();
     }
 
-    private void HandleViewModelPropertyChanged(string? propertyName)
+    internal void PushSonyMode()
     {
-        if (_dismissing || IsBeingDismissed || NavigationController?.IsBeingDismissed == true) return;
-        if (propertyName == nameof(CameraConnectionViewModel.IsHandedOffToMain)
-            && _viewModel.IsHandedOffToMain)
-        {
-            DismissSheet();
-            return;
-        }
-
-        if (!IsViewLoaded) return;
-        if (!string.Equals(BuildSignature(), _lastSignature, StringComparison.Ordinal))
-        {
-            ReloadContent(force: true);
-        }
-        else
-        {
-            UpdateInlineStates();
-        }
+        if (_dismissing || _disposed) return;
+        _viewModel.OpenSonyMode();
+        _navigation.PushViewController(new SonyConnectionModeViewController(this), true);
     }
 
-    private string BuildSignature()
+    internal void PushSonyLan()
     {
-        var builder = new System.Text.StringBuilder();
-        builder.Append((int)_viewModel.Page).Append('|')
-            .Append((int)_viewModel.ConnectionState).Append('|')
-            .Append(_viewModel.IsConnected ? '1' : '0').Append('|')
-            .Append(_viewModel.IsBusy ? '1' : '0').Append('|')
-            .Append(_viewModel.ErrorMessage ?? string.Empty).Append('|');
-        CameraConnectionInfo? info = _viewModel.ConnectionInfo;
-        builder.Append(info?.ProfileId).Append(':')
-            .Append(info?.ModelName).Append(':')
-            .Append(info?.DisplayName).Append(':')
-            .Append(info?.Host).Append(':')
-            .Append(info?.IsEncrypted == true ? '1' : '0').Append('|');
-        foreach (SavedCameraProfile profile in _viewModel.SavedProfiles)
-        {
-            builder.Append(profile.ProfileId).Append(':')
-                .Append(profile.DisplayName).Append(':')
-                .Append(profile.ModelName).Append(':')
-                .Append(profile.LastHost).Append(';');
-        }
-
-        builder.Append('|');
-        foreach (CameraDiscoveredDevice device in _viewModel.DiscoveredDevices)
-        {
-            builder.Append(device.Host).Append(':')
-                .Append(device.DisplayName).Append(':')
-                .Append(device.ModelName).Append(';');
-        }
-
-        CameraHostKeyChallenge? challenge = _viewModel.PendingHostKeyChallenge;
-        builder.Append('|')
-            .Append(challenge?.ProfileId).Append(':')
-            .Append(challenge?.Sha256Fingerprint).Append(':')
-            .Append(challenge?.KeyAlgorithm).Append(':')
-            .Append(challenge?.IsChanged == true ? '1' : '0').Append(':')
-            .Append(_viewModel.IsHostKeyChanged ? '1' : '0').Append('|');
-        foreach (CameraSlotInfo slot in _viewModel.Slots)
-        {
-            builder.Append(slot.SlotId).Append(':').Append(slot.DisplayName).Append('(');
-            foreach (CameraDateBucket bucket in slot.DateBuckets)
-                builder.Append(bucket.LocalTimeMs).Append(',');
-            builder.Append(");");
-        }
-
-        builder.Append('|').Append(_viewModel.SelectedSlotId);
-        return builder.ToString();
+        if (_dismissing || _disposed) return;
+        _viewModel.OpenSonyGuide();
+        _navigation.PushViewController(new SonyLanConnectViewController(this), true);
     }
 
-    private void ReloadContent(bool force)
+    internal void ConnectHost(string? host)
     {
-        if (!IsViewLoaded) return;
-        string signature = BuildSignature();
-        if (!force && string.Equals(signature, _lastSignature, StringComparison.Ordinal))
-        {
-            UpdateInlineStates();
-            return;
-        }
-
-        _lastSignature = signature;
-        _manualHostField = null;
-        _manualConnectButton = null;
-        _usernameField = null;
-        _passwordField = null;
-        _credentialsSubmitButton = null;
-        _sections.Clear();
-        BuildSections();
-        UpdateNavigation();
-        TableView.ReloadData();
-        TableView.LayoutIfNeeded();
-        UpdateInlineStates();
-    }
-
-    private void BuildSections()
-    {
-        if (!string.IsNullOrWhiteSpace(_viewModel.ErrorMessage))
-        {
-            SectionModel errorSection = AddSection(null);
-            errorSection.Rows.Add(new RowModel
-            {
-                Title = _viewModel.ErrorMessage,
-                Symbol = "exclamationmark.triangle.fill",
-                SymbolColor = UIColor.SystemRed,
-                TitleColor = UIColor.SystemRed,
-                Enabled = false,
-            });
-        }
-
-        switch (_viewModel.Page)
-        {
-            case CameraConnectPage.Home:
-                BuildHomeSections();
-                break;
-            case CameraConnectPage.SonyGuide:
-                BuildSonyGuideSections();
-                break;
-            case CameraConnectPage.Credentials:
-                BuildCredentialsSections();
-                break;
-            case CameraConnectPage.HostKeyVerify:
-                BuildHostKeyVerifySections();
-                break;
-            case CameraConnectPage.PairingWait:
-                BuildPairingWaitSections();
-                break;
-            case CameraConnectPage.ScopeSelect:
-                BuildScopeSelectSections();
-                break;
-        }
-    }
-
-    private void BuildHomeSections()
-    {
-        if (_viewModel.IsConnected && _viewModel.ConnectionInfo is { } info)
-        {
-            SectionModel connected = AddSection(Strings.Camera.CurrentConnection);
-            string model = FirstNonEmpty(info.ModelName, info.DisplayName, info.SerialNumber, info.Host);
-            string? subtitle = string.Equals(info.Host, model, StringComparison.Ordinal) ? null : info.Host;
-            connected.Rows.Add(new RowModel
-            {
-                Title = model,
-                Subtitle = subtitle,
-                Symbol = info.IsEncrypted ? "lock.fill" : "lock.open.fill",
-                SymbolColor = info.IsEncrypted ? UIColor.SystemGreen : UIColor.SystemOrange,
-                AccessibilityValue = info.IsEncrypted ? Strings.Camera.Encrypted : Strings.Camera.Unencrypted,
-            });
-            connected.Rows.Add(BasicRow(
-                Strings.Camera.SwitchScope,
-                null,
-                "calendar",
-                () => StartOperation(ct => _viewModel.LoadSlotsAsync(ct)),
-                showDisclosure: true));
-            connected.Rows.Add(ActionRow(
-                Strings.Camera.Disconnect,
-                () => StartOperation(ct => _viewModel.DisconnectAsync(ct)),
-                UIColor.SystemRed));
-        }
-
-        if (_viewModel.SavedProfiles.Count > 0)
-        {
-            SectionModel saved = AddSection(Strings.Camera.SavedCameras);
-            foreach (SavedCameraProfile profile in _viewModel.SavedProfiles)
-            {
-                SavedCameraProfile captured = profile;
-                string title = FirstNonEmpty(captured.DisplayName, captured.ModelName, captured.LastHost);
-                string? subtitle = FirstNonEmpty(captured.ModelName, captured.LastHost);
-                if (string.Equals(subtitle, title, StringComparison.Ordinal)) subtitle = null;
-                saved.Rows.Add(BasicRow(
-                    title,
-                    subtitle,
-                    AppleSymbolNames.Menu.ConnectCamera,
-                    () => StartConnect(ct => _viewModel.ConnectSavedProfileAsync(captured, ct)),
-                    swipe: () => CreateSavedProfileSwipe(captured.ProfileId)));
-            }
-        }
-
-        SectionModel add = AddSection(Strings.Camera.AddCamera);
-        add.Rows.Add(BasicRow(
-            Strings.Camera.Sony,
-            null,
-            AppleSymbolNames.Menu.ConnectCamera,
-            _viewModel.OpenSonyGuide,
-            showDisclosure: true));
-    }
-
-    private void BuildSonyGuideSections()
-    {
-        if (_viewModel.IsBusy)
-        {
-            SectionModel busy = AddSection(null);
-            busy.Rows.Add(ActivityRow(Strings.Camera.Connecting));
-            busy.Rows.Add(ActionRow(Strings.Camera.Cancel, CancelConnect, UIColor.SystemRed));
-            return;
-        }
-
-        SectionModel steps = AddSection(null);
-        steps.Rows.Add(BasicRow(Strings.Camera.GuideWifi, null, "wifi", null));
-        steps.Rows.Add(BasicRow(Strings.Camera.GuideAuth, null, "checkmark.shield", null));
-
-        SectionModel hotspot = AddSection(null);
-        hotspot.Rows.Add(BasicRow(
-            Strings.Camera.ConnectHotspot,
-            CameraConnectionViewModel.SonyHotspotAddress,
-            "wifi",
-            () => StartConnect(ct => _viewModel.ConnectHostAsync(
-                CameraConnectionViewModel.SonyHotspotAddress, ct)),
-            showDisclosure: true));
-        hotspot.Rows.Add(CustomRow("CameraConnectManualHost", CreateManualHostCell));
-
-        if (_viewModel.DiscoveredDevices.Count > 0)
-        {
-            SectionModel discovered = AddSection(Strings.Camera.Discover);
-            foreach (CameraDiscoveredDevice device in _viewModel.DiscoveredDevices)
-            {
-                CameraDiscoveredDevice captured = device;
-                discovered.Rows.Add(BasicRow(
-                    FirstNonEmpty(captured.DisplayName, captured.ModelName, captured.Host),
-                    captured.Host,
-                    AppleSymbolNames.Menu.ConnectCamera,
-                    () => StartConnect(ct => _viewModel.ConnectHostAsync(captured.Host, ct))));
-            }
-        }
-    }
-
-    private void BuildCredentialsSections()
-    {
-        if (_viewModel.ConnectionState == CameraConnectionState.Connecting)
-        {
-            SectionModel connecting = AddSection(null);
-            connecting.Rows.Add(ActivityRow(Strings.Camera.Connecting));
-        }
-
-        SectionModel form = AddSection(Strings.Camera.Credentials);
-        form.Rows.Add(CustomRow("CameraConnectUsername", () => CreateCredentialsFieldCell(password: false)));
-        form.Rows.Add(CustomRow("CameraConnectPassword", () => CreateCredentialsFieldCell(password: true)));
-        form.Rows.Add(CustomRow("CameraConnectCredentialsSubmit", CreateCredentialsSubmitCell));
-    }
-
-    private void BuildHostKeyVerifySections()
-    {
-        CameraHostKeyChallenge? challenge = _viewModel.PendingHostKeyChallenge;
-        if (challenge is null)
-        {
-            SectionModel waiting = AddSection(Strings.Camera.HostKey);
-            waiting.Rows.Add(ActivityRow(Strings.Camera.Connecting));
-            waiting.Rows.Add(ActionRow(Strings.Camera.Cancel, CancelConnect, UIColor.SystemRed));
-            return;
-        }
-
-        if (_viewModel.IsHostKeyChanged)
-        {
-            SectionModel changed = AddSection(null);
-            changed.Rows.Add(new RowModel
-            {
-                Title = Strings.Camera.HostKeyChanged,
-                Symbol = "exclamationmark.triangle.fill",
-                SymbolColor = UIColor.SystemOrange,
-                TitleColor = UIColor.SystemOrange,
-                Enabled = false,
-            });
-        }
-
-        SectionModel verify = AddSection(Strings.Camera.HostKey);
-        verify.Rows.Add(CustomRow("CameraConnectHostKey", () => CreateHostKeyCell(challenge)));
-        verify.Rows.Add(ActionRow(
-            Strings.Camera.Trust,
-            () => StartOperation(ct => _viewModel.ResolveHostKeyAsync(true, ct)),
-            UIColor.SystemBlue));
-        verify.Rows.Add(ActionRow(
-            Strings.Camera.Cancel,
-            () => StartOperation(ct => _viewModel.ResolveHostKeyAsync(false, ct)),
-            UIColor.SystemRed));
-    }
-
-    private void BuildPairingWaitSections()
-    {
-        SectionModel waiting = AddSection(null);
-        string text = _viewModel.ConnectionState == CameraConnectionState.AwaitingPairingApproval
-            ? Strings.Camera.Pairing
-            : Strings.Camera.Connecting;
-        waiting.Rows.Add(ActivityRow(text));
-        waiting.Rows.Add(ActionRow(Strings.Camera.Cancel, CancelConnect, UIColor.SystemRed));
-    }
-
-    private void BuildScopeSelectSections()
-    {
-        if (_viewModel.HasMultipleSlots)
-        {
-            SectionModel slots = AddSection(Strings.Camera.Slots);
-            slots.Rows.Add(CustomRow("CameraConnectSlots", CreateSlotSegmentedCell));
-        }
-
-        SectionModel dates = AddSection(Strings.Camera.Dates);
-        if (_viewModel.IsBusy)
-        {
-            dates.Rows.Add(ActivityRow(Strings.Camera.Connecting));
-        }
-
-        if (_viewModel.SelectedSlot is null || _viewModel.DateBuckets.Count == 0)
-        {
-            dates.Rows.Add(new RowModel
-            {
-                Title = Strings.Camera.EmptySlot,
-                Symbol = "photo.on.rectangle",
-                SymbolColor = UIColor.TertiaryLabel,
-                TitleColor = UIColor.SecondaryLabel,
-                Enabled = false,
-                Centered = true,
-            });
-            return;
-        }
-
-        dates.Rows.Add(BasicRow(
-            Strings.Camera.AllPhotos,
-            null,
-            "photo.on.rectangle",
-            () => OpenScope(null),
-            enabled: !_viewModel.IsBusy));
-        foreach (CameraDateBucket bucket in _viewModel.DateBuckets
-                     .OrderByDescending(candidate => candidate.LocalTimeMs))
-        {
-            CameraDateBucket captured = bucket;
-            dates.Rows.Add(BasicRow(
-                captured.LocalWallClock.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                null,
-                "calendar",
-                () => OpenScope(captured),
-                enabled: !_viewModel.IsBusy));
-        }
-    }
-
-    private void UpdateNavigation()
-    {
-        Title = _viewModel.Page switch
-        {
-            CameraConnectPage.Home => Strings.Camera.Title,
-            CameraConnectPage.SonyGuide => Strings.Camera.Sony,
-            CameraConnectPage.Credentials => Strings.Camera.Credentials,
-            CameraConnectPage.HostKeyVerify => Strings.Camera.HostKey,
-            CameraConnectPage.PairingWait => Strings.Camera.Pairing,
-            CameraConnectPage.ScopeSelect => Strings.Camera.SelectScope,
-            _ => Strings.Camera.Title,
-        };
-        if (_viewModel.Page == CameraConnectPage.SonyGuide)
-        {
-            NavigationItem.LeftBarButtonItem = new UIBarButtonItem(
-                Strings.Camera.Back,
-                UIBarButtonItemStyle.Plain,
-                (_, _) =>
-                {
-                    CancelConnectOperation();
-                    _viewModel.BackToHome();
-                });
-        }
-        else
-        {
-            NavigationItem.LeftBarButtonItem = null;
-        }
-    }
-
-    private void UpdateInlineStates()
-    {
-        if (_manualConnectButton != null) _manualConnectButton.Enabled = _viewModel.CanConnect;
-        if (_credentialsSubmitButton != null) _credentialsSubmitButton.Enabled = _viewModel.CanSubmitCredentials;
-        if (_manualHostField != null && !_manualHostField.IsFirstResponder
-            && !string.Equals(_manualHostField.Text, _viewModel.HostAddress, StringComparison.Ordinal))
-        {
-            _manualHostField.Text = _viewModel.HostAddress;
-        }
-
-        if (_usernameField != null && !_usernameField.IsFirstResponder
-            && !string.Equals(_usernameField.Text, _viewModel.SshUsername, StringComparison.Ordinal))
-        {
-            _usernameField.Text = _viewModel.SshUsername;
-        }
-
-        if (_passwordField != null && !_passwordField.IsFirstResponder
-            && !string.Equals(_passwordField.Text, _viewModel.SshPassword, StringComparison.Ordinal))
-        {
-            _passwordField.Text = _viewModel.SshPassword;
-        }
-    }
-
-    private SectionModel AddSection(string? header)
-    {
-        var section = new SectionModel(header);
-        _sections.Add(section);
-        return section;
-    }
-
-    private static RowModel BasicRow(
-        string title,
-        string? subtitle,
-        string? symbol,
-        Action? tap,
-        bool enabled = true,
-        bool showDisclosure = false,
-        Func<UISwipeActionsConfiguration?>? swipe = null)
-        => new()
-        {
-            Title = title,
-            Subtitle = subtitle,
-            Symbol = symbol,
-            Enabled = enabled,
-            ShowDisclosure = showDisclosure,
-            Tap = tap,
-            Swipe = swipe,
-        };
-
-    private static RowModel ActionRow(string title, Action tap, UIColor color)
-        => new()
-        {
-            Title = title,
-            TitleColor = color,
-            Centered = true,
-            Tap = tap,
-        };
-
-    private static RowModel ActivityRow(string text)
-        => new()
-        {
-            CustomCell = () => CreateActivityCell(text),
-            Enabled = false,
-        };
-
-    private static RowModel CustomRow(string cellId, Func<UITableViewCell> factory)
-        => new()
-        {
-            CustomCell = factory,
-            CellIdentifier = cellId,
-        };
-
-    private static void ApplyBasicCell(UITableViewCell cell, RowModel row)
-    {
-        var configuration = UIListContentConfiguration.SubtitleCellConfiguration;
-        configuration.Text = row.Title ?? string.Empty;
-        configuration.TextProperties.Color = row.TitleColor ?? (row.Enabled ? UIColor.Label : UIColor.TertiaryLabel);
-        configuration.TextProperties.NumberOfLines = 0;
-        if (row.Centered) configuration.TextProperties.Alignment = UIListContentTextAlignment.Center;
-        if (!string.IsNullOrWhiteSpace(row.Subtitle))
-        {
-            configuration.SecondaryText = row.Subtitle;
-            configuration.SecondaryTextProperties.Color = UIColor.SecondaryLabel;
-            configuration.SecondaryTextProperties.NumberOfLines = 0;
-        }
-
-        if (!string.IsNullOrWhiteSpace(row.Symbol))
-        {
-            configuration.Image = iOSSymbols.Symbol(row.Symbol, 18);
-            configuration.ImageProperties.TintColor = row.Enabled
-                ? row.SymbolColor ?? row.TitleColor ?? UIColor.SecondaryLabel
-                : UIColor.TertiaryLabel;
-        }
-        else
-        {
-            configuration.Image = null;
-            configuration.ImageToTextPadding = 0;
-        }
-
-        cell.ContentConfiguration = configuration;
-        cell.AccessibilityValue = row.AccessibilityValue ?? string.Empty;
-        cell.Accessory = row.ShowDisclosure && row.Enabled && row.Tap != null
-            ? UITableViewCellAccessory.DisclosureIndicator
-            : UITableViewCellAccessory.None;
-        cell.SelectionStyle = row.Tap != null && row.Enabled
-            ? UITableViewCellSelectionStyle.Default
-            : UITableViewCellSelectionStyle.None;
-        if (row.Enabled) cell.AccessibilityTraits &= ~UIAccessibilityTrait.NotEnabled;
-        else cell.AccessibilityTraits |= UIAccessibilityTrait.NotEnabled;
-    }
-
-    private static UITableViewCell CreateActivityCell(string text)
-    {
-        var cell = new UITableViewCell(UITableViewCellStyle.Default, null);
-        var spinner = new UIActivityIndicatorView(UIActivityIndicatorViewStyle.Medium)
-        {
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        spinner.StartAnimating();
-        var label = new UILabel
-        {
-            Text = text,
-            Font = UIFont.PreferredBody!,
-            AdjustsFontForContentSizeCategory = true,
-            TextColor = UIColor.Label,
-            Lines = 0,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        var stack = new UIStackView([spinner, label])
-        {
-            Axis = UILayoutConstraintAxis.Horizontal,
-            Alignment = UIStackViewAlignment.Center,
-            Spacing = 12,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        cell.ContentView.AddSubview(stack);
-        NSLayoutConstraint.ActivateConstraints(
-        [
-            stack.LeadingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.LeadingAnchor),
-            stack.TrailingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TrailingAnchor),
-            stack.TopAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TopAnchor),
-            stack.BottomAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.BottomAnchor),
-        ]);
-        return cell;
-    }
-
-    private UITableViewCell CreateManualHostCell()
-    {
-        var cell = new UITableViewCell(UITableViewCellStyle.Default, null);
-        var field = new UITextField
-        {
-            Placeholder = Strings.Camera.ManualHost,
-            Text = _viewModel.HostAddress,
-            Font = UIFont.PreferredBody!,
-            AdjustsFontForContentSizeCategory = true,
-            AutocorrectionType = UITextAutocorrectionType.No,
-            AutocapitalizationType = UITextAutocapitalizationType.None,
-            KeyboardType = UIKeyboardType.NumbersAndPunctuation,
-            ClearButtonMode = UITextFieldViewMode.WhileEditing,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        field.EditingChanged += (_, _) => _viewModel.HostAddress = field.Text ?? string.Empty;
-        field.EditingDidEndOnExit += (_, _) =>
-        {
-            if (_viewModel.CanConnect) ConnectFromManualField(field.Text);
-        };
-
-        var button = new UIButton(UIButtonType.System);
-        button.SetTitle(Strings.Camera.Connect, UIControlState.Normal);
-        button.TitleLabel.Font = UIFont.PreferredBody!;
-        button.SetContentHuggingPriority((float)UILayoutPriority.Required, UILayoutConstraintAxis.Horizontal);
-        button.SetContentCompressionResistancePriority((float)UILayoutPriority.Required, UILayoutConstraintAxis.Horizontal);
-        button.Enabled = _viewModel.CanConnect;
-        button.TouchUpInside += (_, _) => ConnectFromManualField(field.Text);
-
-        var stack = new UIStackView([field, button])
-        {
-            Axis = UILayoutConstraintAxis.Horizontal,
-            Alignment = UIStackViewAlignment.Center,
-            Spacing = 12,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        cell.ContentView.AddSubview(stack);
-        NSLayoutConstraint.ActivateConstraints(
-        [
-            stack.LeadingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.LeadingAnchor),
-            stack.TrailingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TrailingAnchor),
-            stack.TopAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TopAnchor),
-            stack.BottomAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.BottomAnchor),
-            cell.ContentView.HeightAnchor.ConstraintGreaterThanOrEqualTo(44),
-        ]);
-        _manualHostField = field;
-        _manualConnectButton = button;
-        return cell;
-    }
-
-    private void ConnectFromManualField(string? host)
-    {
-        View?.EndEditing(true);
+        if (_dismissing || _disposed) return;
         string? normalized = string.IsNullOrWhiteSpace(host) ? null : host.Trim();
+        _connectingSavedProfileId = null;
+        _switchingScope = false;
+        _awaitingScopePush = true;
         StartConnect(ct => _viewModel.ConnectHostAsync(normalized, ct));
     }
 
-    private UITableViewCell CreateCredentialsFieldCell(bool password)
+    internal void ConnectSavedProfile(SavedCameraProfile profile)
     {
-        var cell = new UITableViewCell(UITableViewCellStyle.Default, null);
-        var field = new UITextField
+        if (_dismissing || _disposed) return;
+        _connectingSavedProfileId = profile.ProfileId;
+        _switchingScope = false;
+        _awaitingScopePush = true;
+        RefreshVisibleControllers();
+        StartConnect(ct => _viewModel.ConnectSavedProfileAsync(profile, ct));
+    }
+
+    internal void SwitchScopeFromHome()
+    {
+        if (_dismissing || _disposed) return;
+        _connectingSavedProfileId = null;
+        _switchingScope = true;
+        _awaitingScopePush = true;
+        RefreshVisibleControllers();
+        StartConnect(async ct =>
         {
-            Placeholder = password ? Strings.Camera.Password : Strings.Camera.Username,
-            Text = password ? _viewModel.SshPassword : _viewModel.SshUsername,
-            Font = UIFont.PreferredBody!,
-            AdjustsFontForContentSizeCategory = true,
-            AutocorrectionType = UITextAutocorrectionType.No,
-            AutocapitalizationType = UITextAutocapitalizationType.None,
-            SecureTextEntry = password,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        if (password)
+            try
+            {
+                await _viewModel.LoadSlotsAsync(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                UiDispatcher.Post(() =>
+                {
+                    _switchingScope = false;
+                    SyncFlow();
+                });
+            }
+        });
+    }
+
+    internal void DisconnectFromHome()
+    {
+        if (_dismissing || _disposed) return;
+        CancelActiveConnect();
+        _awaitingScopePush = false;
+        StartDetached(ct => _viewModel.DisconnectAsync(ct));
+    }
+
+    internal void SubmitCredentials()
+    {
+        if (_dismissing || _disposed) return;
+        _awaitingScopePush = true;
+        if (_viewModel.ConnectionState == CameraConnectionState.AwaitingCredentials)
         {
-            field.EditingChanged += (_, _) => _viewModel.SshPassword = field.Text ?? string.Empty;
-            _passwordField = field;
+            StartDetached(ct => _viewModel.SubmitSshCredentialsAsync(ct));
         }
         else
         {
-            field.EditingChanged += (_, _) => _viewModel.SshUsername = field.Text ?? string.Empty;
-            _usernameField = field;
+            StartConnect(ct => _viewModel.SubmitSshCredentialsAsync(ct));
         }
-
-        cell.ContentView.AddSubview(field);
-        NSLayoutConstraint.ActivateConstraints(
-        [
-            field.LeadingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.LeadingAnchor),
-            field.TrailingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TrailingAnchor),
-            field.TopAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TopAnchor),
-            field.BottomAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.BottomAnchor),
-            cell.ContentView.HeightAnchor.ConstraintGreaterThanOrEqualTo(44),
-        ]);
-        return cell;
     }
 
-    private UITableViewCell CreateCredentialsSubmitCell()
+    internal void OpenScope(CameraDateBucket? bucket, string scopeKey)
     {
-        var cell = new UITableViewCell(UITableViewCellStyle.Default, null);
-        var button = new UIButton(UIButtonType.System);
-        button.SetTitle(Strings.Camera.Connect, UIControlState.Normal);
-        button.TitleLabel.Font = UIFont.PreferredBody!;
-        button.Enabled = _viewModel.CanSubmitCredentials;
-        button.TranslatesAutoresizingMaskIntoConstraints = false;
-        button.TouchUpInside += (_, _) =>
-        {
-            View?.EndEditing(true);
-            StartOperation(ct => _viewModel.SubmitSshCredentialsAsync(ct));
-        };
-        cell.ContentView.AddSubview(button);
-        NSLayoutConstraint.ActivateConstraints(
-        [
-            button.CenterXAnchor.ConstraintEqualTo(cell.ContentView.CenterXAnchor),
-            button.TopAnchor.ConstraintEqualTo(cell.ContentView.TopAnchor, 10),
-            button.BottomAnchor.ConstraintEqualTo(cell.ContentView.BottomAnchor, -10),
-            cell.ContentView.HeightAnchor.ConstraintGreaterThanOrEqualTo(44),
-        ]);
-        _credentialsSubmitButton = button;
-        return cell;
+        if (_dismissing || _disposed || _openingScopeKey != null) return;
+        CancelScopeOpen();
+        _openingScopeKey = scopeKey;
+        RefreshVisibleControllers();
+        CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+        _scopeCts = cts;
+        _ = ExecuteScopeOpenAsync(bucket, cts);
     }
 
-    private static UITableViewCell CreateHostKeyCell(CameraHostKeyChallenge challenge)
+    internal void DeleteSavedProfile(string profileId, Action<bool> completion)
     {
-        var cell = new UITableViewCell(UITableViewCellStyle.Default, null);
-        var caption = new UILabel
-        {
-            Text = "SHA-256",
-            Font = UIFont.PreferredFootnote!,
-            TextColor = UIColor.SecondaryLabel,
-            TextAlignment = UITextAlignment.Center,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        var fingerprint = new UILabel
-        {
-            Text = challenge.Sha256Fingerprint,
-            Font = UIFont.GetMonospacedSystemFont(15, UIFontWeight.Medium) ?? UIFont.SystemFontOfSize(15)!,
-            AdjustsFontForContentSizeCategory = true,
-            TextColor = UIColor.Label,
-            Lines = 0,
-            LineBreakMode = UILineBreakMode.CharacterWrap,
-            TextAlignment = UITextAlignment.Center,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        var stack = new UIStackView([caption, fingerprint])
-        {
-            Axis = UILayoutConstraintAxis.Vertical,
-            Alignment = UIStackViewAlignment.Fill,
-            Spacing = 6,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        cell.ContentView.AddSubview(stack);
-        NSLayoutConstraint.ActivateConstraints(
-        [
-            stack.LeadingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.LeadingAnchor),
-            stack.TrailingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TrailingAnchor),
-            stack.TopAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TopAnchor, 6),
-            stack.BottomAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.BottomAnchor, -6),
-        ]);
-        return cell;
-    }
-
-    private UITableViewCell CreateSlotSegmentedCell()
-    {
-        var cell = new UITableViewCell(UITableViewCellStyle.Default, null);
-        IReadOnlyList<CameraSlotInfo> slots = _viewModel.Slots;
-        var titles = new string[slots.Count];
-        int selectedIndex = 0;
-        for (int index = 0; index < slots.Count; index++)
-        {
-            CameraSlotInfo slot = slots[index];
-            titles[index] = string.IsNullOrWhiteSpace(slot.DisplayName)
-                ? Strings.Camera.Slot((int)slot.SlotId)
-                : slot.DisplayName;
-            if (_viewModel.SelectedSlotId == slot.SlotId) selectedIndex = index;
-        }
-
-        var control = new UISegmentedControl(titles)
-        {
-            SelectedSegment = selectedIndex,
-            Enabled = !_viewModel.IsBusy,
-            TranslatesAutoresizingMaskIntoConstraints = false,
-        };
-        control.ValueChanged += (_, _) =>
-        {
-            int index = (int)control.SelectedSegment;
-            if (index >= 0 && index < slots.Count) _viewModel.SelectSlot(slots[index].SlotId);
-        };
-        cell.ContentView.AddSubview(control);
-        NSLayoutConstraint.ActivateConstraints(
-        [
-            control.LeadingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.LeadingAnchor),
-            control.TrailingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TrailingAnchor),
-            control.TopAnchor.ConstraintEqualTo(cell.ContentView.TopAnchor, 10),
-            control.BottomAnchor.ConstraintEqualTo(cell.ContentView.BottomAnchor, -10),
-        ]);
-        return cell;
-    }
-
-    private UISwipeActionsConfiguration CreateSavedProfileSwipe(string profileId)
-    {
-        UIContextualAction action = UIContextualAction.FromContextualActionStyle(
-            UIContextualActionStyle.Destructive,
-            Strings.Camera.Delete,
-            (_, _, completion) => DeleteSavedProfile(profileId, completed => completion(completed)));
-        UISwipeActionsConfiguration configuration = UISwipeActionsConfiguration.FromActions([action]);
-        configuration.PerformsFirstActionWithFullSwipe = false;
-        return configuration;
-    }
-
-    private void DeleteSavedProfile(string profileId, Action<bool> completion)
-    {
-        if (_dismissing)
+        if (_dismissing || _disposed)
         {
             completion(false);
             return;
@@ -1038,6 +338,160 @@ internal sealed class iOSCameraConnectSheetController : UITableViewController
 
         CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
         _ = DeleteSavedProfileCoreAsync(profileId, cts, completion);
+    }
+
+    internal void OnLanPopped()
+    {
+        CancelActiveConnect();
+        _awaitingScopePush = false;
+        _viewModel.ClearError();
+    }
+
+    internal void OnCredentialsPopped()
+    {
+        CancelActiveConnect();
+        _awaitingScopePush = false;
+        _viewModel.ClearError();
+    }
+
+    internal void OnScopePopped()
+    {
+        CancelScopeOpen();
+        _awaitingScopePush = false;
+    }
+
+    internal void CancelActiveConnect()
+    {
+        CancellationTokenSource? previous = _connectCts;
+        _connectCts = null;
+        _connectingSavedProfileId = null;
+        _switchingScope = false;
+        if (previous != null)
+        {
+            try { previous.Cancel(); } catch (ObjectDisposedException) { }
+        }
+
+        DismissPairingAlertIfNeeded();
+        RefreshVisibleControllers();
+    }
+
+    private void CancelScopeOpen()
+    {
+        CancellationTokenSource? previous = _scopeCts;
+        _scopeCts = null;
+        _openingScopeKey = null;
+        if (previous != null)
+        {
+            try { previous.Cancel(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private void StartConnect(Func<CancellationToken, Task> operation)
+    {
+        CancelActiveConnectCore(keepIndicators: true);
+        CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+        _connectCts = cts;
+        _ = ExecuteConnectAsync(operation, cts);
+    }
+
+    private void CancelActiveConnectCore(bool keepIndicators)
+    {
+        CancellationTokenSource? previous = _connectCts;
+        _connectCts = null;
+        if (!keepIndicators)
+        {
+            _connectingSavedProfileId = null;
+            _switchingScope = false;
+        }
+
+        if (previous != null)
+        {
+            try { previous.Cancel(); } catch (ObjectDisposedException) { }
+        }
+    }
+
+    private void StartDetached(Func<CancellationToken, Task> operation)
+    {
+        CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
+        _ = ExecuteDetachedAsync(operation, cts);
+    }
+
+    private async Task ExecuteConnectAsync(Func<CancellationToken, Task> operation, CancellationTokenSource cts)
+    {
+        try
+        {
+            await operation(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            Logger.LogWarning(exception, "[Camera] 连接相机操作异常");
+        }
+        finally
+        {
+            UiDispatcher.Post(() =>
+            {
+                if (ReferenceEquals(_connectCts, cts))
+                {
+                    _connectCts = null;
+                    _connectingSavedProfileId = null;
+                    _switchingScope = false;
+                }
+
+                cts.Dispose();
+                if (!_disposed && !_dismissing) SyncFlow();
+            });
+        }
+    }
+
+    private async Task ExecuteDetachedAsync(Func<CancellationToken, Task> operation, CancellationTokenSource cts)
+    {
+        try
+        {
+            await operation(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            Logger.LogWarning(exception, "[Camera] 相机浮窗操作异常");
+        }
+        finally
+        {
+            cts.Dispose();
+        }
+    }
+
+    private async Task ExecuteScopeOpenAsync(CameraDateBucket? bucket, CancellationTokenSource cts)
+    {
+        try
+        {
+            await _viewModel.OpenScopeAsync(bucket, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception)
+        {
+            Logger.LogWarning(exception, "[Camera] 打开照片范围失败");
+        }
+        finally
+        {
+            UiDispatcher.Post(() =>
+            {
+                if (ReferenceEquals(_scopeCts, cts))
+                {
+                    _scopeCts = null;
+                    _openingScopeKey = null;
+                }
+
+                cts.Dispose();
+                if (!_disposed && !_dismissing) SyncFlow();
+            });
+        }
     }
 
     private async Task DeleteSavedProfileCoreAsync(
@@ -1050,8 +504,8 @@ internal sealed class iOSCameraConnectSheetController : UITableViewController
             await _viewModel.DeleteSavedProfileAsync(profileId, cts.Token).ConfigureAwait(false);
             await UiDispatcher.InvokeAsync(() =>
             {
-                ReloadContent(force: true);
-                completion(false);
+                RefreshVisibleControllers();
+                completion(true);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -1060,7 +514,7 @@ internal sealed class iOSCameraConnectSheetController : UITableViewController
         }
         catch (Exception exception)
         {
-            AppLog.For<iOSCameraConnectSheetController>().LogWarning(exception, "[Camera] 删除已保存相机失败");
+            Logger.LogWarning(exception, "[Camera] 删除已保存相机失败");
             await UiDispatcher.InvokeAsync(() => completion(false)).ConfigureAwait(false);
         }
         finally
@@ -1069,65 +523,1184 @@ internal sealed class iOSCameraConnectSheetController : UITableViewController
         }
     }
 
-    private void OpenScope(CameraDateBucket? bucket)
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
-        StartOperation(ct => _viewModel.OpenScopeAsync(bucket, ct));
-    }
-
-    private void CancelConnect()
-    {
-        CancelConnectOperation();
-        _viewModel.BackToHome();
-    }
-
-    private void StartConnect(Func<CancellationToken, Task> connect)
-    {
-        if (_dismissing) return;
-        CancelConnectOperation();
-        CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
-        _connectCts = cts;
-        _ = ExecuteOperationAsync(connect, cts, isConnect: true);
-    }
-
-    private void StartOperation(Func<CancellationToken, Task> operation)
-    {
-        if (_dismissing) return;
-        CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(_lifetimeCts.Token);
-        _ = ExecuteOperationAsync(operation, cts, isConnect: false);
-    }
-
-    private async Task ExecuteOperationAsync(
-        Func<CancellationToken, Task> operation,
-        CancellationTokenSource cts,
-        bool isConnect)
-    {
-        try
+        if (_disposed) return;
+        if (!NSThread.IsMain)
         {
-            await operation(cts.Token).ConfigureAwait(false);
+            UiDispatcher.Post(SyncFlow);
+            return;
         }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception exception)
-        {
-            AppLog.For<iOSCameraConnectSheetController>().LogWarning(exception, "[Camera] 浮窗操作失败");
-        }
-        finally
-        {
-            if (isConnect && ReferenceEquals(_connectCts, cts)) _connectCts = null;
-            cts.Dispose();
-        }
+
+        SyncFlow();
     }
 
-    private void CancelConnectOperation()
+    private void SyncFlow()
     {
-        CancellationTokenSource? previous = _connectCts;
-        _connectCts = null;
-        if (previous == null) return;
-        try { previous.Cancel(); } catch (ObjectDisposedException) { }
+        if (_disposed || _dismissing) return;
+
+        if (_viewModel.IsHandedOffToMain)
+        {
+            DismissSheet();
+            return;
+        }
+
+        // 1. 瞬态配对等待弹窗（仅非 SSH 明文模式要求相机屏幕确认时触发）
+        if (_viewModel.ConnectionState == CameraConnectionState.AwaitingPairingApproval)
+        {
+            PresentPairingAlertIfNeeded();
+        }
+        else
+        {
+            DismissPairingAlertIfNeeded();
+        }
+
+        // 2. 自动推进多级导航栈
+        if (_viewModel.ConnectionState == CameraConnectionState.AwaitingCredentials)
+        {
+            EnsureCredentialsPushed();
+        }
+        else if (_awaitingScopePush
+            && _viewModel.IsConnected
+            && !_viewModel.IsBusy
+            && !_switchingScope
+            && _viewModel.Page == CameraConnectPage.ScopeSelect)
+        {
+            _awaitingScopePush = false;
+            _connectingSavedProfileId = null;
+            EnsureScopeSelectPushed();
+        }
+
+        // 3. SSH 主机密钥指纹确认弹窗（首次连接或指纹变更）
+        if (_viewModel.ConnectionState == CameraConnectionState.AwaitingHostKeyTrust
+            && _viewModel.PendingHostKeyChallenge is { } challenge)
+        {
+            PresentHostKeyAlertIfNeeded(challenge);
+        }
+
+        // 4. 所有错误一律使用原生弹窗
+        if (!string.IsNullOrWhiteSpace(_viewModel.ErrorMessage))
+        {
+            _awaitingScopePush = false;
+            _connectingSavedProfileId = null;
+            _switchingScope = false;
+            PresentErrorAlertIfNeeded(_viewModel.ErrorMessage);
+        }
+
+        RefreshVisibleControllers();
     }
 
-    private static string FirstNonEmpty(params string?[] candidates)
+    private void EnsureCredentialsPushed()
+    {
+        if (_navigation.ViewControllers?.Any(vc => vc is SonyCredentialsViewController) == true)
+            return;
+        _navigation.TopViewController?.View?.EndEditing(true);
+        _navigation.PushViewController(new SonyCredentialsViewController(this), true);
+    }
+
+    private void EnsureScopeSelectPushed()
+    {
+        if (_navigation.ViewControllers?.Any(vc => vc is CameraScopeSelectViewController) == true)
+            return;
+        _navigation.TopViewController?.View?.EndEditing(true);
+        _navigation.PushViewController(new CameraScopeSelectViewController(this), true);
+    }
+
+    private void RefreshVisibleControllers()
+    {
+        UIViewController[]? controllers = _navigation.ViewControllers;
+        if (controllers == null) return;
+        foreach (UIViewController controller in controllers)
+        {
+            if (controller is ICameraConnectScreen screen) screen.RefreshFromState();
+        }
+    }
+
+    private void PresentPairingAlertIfNeeded()
+    {
+        if (_pairingAlert != null || _hostKeyAlert != null || _errorAlert != null) return;
+        var alert = UIAlertController.Create(
+            Strings.Camera.Title,
+            Strings.Camera.Pairing,
+            UIAlertControllerStyle.Alert);
+        alert.OverrideUserInterfaceStyle = UIUserInterfaceStyle.Dark;
+        alert.AddAction(UIAlertAction.Create(
+            Strings.Camera.Cancel,
+            UIAlertActionStyle.Cancel,
+            _ =>
+            {
+                _pairingAlert = null;
+                CancelActiveConnect();
+            }));
+        _pairingAlert = alert;
+        PresentAlertOnTop(alert);
+    }
+
+    private void DismissPairingAlertIfNeeded(Action? afterDismiss = null)
+    {
+        UIAlertController? alert = _pairingAlert;
+        if (alert == null)
+        {
+            afterDismiss?.Invoke();
+            return;
+        }
+
+        _pairingAlert = null;
+        if (alert.PresentingViewController != null)
+        {
+            alert.DismissViewController(true, afterDismiss);
+        }
+        else
+        {
+            afterDismiss?.Invoke();
+        }
+    }
+
+    private void PresentHostKeyAlertIfNeeded(CameraHostKeyChallenge challenge)
+    {
+        string signature = $"{challenge.ProfileId}:{challenge.Sha256Fingerprint}:{challenge.IsChanged}";
+        if (_hostKeyAlert != null && string.Equals(_presentedHostKeySignature, signature, StringComparison.Ordinal))
+            return;
+
+        _presentedHostKeySignature = signature;
+        void Show()
+        {
+            if (_disposed || _dismissing || _hostKeyAlert != null) return;
+            string title = challenge.IsChanged ? Strings.Camera.HostKeyChanged : Strings.Camera.HostKey;
+            string message = $"SHA-256\n{challenge.Sha256Fingerprint}";
+            var alert = UIAlertController.Create(title, message, UIAlertControllerStyle.Alert);
+            alert.OverrideUserInterfaceStyle = UIUserInterfaceStyle.Dark;
+            alert.AddAction(UIAlertAction.Create(
+                Strings.Camera.Cancel,
+                UIAlertActionStyle.Cancel,
+                _ =>
+                {
+                    _hostKeyAlert = null;
+                    _presentedHostKeySignature = null;
+                    _awaitingScopePush = false;
+                    StartDetached(async ct =>
+                    {
+                        await _viewModel.ResolveHostKeyAsync(false, ct).ConfigureAwait(false);
+                        UiDispatcher.Post(CancelActiveConnect);
+                    });
+                }));
+            alert.AddAction(UIAlertAction.Create(
+                Strings.Camera.Trust,
+                challenge.IsChanged ? UIAlertActionStyle.Destructive : UIAlertActionStyle.Default,
+                _ =>
+                {
+                    _hostKeyAlert = null;
+                    _presentedHostKeySignature = null;
+                    StartDetached(ct => _viewModel.ResolveHostKeyAsync(true, ct));
+                }));
+            _hostKeyAlert = alert;
+            PresentAlertOnTop(alert);
+        }
+
+        DismissPairingAlertIfNeeded(Show);
+    }
+
+    private void PresentErrorAlertIfNeeded(string message)
+    {
+        if (_errorAlert != null && string.Equals(_presentedErrorMessage, message, StringComparison.Ordinal))
+            return;
+        if (_hostKeyAlert != null) return;
+
+        _presentedErrorMessage = message;
+        void Show()
+        {
+            if (_disposed || _dismissing || _errorAlert != null) return;
+            var alert = UIAlertController.Create(
+                Strings.Camera.ConnectFailed,
+                message,
+                UIAlertControllerStyle.Alert);
+            alert.OverrideUserInterfaceStyle = UIUserInterfaceStyle.Dark;
+            alert.AddAction(UIAlertAction.Create(
+                Strings.Camera.Ok,
+                UIAlertActionStyle.Default,
+                _ =>
+                {
+                    _errorAlert = null;
+                    _presentedErrorMessage = null;
+                    _viewModel.ClearError();
+                    RefreshVisibleControllers();
+                }));
+            _errorAlert = alert;
+            PresentAlertOnTop(alert);
+        }
+
+        DismissPairingAlertIfNeeded(Show);
+    }
+
+    private void PresentAlertOnTop(UIAlertController alert)
+    {
+        UIViewController presenter = _navigation.PresentedViewController ?? _navigation;
+        if (presenter is UIAlertController) return;
+        presenter.PresentViewController(alert, true, null);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        CancelActiveConnectCore(keepIndicators: false);
+        CancelScopeOpen();
+        try { _lifetimeCts.Cancel(); } catch (ObjectDisposedException) { }
+        _lifetimeCts.Dispose();
+    }
+}
+
+/// <summary>多级导航栈内的子页面刷新契约。</summary>
+internal interface ICameraConnectScreen
+{
+    void RefreshFromState();
+}
+
+/// <summary>Level 1 · 连接相机首页（当前连接、已保存相机、添加相机品牌入口）。</summary>
+internal sealed class CameraHomeViewController : UITableViewController, ICameraConnectScreen
+{
+    private const string BasicCellId = "CameraHomeBasicCell";
+
+    private readonly iOSCameraConnectFlowCoordinator _flow;
+    private readonly List<SectionData> _sections = [];
+    private string _lastSignature = string.Empty;
+
+    internal CameraHomeViewController(iOSCameraConnectFlowCoordinator flow)
+        : base(UITableViewStyle.InsetGrouped)
+    {
+        _flow = flow;
+    }
+
+    public override void ViewDidLoad()
+    {
+        base.ViewDidLoad();
+        Title = Strings.Camera.Title;
+        NavigationItem.RightBarButtonItem = iOSCameraSheetUi.CreateCloseButton(_flow.DismissSheet);
+        iOSCameraSheetUi.ConfigureInsetGroupedTable(TableView);
+        RefreshFromState();
+    }
+
+    public override void ViewWillAppear(bool animated)
+    {
+        base.ViewWillAppear(animated);
+        RefreshFromState();
+    }
+
+    public override void ViewDidDisappear(bool animated)
+    {
+        base.ViewDidDisappear(animated);
+        if (IsBeingDismissed || NavigationController?.IsBeingDismissed == true)
+            _flow.NotifyDismissed();
+    }
+
+    public void RefreshFromState()
+    {
+        if (!IsViewLoaded) return;
+        CameraConnectionViewModel vm = _flow.ViewModel;
+        string signature = BuildSignature(vm);
+        if (string.Equals(signature, _lastSignature, StringComparison.Ordinal)) return;
+        _lastSignature = signature;
+
+        _sections.Clear();
+        BuildSections(vm);
+        TableView.ReloadData();
+    }
+
+    private string BuildSignature(CameraConnectionViewModel vm)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append(vm.IsConnected ? '1' : '0').Append('|')
+            .Append(_flow.IsSwitchingScope ? '1' : '0').Append('|')
+            .Append(_flow.ConnectingSavedProfileId ?? string.Empty).Append('|')
+            .Append(vm.ConnectionInfo?.ModelName).Append(':')
+            .Append(vm.ConnectionInfo?.DisplayName).Append(':')
+            .Append(vm.ConnectionInfo?.Host).Append(':')
+            .Append(vm.ConnectionInfo?.IsEncrypted == true ? '1' : '0').Append('|');
+        foreach (SavedCameraProfile profile in vm.SavedProfiles)
+        {
+            sb.Append(profile.ProfileId).Append(':')
+                .Append(profile.DisplayName).Append(':')
+                .Append(profile.ModelName).Append(':')
+                .Append(profile.LastHost).Append(';');
+        }
+
+        return sb.ToString();
+    }
+
+    private void BuildSections(CameraConnectionViewModel vm)
+    {
+        if (vm.IsConnected && vm.ConnectionInfo is { } info)
+        {
+            var connected = new SectionData(Strings.Camera.CurrentConnection);
+            string model = iOSCameraSheetUi.FirstNonEmpty(info.ModelName, info.DisplayName, info.SerialNumber, info.Host);
+            string? subtitle = string.Equals(info.Host, model, StringComparison.Ordinal) ? null : info.Host;
+            connected.Rows.Add(new RowData
+            {
+                Title = model,
+                Subtitle = subtitle,
+                Symbol = info.IsEncrypted ? "lock.fill" : "lock.open.fill",
+                SymbolTint = info.IsEncrypted ? UIColor.SystemGreen : UIColor.SystemOrange,
+                AccessibilityValue = info.IsEncrypted ? Strings.Camera.Encrypted : Strings.Camera.Unencrypted,
+            });
+            connected.Rows.Add(new RowData
+            {
+                Title = Strings.Camera.SwitchScope,
+                Symbol = "calendar",
+                ShowDisclosure = !_flow.IsSwitchingScope,
+                ShowSpinner = _flow.IsSwitchingScope,
+                Enabled = !_flow.IsSwitchingScope,
+                Tap = _flow.SwitchScopeFromHome,
+            });
+            connected.Rows.Add(new RowData
+            {
+                Title = Strings.Camera.Disconnect,
+                TitleColor = UIColor.SystemRed,
+                Centered = true,
+                Tap = _flow.DisconnectFromHome,
+            });
+            _sections.Add(connected);
+        }
+
+        if (vm.SavedProfiles.Count > 0)
+        {
+            var saved = new SectionData(Strings.Camera.SavedCameras);
+            foreach (SavedCameraProfile profile in vm.SavedProfiles)
+            {
+                SavedCameraProfile captured = profile;
+                string title = iOSCameraSheetUi.FirstNonEmpty(captured.DisplayName, captured.ModelName, captured.LastHost);
+                string? subtitle = iOSCameraSheetUi.FirstNonEmpty(captured.ModelName, captured.LastHost);
+                if (string.Equals(subtitle, title, StringComparison.Ordinal)) subtitle = null;
+                bool isConnectingThis = string.Equals(
+                    _flow.ConnectingSavedProfileId,
+                    captured.ProfileId,
+                    StringComparison.Ordinal);
+                bool anyBusy = _flow.ConnectingSavedProfileId != null || _flow.IsSwitchingScope;
+                saved.Rows.Add(new RowData
+                {
+                    Title = title,
+                    Subtitle = subtitle,
+                    BadgeSymbol = AppleSymbolNames.Menu.ConnectCamera,
+                    BadgeColor = UIColor.SystemBlue,
+                    ShowDisclosure = !isConnectingThis,
+                    ShowSpinner = isConnectingThis,
+                    Enabled = !anyBusy,
+                    Tap = () => _flow.ConnectSavedProfile(captured),
+                    Swipe = () => CreateDeleteSwipe(captured.ProfileId),
+                });
+            }
+
+            _sections.Add(saved);
+        }
+
+        var add = new SectionData(Strings.Camera.AddCamera);
+        add.Rows.Add(new RowData
+        {
+            Title = Strings.Camera.Sony,
+            BadgeSymbol = AppleSymbolNames.Menu.ConnectCamera,
+            BadgeColor = UIColor.SystemBlue,
+            ShowDisclosure = true,
+            Tap = _flow.PushSonyMode,
+        });
+        _sections.Add(add);
+    }
+
+    private UISwipeActionsConfiguration CreateDeleteSwipe(string profileId)
+    {
+        UIContextualAction delete = UIContextualAction.FromContextualActionStyle(
+            UIContextualActionStyle.Destructive,
+            Strings.Camera.Delete,
+            (_, _, completion) => _flow.DeleteSavedProfile(profileId, completed => completion(completed)));
+        UISwipeActionsConfiguration config = UISwipeActionsConfiguration.FromActions([delete]);
+        config.PerformsFirstActionWithFullSwipe = false;
+        return config;
+    }
+
+    public override nint NumberOfSections(UITableView tableView) => _sections.Count;
+
+    public override nint RowsInSection(UITableView tableView, nint section)
+        => _sections[(int)section].Rows.Count;
+
+    public override string? TitleForHeader(UITableView tableView, nint section)
+        => _sections[(int)section].Header;
+
+    public override UITableViewCell GetCell(UITableView tableView, NSIndexPath indexPath)
+    {
+        RowData row = _sections[(int)indexPath.Section].Rows[(int)indexPath.Row];
+        UITableViewCell cell = tableView.DequeueReusableCell(BasicCellId)
+            ?? new UITableViewCell(UITableViewCellStyle.Default, BasicCellId);
+        iOSCameraSheetUi.ApplyRow(cell, row);
+        return cell;
+    }
+
+    public override bool CanEditRow(UITableView tableView, NSIndexPath indexPath)
+        => _sections[(int)indexPath.Section].Rows[(int)indexPath.Row].Swipe != null;
+
+    public override UITableViewCellEditingStyle EditingStyleForRow(UITableView tableView, NSIndexPath indexPath)
+        => UITableViewCellEditingStyle.None;
+
+    public override UISwipeActionsConfiguration? GetTrailingSwipeActionsConfiguration(
+        UITableView tableView,
+        NSIndexPath indexPath)
+        => _sections[(int)indexPath.Section].Rows[(int)indexPath.Row].Swipe?.Invoke();
+
+    public override void RowSelected(UITableView tableView, NSIndexPath indexPath)
+    {
+        tableView.DeselectRow(indexPath, true);
+        RowData row = _sections[(int)indexPath.Section].Rows[(int)indexPath.Row];
+        if (row.Enabled) row.Tap?.Invoke();
+    }
+}
+
+/// <summary>Level 2 · SONY 连接方式选择（本地局域网 / 相机热点）。</summary>
+internal sealed class SonyConnectionModeViewController : UITableViewController, ICameraConnectScreen
+{
+    private const string CellId = "SonyModeCell";
+
+    private readonly iOSCameraConnectFlowCoordinator _flow;
+
+    internal SonyConnectionModeViewController(iOSCameraConnectFlowCoordinator flow)
+        : base(UITableViewStyle.InsetGrouped)
+    {
+        _flow = flow;
+    }
+
+    public override void ViewDidLoad()
+    {
+        base.ViewDidLoad();
+        Title = Strings.Camera.Sony;
+        NavigationItem.RightBarButtonItem = iOSCameraSheetUi.CreateCloseButton(_flow.DismissSheet);
+        iOSCameraSheetUi.ConfigureInsetGroupedTable(TableView);
+    }
+
+    public void RefreshFromState()
+    {
+    }
+
+    public override nint NumberOfSections(UITableView tableView) => 1;
+
+    public override nint RowsInSection(UITableView tableView, nint section) => 2;
+
+    public override UITableViewCell GetCell(UITableView tableView, NSIndexPath indexPath)
+    {
+        UITableViewCell cell = tableView.DequeueReusableCell(CellId)
+            ?? new UITableViewCell(UITableViewCellStyle.Default, CellId);
+        if (indexPath.Row == 0)
+        {
+            iOSCameraSheetUi.ApplyRow(cell, new RowData
+            {
+                Title = Strings.Camera.LocalLan,
+                BadgeSymbol = "wifi",
+                BadgeColor = UIColor.SystemBlue,
+                ShowDisclosure = true,
+                Enabled = true,
+                Tap = _flow.PushSonyLan,
+            });
+        }
+        else
+        {
+            iOSCameraSheetUi.ApplyRow(cell, new RowData
+            {
+                Title = Strings.Camera.Hotspot,
+                TrailingValue = Strings.Camera.Unsupported,
+                BadgeSymbol = "personalhotspot",
+                BadgeColor = UIColor.SystemBlue,
+                ShowDisclosure = false,
+                Enabled = false,
+            });
+        }
+
+        return cell;
+    }
+
+    public override NSIndexPath? WillSelectRow(UITableView tableView, NSIndexPath indexPath)
+        => indexPath.Row == 0 ? indexPath : null;
+
+    public override void RowSelected(UITableView tableView, NSIndexPath indexPath)
+    {
+        tableView.DeselectRow(indexPath, true);
+        if (indexPath.Row == 0) _flow.PushSonyLan();
+    }
+}
+
+/// <summary>Level 3 · SONY 本地局域网（电脑遥控）引导与 IP 输入页。</summary>
+internal sealed class SonyLanConnectViewController : UITableViewController, ICameraConnectScreen
+{
+    private readonly iOSCameraConnectFlowCoordinator _flow;
+    private UITextField? _ipField;
+    private UIButton? _connectButton;
+    private UITableViewCell? _guideCell;
+    private UITableViewCell? _ipCell;
+    private UITableViewCell? _buttonCell;
+
+    internal SonyLanConnectViewController(iOSCameraConnectFlowCoordinator flow)
+        : base(UITableViewStyle.InsetGrouped)
+    {
+        _flow = flow;
+    }
+
+    public override void ViewDidLoad()
+    {
+        base.ViewDidLoad();
+        Title = Strings.Camera.LocalLan;
+        NavigationItem.RightBarButtonItem = iOSCameraSheetUi.CreateCloseButton(_flow.DismissSheet);
+        iOSCameraSheetUi.ConfigureInsetGroupedTable(TableView, dismissKeyboardOnTap: true, view: View);
+
+        _guideCell = iOSCameraSheetUi.CreateGuideCardCell(
+        [
+            Strings.Camera.LanStep1,
+            Strings.Camera.LanStep2,
+            Strings.Camera.LanStep3,
+        ]);
+        _ipCell = iOSCameraSheetUi.CreateTextFieldCell(
+            placeholder: Strings.Camera.ManualHost,
+            initialText: _flow.ViewModel.HostAddress,
+            keyboardType: UIKeyboardType.NumbersAndPunctuation,
+            returnKeyType: UIReturnKeyType.Go,
+            secure: false,
+            contentType: null,
+            onChanged: value =>
+            {
+                _flow.ViewModel.HostAddress = value;
+                UpdateControls();
+            },
+            onReturn: SubmitConnect,
+            out _ipField);
+        _buttonCell = iOSCameraSheetUi.CreatePrimaryButtonCell(
+            Strings.Camera.Connect,
+            SubmitConnect,
+            out _connectButton);
+
+        UpdateControls();
+    }
+
+    public override void ViewWillDisappear(bool animated)
+    {
+        View?.EndEditing(true);
+        base.ViewWillDisappear(animated);
+    }
+
+    public override void ViewDidDisappear(bool animated)
+    {
+        base.ViewDidDisappear(animated);
+        if (IsMovingFromParentViewController) _flow.OnLanPopped();
+    }
+
+    public void RefreshFromState()
+    {
+        if (!IsViewLoaded) return;
+        UpdateControls();
+    }
+
+    private void UpdateControls()
+    {
+        bool isLoading = _flow.IsLanConnecting;
+        if (_ipField != null)
+        {
+            _ipField.Enabled = !isLoading;
+            if (!_ipField.IsFirstResponder
+                && !string.Equals(_ipField.Text, _flow.ViewModel.HostAddress, StringComparison.Ordinal))
+            {
+                _ipField.Text = _flow.ViewModel.HostAddress;
+            }
+        }
+
+        if (_connectButton != null)
+        {
+            iOSCameraSheetUi.UpdatePrimaryButton(
+                _connectButton,
+                Strings.Camera.Connect,
+                isLoading: isLoading,
+                isEnabled: _flow.ViewModel.CanConnect);
+        }
+    }
+
+    private void SubmitConnect()
+    {
+        if (!_flow.ViewModel.CanConnect) return;
+        View?.EndEditing(true);
+        _flow.ConnectHost(_ipField?.Text ?? _flow.ViewModel.HostAddress);
+    }
+
+    public override nint NumberOfSections(UITableView tableView) => 3;
+
+    public override nint RowsInSection(UITableView tableView, nint section) => 1;
+
+    public override UITableViewCell GetCell(UITableView tableView, NSIndexPath indexPath)
+        => indexPath.Section switch
+        {
+            0 => _guideCell!,
+            1 => _ipCell!,
+            _ => _buttonCell!,
+        };
+}
+
+/// <summary>Level 4 · SONY 访问身份验证（SSH 用户名与密码）页。</summary>
+internal sealed class SonyCredentialsViewController : UITableViewController, ICameraConnectScreen
+{
+    private readonly iOSCameraConnectFlowCoordinator _flow;
+    private UITextField? _usernameField;
+    private UITextField? _passwordField;
+    private UIButton? _connectButton;
+    private UITableViewCell? _guideCell;
+    private UITableViewCell? _usernameCell;
+    private UITableViewCell? _passwordCell;
+    private UITableViewCell? _buttonCell;
+
+    internal SonyCredentialsViewController(iOSCameraConnectFlowCoordinator flow)
+        : base(UITableViewStyle.InsetGrouped)
+    {
+        _flow = flow;
+    }
+
+    public override void ViewDidLoad()
+    {
+        base.ViewDidLoad();
+        Title = Strings.Camera.Credentials;
+        NavigationItem.RightBarButtonItem = iOSCameraSheetUi.CreateCloseButton(_flow.DismissSheet);
+        iOSCameraSheetUi.ConfigureInsetGroupedTable(TableView, dismissKeyboardOnTap: true, view: View);
+
+        _guideCell = iOSCameraSheetUi.CreateGuideCardCell(
+        [
+            Strings.Camera.AuthStep1,
+            Strings.Camera.AuthStep2,
+        ]);
+        _usernameCell = iOSCameraSheetUi.CreateTextFieldCell(
+            placeholder: Strings.Camera.Username,
+            initialText: _flow.ViewModel.SshUsername,
+            keyboardType: UIKeyboardType.AsciiCapable,
+            returnKeyType: UIReturnKeyType.Next,
+            secure: false,
+            contentType: UITextContentType.Username,
+            onChanged: value =>
+            {
+                _flow.ViewModel.SshUsername = value;
+                UpdateControls();
+            },
+            onReturn: () => _passwordField?.BecomeFirstResponder(),
+            out _usernameField);
+        _passwordCell = iOSCameraSheetUi.CreateTextFieldCell(
+            placeholder: Strings.Camera.Password,
+            initialText: _flow.ViewModel.SshPassword,
+            keyboardType: UIKeyboardType.AsciiCapable,
+            returnKeyType: UIReturnKeyType.Go,
+            secure: true,
+            contentType: UITextContentType.Password,
+            onChanged: value =>
+            {
+                _flow.ViewModel.SshPassword = value;
+                UpdateControls();
+            },
+            onReturn: SubmitCredentials,
+            out _passwordField);
+        _buttonCell = iOSCameraSheetUi.CreatePrimaryButtonCell(
+            Strings.Camera.Connect,
+            SubmitCredentials,
+            out _connectButton);
+
+        UpdateControls();
+    }
+
+    public override void ViewWillDisappear(bool animated)
+    {
+        View?.EndEditing(true);
+        base.ViewWillDisappear(animated);
+    }
+
+    public override void ViewDidDisappear(bool animated)
+    {
+        base.ViewDidDisappear(animated);
+        if (IsMovingFromParentViewController) _flow.OnCredentialsPopped();
+    }
+
+    public void RefreshFromState()
+    {
+        if (!IsViewLoaded) return;
+        UpdateControls();
+    }
+
+    private void UpdateControls()
+    {
+        bool isLoading = _flow.ViewModel.IsCredentialsSubmitting;
+        if (_usernameField != null)
+        {
+            _usernameField.Enabled = !isLoading;
+            if (!_usernameField.IsFirstResponder
+                && !string.Equals(_usernameField.Text, _flow.ViewModel.SshUsername, StringComparison.Ordinal))
+            {
+                _usernameField.Text = _flow.ViewModel.SshUsername;
+            }
+        }
+
+        if (_passwordField != null)
+        {
+            _passwordField.Enabled = !isLoading;
+            if (!_passwordField.IsFirstResponder
+                && !string.Equals(_passwordField.Text, _flow.ViewModel.SshPassword, StringComparison.Ordinal))
+            {
+                _passwordField.Text = _flow.ViewModel.SshPassword;
+            }
+        }
+
+        if (_connectButton != null)
+        {
+            iOSCameraSheetUi.UpdatePrimaryButton(
+                _connectButton,
+                Strings.Camera.Connect,
+                isLoading: isLoading,
+                isEnabled: _flow.ViewModel.CanSubmitCredentials);
+        }
+    }
+
+    private void SubmitCredentials()
+    {
+        if (!_flow.ViewModel.CanSubmitCredentials) return;
+        View?.EndEditing(true);
+        _flow.SubmitCredentials();
+    }
+
+    public override nint NumberOfSections(UITableView tableView) => 3;
+
+    public override nint RowsInSection(UITableView tableView, nint section)
+        => section == 1 ? 2 : 1;
+
+    public override UITableViewCell GetCell(UITableView tableView, NSIndexPath indexPath)
+        => indexPath.Section switch
+        {
+            0 => _guideCell!,
+            1 => indexPath.Row == 0 ? _usernameCell! : _passwordCell!,
+            _ => _buttonCell!,
+        };
+}
+
+/// <summary>Level 5 · 选择卡槽（多卡槽时）与拍摄日期范围页。</summary>
+internal sealed class CameraScopeSelectViewController : UITableViewController, ICameraConnectScreen
+{
+    private const string BasicCellId = "CameraScopeBasicCell";
+    private const string AllPhotosScopeKey = "__all__";
+
+    private readonly iOSCameraConnectFlowCoordinator _flow;
+    private string _lastSignature = string.Empty;
+
+    internal CameraScopeSelectViewController(iOSCameraConnectFlowCoordinator flow)
+        : base(UITableViewStyle.InsetGrouped)
+    {
+        _flow = flow;
+    }
+
+    public override void ViewDidLoad()
+    {
+        base.ViewDidLoad();
+        Title = Strings.Camera.SelectScope;
+        NavigationItem.RightBarButtonItem = iOSCameraSheetUi.CreateCloseButton(_flow.DismissSheet);
+        iOSCameraSheetUi.ConfigureInsetGroupedTable(TableView);
+        RefreshFromState();
+    }
+
+    public override void ViewDidDisappear(bool animated)
+    {
+        base.ViewDidDisappear(animated);
+        if (IsMovingFromParentViewController) _flow.OnScopePopped();
+    }
+
+    public void RefreshFromState()
+    {
+        if (!IsViewLoaded) return;
+        string signature = BuildSignature();
+        if (string.Equals(signature, _lastSignature, StringComparison.Ordinal)) return;
+        _lastSignature = signature;
+        TableView.ReloadData();
+    }
+
+    private string BuildSignature()
+    {
+        CameraConnectionViewModel vm = _flow.ViewModel;
+        var sb = new System.Text.StringBuilder();
+        sb.Append(vm.SelectedSlotId).Append('|')
+            .Append(_flow.OpeningScopeKey ?? string.Empty).Append('|');
+        foreach (CameraSlotInfo slot in vm.Slots)
+        {
+            sb.Append(slot.SlotId).Append(':').Append(slot.DisplayName).Append('(');
+            foreach (CameraDateBucket bucket in slot.DateBuckets)
+                sb.Append(bucket.LocalTimeMs).Append(',');
+            sb.Append(");");
+        }
+
+        return sb.ToString();
+    }
+
+    private bool HasSlotSection => _flow.ViewModel.HasMultipleSlots;
+
+    private int DateSectionIndex => HasSlotSection ? 1 : 0;
+
+    public override nint NumberOfSections(UITableView tableView) => HasSlotSection ? 2 : 1;
+
+    public override string? TitleForHeader(UITableView tableView, nint section)
+    {
+        if (HasSlotSection && section == 0) return Strings.Camera.Slots;
+        return Strings.Camera.Dates;
+    }
+
+    public override nint RowsInSection(UITableView tableView, nint section)
+    {
+        if (HasSlotSection && section == 0) return 1;
+        CameraConnectionViewModel vm = _flow.ViewModel;
+        if (vm.SelectedSlot is null || vm.DateBuckets.Count == 0) return 1;
+        return 1 + vm.DateBuckets.Count;
+    }
+
+    public override UITableViewCell GetCell(UITableView tableView, NSIndexPath indexPath)
+    {
+        if (HasSlotSection && indexPath.Section == 0)
+            return CreateSlotSegmentedCell();
+
+        UITableViewCell cell = tableView.DequeueReusableCell(BasicCellId)
+            ?? new UITableViewCell(UITableViewCellStyle.Default, BasicCellId);
+        CameraConnectionViewModel vm = _flow.ViewModel;
+        bool openingAny = _flow.OpeningScopeKey != null;
+
+        if (vm.SelectedSlot is null || vm.DateBuckets.Count == 0)
+        {
+            iOSCameraSheetUi.ApplyRow(cell, new RowData
+            {
+                Title = Strings.Camera.EmptySlot,
+                TitleColor = UIColor.SecondaryLabel,
+                Symbol = "photo.on.rectangle",
+                SymbolTint = UIColor.TertiaryLabel,
+                Centered = true,
+                Enabled = false,
+            });
+            return cell;
+        }
+
+        if (indexPath.Row == 0)
+        {
+            bool loading = string.Equals(_flow.OpeningScopeKey, AllPhotosScopeKey, StringComparison.Ordinal);
+            iOSCameraSheetUi.ApplyRow(cell, new RowData
+            {
+                Title = Strings.Camera.AllPhotos,
+                Symbol = "photo.on.rectangle",
+                ShowSpinner = loading,
+                Enabled = !openingAny,
+                Tap = () => _flow.OpenScope(null, AllPhotosScopeKey),
+            });
+            return cell;
+        }
+
+        CameraDateBucket bucket = vm.DateBuckets[(int)indexPath.Row - 1];
+        string key = bucket.LocalTimeMs.ToString(CultureInfo.InvariantCulture);
+        bool bucketLoading = string.Equals(_flow.OpeningScopeKey, key, StringComparison.Ordinal);
+        iOSCameraSheetUi.ApplyRow(cell, new RowData
+        {
+            Title = bucket.LocalWallClock.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            Symbol = "calendar",
+            ShowSpinner = bucketLoading,
+            Enabled = !openingAny,
+            Tap = () => _flow.OpenScope(bucket, key),
+        });
+        return cell;
+    }
+
+    public override void RowSelected(UITableView tableView, NSIndexPath indexPath)
+    {
+        tableView.DeselectRow(indexPath, true);
+        if (indexPath.Section != DateSectionIndex || _flow.OpeningScopeKey != null) return;
+        CameraConnectionViewModel vm = _flow.ViewModel;
+        if (vm.SelectedSlot is null || vm.DateBuckets.Count == 0) return;
+
+        if (indexPath.Row == 0)
+        {
+            _flow.OpenScope(null, AllPhotosScopeKey);
+            return;
+        }
+
+        int dateIndex = (int)indexPath.Row - 1;
+        if (dateIndex >= 0 && dateIndex < vm.DateBuckets.Count)
+        {
+            CameraDateBucket bucket = vm.DateBuckets[dateIndex];
+            _flow.OpenScope(bucket, bucket.LocalTimeMs.ToString(CultureInfo.InvariantCulture));
+        }
+    }
+
+    private UITableViewCell CreateSlotSegmentedCell()
+    {
+        var cell = new UITableViewCell(UITableViewCellStyle.Default, null)
+        {
+            SelectionStyle = UITableViewCellSelectionStyle.None,
+        };
+        IReadOnlyList<CameraSlotInfo> slots = _flow.ViewModel.Slots;
+        var titles = new string[slots.Count];
+        int selectedIndex = 0;
+        for (int index = 0; index < slots.Count; index++)
+        {
+            CameraSlotInfo slot = slots[index];
+            titles[index] = string.IsNullOrWhiteSpace(slot.DisplayName)
+                ? Strings.Camera.Slot((int)slot.SlotId)
+                : slot.DisplayName;
+            if (_flow.ViewModel.SelectedSlotId == slot.SlotId) selectedIndex = index;
+        }
+
+        var control = new UISegmentedControl(titles)
+        {
+            SelectedSegment = selectedIndex,
+            Enabled = _flow.OpeningScopeKey == null,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+        control.ValueChanged += (_, _) =>
+        {
+            int index = (int)control.SelectedSegment;
+            if (index >= 0 && index < slots.Count)
+            {
+                _flow.ViewModel.SelectSlot(slots[index].SlotId);
+                RefreshFromState();
+            }
+        };
+        cell.ContentView.AddSubview(control);
+        NSLayoutConstraint.ActivateConstraints(
+        [
+            control.LeadingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.LeadingAnchor),
+            control.TrailingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TrailingAnchor),
+            control.TopAnchor.ConstraintEqualTo(cell.ContentView.TopAnchor, 10),
+            control.BottomAnchor.ConstraintEqualTo(cell.ContentView.BottomAnchor, -10),
+        ]);
+        return cell;
+    }
+}
+
+/// <summary>相机连接浮窗共用原生控件构建器与列表样式助手。</summary>
+internal static class iOSCameraSheetUi
+{
+    internal static UIBarButtonItem CreateCloseButton(Action onClose)
+        => new(UIBarButtonSystemItem.Close, (_, _) => onClose());
+
+    internal static void ConfigureInsetGroupedTable(
+        UITableView tableView,
+        bool dismissKeyboardOnTap = false,
+        UIView? view = null)
+    {
+        tableView.BackgroundColor = UIColor.SystemGroupedBackground;
+        tableView.CellLayoutMarginsFollowReadableWidth = false;
+        tableView.KeyboardDismissMode = UIScrollViewKeyboardDismissMode.Interactive;
+        tableView.RowHeight = UITableView.AutomaticDimension;
+        tableView.EstimatedRowHeight = (nfloat)iOSNativeSettingsMetrics.ListRowHeight;
+        tableView.SectionHeaderHeight = UITableView.AutomaticDimension;
+        tableView.SectionFooterHeight = UITableView.AutomaticDimension;
+
+        if (dismissKeyboardOnTap && view != null)
+        {
+            var tap = new UITapGestureRecognizer(() => view.EndEditing(true)) { CancelsTouchesInView = false };
+            tap.Delegate = new iOSNonControlTapDelegate();
+            tableView.AddGestureRecognizer(tap);
+        }
+    }
+
+    internal static void ApplyRow(UITableViewCell cell, RowData row)
+    {
+        UIListContentConfiguration config = !string.IsNullOrWhiteSpace(row.TrailingValue)
+            ? UIListContentConfiguration.ValueCellConfiguration
+            : UIListContentConfiguration.SubtitleCellConfiguration;
+
+        config.Text = row.Title ?? string.Empty;
+        config.TextProperties.Color = row.TitleColor ?? (row.Enabled ? UIColor.Label : UIColor.TertiaryLabel);
+        config.TextProperties.NumberOfLines = 0;
+        if (row.Centered) config.TextProperties.Alignment = UIListContentTextAlignment.Center;
+
+        if (!string.IsNullOrWhiteSpace(row.TrailingValue))
+        {
+            config.SecondaryText = row.TrailingValue;
+            config.SecondaryTextProperties.Color = UIColor.TertiaryLabel;
+        }
+        else if (!string.IsNullOrWhiteSpace(row.Subtitle))
+        {
+            config.SecondaryText = row.Subtitle;
+            config.SecondaryTextProperties.Color = UIColor.SecondaryLabel;
+            config.SecondaryTextProperties.NumberOfLines = 0;
+        }
+
+        if (!string.IsNullOrWhiteSpace(row.BadgeSymbol))
+        {
+            config.Image = iOSCategoryIconBadge.Create(
+                row.BadgeSymbol,
+                row.BadgeColor ?? UIColor.SystemBlue,
+                row.Enabled);
+            config.ImageProperties.ReservedLayoutSize = new CGSize(iOSCategoryIconBadge.Size, iOSCategoryIconBadge.Size);
+        }
+        else if (!string.IsNullOrWhiteSpace(row.Symbol))
+        {
+            config.Image = iOSSymbols.Symbol(row.Symbol, 18);
+            config.ImageProperties.TintColor = row.Enabled
+                ? row.SymbolTint ?? row.TitleColor ?? UIColor.SecondaryLabel
+                : UIColor.TertiaryLabel;
+        }
+        else
+        {
+            config.Image = null;
+            config.ImageToTextPadding = 0;
+        }
+
+        cell.ContentConfiguration = config;
+        cell.AccessibilityValue = row.AccessibilityValue ?? string.Empty;
+
+        if (row.ShowSpinner)
+        {
+            var spinner = new UIActivityIndicatorView(UIActivityIndicatorViewStyle.Medium);
+            spinner.StartAnimating();
+            cell.AccessoryView = spinner;
+            cell.Accessory = UITableViewCellAccessory.None;
+        }
+        else
+        {
+            cell.AccessoryView = null;
+            cell.Accessory = row.ShowDisclosure && row.Enabled && row.Tap != null
+                ? UITableViewCellAccessory.DisclosureIndicator
+                : UITableViewCellAccessory.None;
+        }
+
+        cell.SelectionStyle = row.Tap != null && row.Enabled
+            ? UITableViewCellSelectionStyle.Default
+            : UITableViewCellSelectionStyle.None;
+        if (row.Enabled) cell.AccessibilityTraits &= ~UIAccessibilityTrait.NotEnabled;
+        else cell.AccessibilityTraits |= UIAccessibilityTrait.NotEnabled;
+    }
+
+    internal static UITableViewCell CreateGuideCardCell(IReadOnlyList<string> steps)
+    {
+        var cell = new UITableViewCell(UITableViewCellStyle.Default, null)
+        {
+            SelectionStyle = UITableViewCellSelectionStyle.None,
+        };
+        var labels = new UIView[steps.Count];
+        for (int index = 0; index < steps.Count; index++)
+        {
+            labels[index] = new UILabel
+            {
+                Text = steps[index],
+                Font = UIFont.PreferredSubheadline!,
+                AdjustsFontForContentSizeCategory = true,
+                TextColor = UIColor.SecondaryLabel,
+                Lines = 0,
+                TranslatesAutoresizingMaskIntoConstraints = false,
+            };
+        }
+
+        var stack = new UIStackView(labels)
+        {
+            Axis = UILayoutConstraintAxis.Vertical,
+            Alignment = UIStackViewAlignment.Fill,
+            Spacing = 10,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+        cell.ContentView.AddSubview(stack);
+        NSLayoutConstraint.ActivateConstraints(
+        [
+            stack.LeadingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.LeadingAnchor),
+            stack.TrailingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TrailingAnchor),
+            stack.TopAnchor.ConstraintEqualTo(cell.ContentView.TopAnchor, 14),
+            stack.BottomAnchor.ConstraintEqualTo(cell.ContentView.BottomAnchor, -14),
+        ]);
+        return cell;
+    }
+
+    internal static UITableViewCell CreateTextFieldCell(
+        string placeholder,
+        string initialText,
+        UIKeyboardType keyboardType,
+        UIReturnKeyType returnKeyType,
+        bool secure,
+        NSString? contentType,
+        Action<string> onChanged,
+        Action onReturn,
+        out UITextField textField)
+    {
+        var cell = new UITableViewCell(UITableViewCellStyle.Default, null)
+        {
+            SelectionStyle = UITableViewCellSelectionStyle.None,
+        };
+        var field = new UITextField
+        {
+            Placeholder = placeholder,
+            Text = initialText,
+            Font = UIFont.PreferredBody!,
+            AdjustsFontForContentSizeCategory = true,
+            AutocorrectionType = UITextAutocorrectionType.No,
+            AutocapitalizationType = UITextAutocapitalizationType.None,
+            KeyboardType = keyboardType,
+            ReturnKeyType = returnKeyType,
+            SecureTextEntry = secure,
+            ClearButtonMode = UITextFieldViewMode.WhileEditing,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+        if (contentType != null) field.TextContentType = contentType;
+        field.EditingChanged += (_, _) => onChanged(field.Text ?? string.Empty);
+        field.ShouldReturn = _ =>
+        {
+            onReturn();
+            return true;
+        };
+
+        cell.ContentView.AddSubview(field);
+        NSLayoutConstraint.ActivateConstraints(
+        [
+            field.LeadingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.LeadingAnchor),
+            field.TrailingAnchor.ConstraintEqualTo(cell.ContentView.LayoutMarginsGuide.TrailingAnchor),
+            field.TopAnchor.ConstraintEqualTo(cell.ContentView.TopAnchor, 11),
+            field.BottomAnchor.ConstraintEqualTo(cell.ContentView.BottomAnchor, -11),
+            cell.ContentView.HeightAnchor.ConstraintGreaterThanOrEqualTo(44),
+        ]);
+        textField = field;
+        return cell;
+    }
+
+    internal static UITableViewCell CreatePrimaryButtonCell(
+        string title,
+        Action onTap,
+        out UIButton button)
+    {
+        var cell = new UITableViewCell(UITableViewCellStyle.Default, null)
+        {
+            SelectionStyle = UITableViewCellSelectionStyle.None,
+            BackgroundColor = UIColor.Clear,
+            BackgroundConfiguration = UIBackgroundConfiguration.ClearConfiguration,
+        };
+        cell.ContentView.BackgroundColor = UIColor.Clear;
+
+        UIButtonConfiguration config = UIButtonConfiguration.FilledButtonConfiguration;
+        config.Title = title;
+        config.ButtonSize = UIButtonConfigurationSize.Large;
+        config.CornerStyle = UIButtonConfigurationCornerStyle.Large;
+        config.TitleAlignment = UIButtonConfigurationTitleAlignment.Center;
+
+        var primary = UIButton.GetButton(config, null);
+        primary.TranslatesAutoresizingMaskIntoConstraints = false;
+        primary.TouchUpInside += (_, _) => onTap();
+
+        cell.ContentView.AddSubview(primary);
+        NSLayoutConstraint.ActivateConstraints(
+        [
+            primary.LeadingAnchor.ConstraintEqualTo(cell.ContentView.LeadingAnchor),
+            primary.TrailingAnchor.ConstraintEqualTo(cell.ContentView.TrailingAnchor),
+            primary.TopAnchor.ConstraintEqualTo(cell.ContentView.TopAnchor),
+            primary.BottomAnchor.ConstraintEqualTo(cell.ContentView.BottomAnchor),
+            primary.HeightAnchor.ConstraintGreaterThanOrEqualTo(50),
+        ]);
+        button = primary;
+        return cell;
+    }
+
+    internal static void UpdatePrimaryButton(UIButton button, string title, bool isLoading, bool isEnabled)
+    {
+        UIButtonConfiguration config = button.Configuration ?? UIButtonConfiguration.FilledButtonConfiguration;
+        config.ButtonSize = UIButtonConfigurationSize.Large;
+        config.CornerStyle = UIButtonConfigurationCornerStyle.Large;
+        config.TitleAlignment = UIButtonConfigurationTitleAlignment.Center;
+        config.ShowsActivityIndicator = isLoading;
+        config.Title = isLoading ? string.Empty : title;
+        button.Configuration = config;
+        button.Enabled = isLoading || isEnabled;
+        button.UserInteractionEnabled = !isLoading && isEnabled;
+    }
+
+    internal static string FirstNonEmpty(params string?[] candidates)
     {
         foreach (string? candidate in candidates)
         {
@@ -1136,27 +1709,29 @@ internal sealed class iOSCameraConnectSheetController : UITableViewController
 
         return string.Empty;
     }
+}
 
-    private sealed class SectionModel(string? header)
-    {
-        internal string? Header { get; } = header;
-        internal List<RowModel> Rows { get; } = [];
-    }
+internal sealed class SectionData(string? header)
+{
+    internal string? Header { get; } = header;
+    internal List<RowData> Rows { get; } = [];
+}
 
-    private sealed class RowModel
-    {
-        internal string CellIdentifier { get; init; } = BasicCellId;
-        internal string? Title { get; init; }
-        internal string? Subtitle { get; init; }
-        internal string? Symbol { get; init; }
-        internal UIColor? TitleColor { get; init; }
-        internal UIColor? SymbolColor { get; init; }
-        internal bool Enabled { get; init; } = true;
-        internal bool Centered { get; init; }
-        internal bool ShowDisclosure { get; init; }
-        internal string? AccessibilityValue { get; init; }
-        internal Action? Tap { get; init; }
-        internal Func<UISwipeActionsConfiguration?>? Swipe { get; init; }
-        internal Func<UITableViewCell>? CustomCell { get; init; }
-    }
+internal sealed class RowData
+{
+    internal string? Title { get; init; }
+    internal string? Subtitle { get; init; }
+    internal string? TrailingValue { get; init; }
+    internal string? Symbol { get; init; }
+    internal UIColor? SymbolTint { get; init; }
+    internal string? BadgeSymbol { get; init; }
+    internal UIColor? BadgeColor { get; init; }
+    internal UIColor? TitleColor { get; init; }
+    internal bool Enabled { get; init; } = true;
+    internal bool Centered { get; init; }
+    internal bool ShowDisclosure { get; init; }
+    internal bool ShowSpinner { get; init; }
+    internal string? AccessibilityValue { get; init; }
+    internal Action? Tap { get; init; }
+    internal Func<UISwipeActionsConfiguration?>? Swipe { get; init; }
 }

@@ -3065,12 +3065,52 @@
     "camera.sony": {
       "group": "camera",
       "spec": "CAM-01",
-      "desc": "相机品牌入口：Sony"
+      "desc": "相机品牌入口：SONY"
+    },
+    "camera.localLan": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "连接方式：本地局域网（电脑遥控）"
     },
     "camera.hotspot": {
       "group": "camera",
       "spec": "CAM-01",
-      "desc": "连接引导：相机热点"
+      "desc": "连接方式：相机热点（连接至智能手机）"
+    },
+    "camera.unsupported": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "连接方式暂未支持标记"
+    },
+    "camera.ok": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "弹窗确认按钮"
+    },
+    "camera.lanStep1": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "Sony 本地局域网连接步骤 1"
+    },
+    "camera.lanStep2": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "Sony 本地局域网连接步骤 2"
+    },
+    "camera.lanStep3": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "Sony 本地局域网连接步骤 3"
+    },
+    "camera.authStep1": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "Sony 访问身份验证步骤 1"
+    },
+    "camera.authStep2": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "Sony 访问身份验证步骤 2"
     },
     "camera.manualHost": {
       "group": "camera",

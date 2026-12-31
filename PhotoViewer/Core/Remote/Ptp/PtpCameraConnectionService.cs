@@ -41,6 +41,9 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
     private SavedCameraProfile? _activeProfile;
     private PendingWaiter<CameraSshCredentials>? _pendingCredentials;
     private PendingWaiter<bool>? _pendingHostKey;
+    private CameraSshCredentials? _pendingSubmittedCredentials;
+    private bool _usedSavedCredentials;
+    private bool _ignoreSavedCredentialsForCurrentAttempt;
     private CancellationTokenSource? _connectCts;
     private long _connectOperation;
     private long _sessionGeneration;
@@ -249,6 +252,9 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             _pendingHostKeyChallenge = null;
             _pendingCredentials = null;
             _pendingHostKey = null;
+            _pendingSubmittedCredentials = null;
+            _usedSavedCredentials = false;
+            _ignoreSavedCredentialsForCurrentAttempt = false;
             _pausedForBackground = false;
             _slotDateCache.Clear();
             _slotMediaKeys.Clear();
@@ -286,27 +292,73 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
                 OnStageChanged = stage => OnStageChanged(operationId, stage),
             };
 
-            client = _clientFactory is not null
-                ? _clientFactory(request)
-                : new SdiCameraConnector(_networkContext, _sshTunnelProvider).CreateClient(request);
-
-            AttachClient(client);
-            lock (_gate)
+            bool retriedStaleCredentials = false;
+            while (true)
             {
-                if (_disposed || operationId != _connectOperation)
-                    throw new OperationCanceledException(connectCts.Token);
-                _connectingClient = client;
+                client = _clientFactory is not null
+                    ? _clientFactory(request)
+                    : new SdiCameraConnector(_networkContext, _sshTunnelProvider).CreateClient(request);
+
+                AttachClient(client);
+                lock (_gate)
+                {
+                    if (_disposed || operationId != _connectOperation)
+                        throw new OperationCanceledException(connectCts.Token);
+                    _connectingClient = client;
+                }
+
+                try
+                {
+                    await client.ConnectAsync(connectCts.Token).ConfigureAwait(false);
+                    break;
+                }
+                catch (Exception authException) when (allowInteractive
+                    && !retriedStaleCredentials
+                    && ConsumeUsedSavedCredentials(operationId)
+                    && IsSshAuthenticationFailure(authException))
+                {
+                    retriedStaleCredentials = true;
+                    DetachClient(client);
+                    await DisposeClientQuietlyAsync(client).ConfigureAwait(false);
+                    client = null;
+                    lock (_gate)
+                    {
+                        if (_disposed || operationId != _connectOperation)
+                            throw new OperationCanceledException(connectCts.Token);
+                        _connectingClient = null;
+                        _pendingSubmittedCredentials = null;
+                        _ignoreSavedCredentialsForCurrentAttempt = true;
+                    }
+
+                    if (_credentialStore is not null)
+                    {
+                        try
+                        {
+                            await _credentialStore
+                                .DeleteSshCredentialsAsync(profile.ProfileId, connectCts.Token)
+                                .ConfigureAwait(false);
+                        }
+                        catch (Exception deleteException)
+                        {
+                            Log.LogWarning(deleteException, "[Camera] 清理失效 SSH 凭据失败：{ProfileId}", profile.ProfileId);
+                        }
+                    }
+                }
             }
 
-            await client.ConnectAsync(connectCts.Token).ConfigureAwait(false);
             connectCts.Token.ThrowIfCancellationRequested();
 
             CameraConnectionInfo info = BuildConnectionInfo(profile, host, requireSsh, client);
             SavedCameraProfile updatedProfile = BuildUpdatedProfile(profile, info);
+            CameraSshCredentials? submittedCredentials;
             lock (_gate)
             {
                 if (_disposed || operationId != _connectOperation)
                     throw new OperationCanceledException(connectCts.Token);
+                submittedCredentials = _pendingSubmittedCredentials;
+                _pendingSubmittedCredentials = null;
+                _usedSavedCredentials = false;
+                _ignoreSavedCredentialsForCurrentAttempt = false;
                 _connectingClient = null;
                 _activeClient = client;
                 _activeProfile = updatedProfile;
@@ -318,6 +370,20 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
                 _pendingCredentials = null;
                 _currentConnection = info;
                 _pausedForBackground = false;
+            }
+
+            if (submittedCredentials is not null && _credentialStore is not null)
+            {
+                try
+                {
+                    await _credentialStore
+                        .SaveSshCredentialsAsync(updatedProfile.ProfileId, submittedCredentials, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    Log.LogWarning(exception, "[Camera] 保存 SSH 凭据失败：{ProfileId}", updatedProfile.ProfileId);
+                }
             }
 
             SetState(CameraConnectionState.Connected);
@@ -352,6 +418,9 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
                     _pendingHostKeyChallenge = null;
                     _pendingCredentials = null;
                     _pendingHostKey = null;
+                    _pendingSubmittedCredentials = null;
+                    _usedSavedCredentials = false;
+                    _ignoreSavedCredentialsForCurrentAttempt = false;
                 }
             }
 
@@ -378,38 +447,27 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
         }
     }
 
-    public async Task SubmitSshCredentialsAsync(
+    public Task SubmitSshCredentialsAsync(
         CameraSshCredentials credentials,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(credentials);
+        cancellationToken.ThrowIfCancellationRequested();
         PendingWaiter<CameraSshCredentials>? waiter;
-        string? profileId;
         long operationId;
         lock (_gate)
         {
             if (_disposed || _state != CameraConnectionState.AwaitingCredentials || _pendingCredentials is null)
-                return;
+                return Task.CompletedTask;
             waiter = _pendingCredentials;
-            profileId = _activeProfile?.ProfileId;
             operationId = _connectOperation;
-        }
-
-        if (profileId is not null && _credentialStore is not null)
-        {
-            await _credentialStore
-                .SaveSshCredentialsAsync(profileId, credentials, cancellationToken)
-                .ConfigureAwait(false);
-        }
-
-        lock (_gate)
-        {
-            if (operationId != _connectOperation || !ReferenceEquals(_pendingCredentials, waiter)) return;
             _pendingCredentials = null;
+            _pendingSubmittedCredentials = credentials;
         }
 
         SetStateIfCurrent(operationId, CameraConnectionState.Connecting);
         waiter.Completion.TrySetResult(credentials);
+        return Task.CompletedTask;
     }
 
     public async Task ResolveHostKeyChallengeAsync(
@@ -478,6 +536,9 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             _pendingHostKey?.Completion.TrySetCanceled();
             _pendingHostKey = null;
             _pendingHostKeyChallenge = null;
+            _pendingSubmittedCredentials = null;
+            _usedSavedCredentials = false;
+            _ignoreSavedCredentialsForCurrentAttempt = false;
             active = _activeClient;
             hadActiveSession = active is not null;
             _activeClient = null;
@@ -706,13 +767,26 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
         bool allowInteractive,
         CancellationToken cancellationToken)
     {
-        if (_credentialStore is not null)
+        bool skipSaved;
+        lock (_gate)
+        {
+            skipSaved = _ignoreSavedCredentialsForCurrentAttempt;
+        }
+
+        if (!skipSaved && _credentialStore is not null)
         {
             CameraSshCredentials? saved = await _credentialStore
                 .GetSshCredentialsAsync(profile.ProfileId, cancellationToken)
                 .ConfigureAwait(false);
             if (saved is not null)
+            {
+                lock (_gate)
+                {
+                    if (operationId == _connectOperation) _usedSavedCredentials = true;
+                }
+
                 return new SdiSshCredentials(saved.Username, saved.Password);
+            }
         }
 
         if (!allowInteractive)
@@ -742,6 +816,42 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
                     _pendingCredentials = null;
             }
         }
+    }
+
+    private bool ConsumeUsedSavedCredentials(long operationId)
+    {
+        lock (_gate)
+        {
+            if (_disposed || operationId != _connectOperation || !_usedSavedCredentials)
+                return false;
+            _usedSavedCredentials = false;
+            return true;
+        }
+    }
+
+    private static bool IsSshAuthenticationFailure(Exception exception)
+    {
+        var queue = new Queue<Exception>();
+        queue.Enqueue(exception);
+        int visited = 0;
+        while (queue.Count > 0 && visited < 16)
+        {
+            Exception current = queue.Dequeue();
+            visited++;
+            if (current.GetType().Name.Contains("SshAuthentication", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (current is AggregateException aggregate)
+            {
+                foreach (Exception inner in aggregate.InnerExceptions)
+                    queue.Enqueue(inner);
+            }
+            else if (current.InnerException is not null)
+            {
+                queue.Enqueue(current.InnerException);
+            }
+        }
+
+        return false;
     }
 
     private async ValueTask<bool> VerifyHostKeyCoreAsync(
@@ -1018,6 +1128,9 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             pendingHostKey = _pendingHostKey;
             _pendingHostKey = null;
             _pendingHostKeyChallenge = null;
+            _pendingSubmittedCredentials = null;
+            _usedSavedCredentials = false;
+            _ignoreSavedCredentialsForCurrentAttempt = false;
             active = _activeClient;
             _activeClient = null;
             _connectingClient = null;
@@ -1088,6 +1201,9 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
                 _pendingHostKey?.Completion.TrySetCanceled();
                 _pendingHostKey = null;
                 _pendingHostKeyChallenge = null;
+                _pendingSubmittedCredentials = null;
+                _usedSavedCredentials = false;
+                _ignoreSavedCredentialsForCurrentAttempt = false;
                 _currentConnection = null;
             }
         }
@@ -1243,6 +1359,9 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             _pendingHostKey?.Completion.TrySetCanceled();
             _pendingHostKey = null;
             _pendingHostKeyChallenge = null;
+            _pendingSubmittedCredentials = null;
+            _usedSavedCredentials = false;
+            _ignoreSavedCredentialsForCurrentAttempt = false;
             active = _activeClient;
             _activeClient = null;
             _connectingClient = null;

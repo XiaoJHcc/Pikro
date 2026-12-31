@@ -1229,10 +1229,26 @@ public static partial class Strings
     {
         /// <summary>camera.title (CAM-01)：相机连接浮窗标题</summary>
         public static string Title => StringCatalog.Get("camera.title");
-        /// <summary>camera.sony (CAM-01)：相机品牌入口：Sony</summary>
+        /// <summary>camera.sony (CAM-01)：相机品牌入口：SONY</summary>
         public static string Sony => StringCatalog.Get("camera.sony");
-        /// <summary>camera.hotspot (CAM-01)：连接引导：相机热点</summary>
+        /// <summary>camera.localLan (CAM-01)：连接方式：本地局域网（电脑遥控）</summary>
+        public static string LocalLan => StringCatalog.Get("camera.localLan");
+        /// <summary>camera.hotspot (CAM-01)：连接方式：相机热点（连接至智能手机）</summary>
         public static string Hotspot => StringCatalog.Get("camera.hotspot");
+        /// <summary>camera.unsupported (CAM-01)：连接方式暂未支持标记</summary>
+        public static string Unsupported => StringCatalog.Get("camera.unsupported");
+        /// <summary>camera.ok (CAM-01)：弹窗确认按钮</summary>
+        public static string Ok => StringCatalog.Get("camera.ok");
+        /// <summary>camera.lanStep1 (CAM-01)：Sony 本地局域网连接步骤 1</summary>
+        public static string LanStep1 => StringCatalog.Get("camera.lanStep1");
+        /// <summary>camera.lanStep2 (CAM-01)：Sony 本地局域网连接步骤 2</summary>
+        public static string LanStep2 => StringCatalog.Get("camera.lanStep2");
+        /// <summary>camera.lanStep3 (CAM-01)：Sony 本地局域网连接步骤 3</summary>
+        public static string LanStep3 => StringCatalog.Get("camera.lanStep3");
+        /// <summary>camera.authStep1 (CAM-01)：Sony 访问身份验证步骤 1</summary>
+        public static string AuthStep1 => StringCatalog.Get("camera.authStep1");
+        /// <summary>camera.authStep2 (CAM-01)：Sony 访问身份验证步骤 2</summary>
+        public static string AuthStep2 => StringCatalog.Get("camera.authStep2");
         /// <summary>camera.manualHost (CAM-01)：连接引导：手动输入 IP</summary>
         public static string ManualHost => StringCatalog.Get("camera.manualHost");
         /// <summary>camera.connect (CAM-01)：连接操作</summary>
@@ -1370,6 +1386,8 @@ internal static class GeneratedStringTables
                 ["app.name.standard"] = "Pikro",
                 ["camera.addCamera"] = "添加相机",
                 ["camera.allPhotos"] = "全部照片",
+                ["camera.authStep1"] = "1. 打开相机菜单「网络」→「网络选项」",
+                ["camera.authStep2"] = "2. 「访问身份验证信息」找到「用户」「密码」",
                 ["camera.back"] = "返回",
                 ["camera.cancel"] = "取消",
                 ["camera.connect"] = "连接",
@@ -1377,7 +1395,7 @@ internal static class GeneratedStringTables
                 ["camera.connectHotspot"] = "连接相机热点",
                 ["camera.connected"] = "已连接",
                 ["camera.connecting"] = "正在连接…",
-                ["camera.credentials"] = "SSH凭据",
+                ["camera.credentials"] = "访问身份验证",
                 ["camera.currentConnection"] = "当前连接",
                 ["camera.dates"] = "拍摄日期",
                 ["camera.delete"] = "删除",
@@ -1391,7 +1409,12 @@ internal static class GeneratedStringTables
                 ["camera.hostKey"] = "主机指纹",
                 ["camera.hostKeyChanged"] = "主机指纹已变化",
                 ["camera.hotspot"] = "相机热点",
-                ["camera.manualHost"] = "手动IP",
+                ["camera.lanStep1"] = "1. 打开相机菜单「网络」→「Wi-Fi」",
+                ["camera.lanStep2"] = "2. 「访问点手动设置」连接至同一个局域网（路由器或本机热点）",
+                ["camera.lanStep3"] = "3. 「显示Wi-Fi信息」找到「IP地址」",
+                ["camera.localLan"] = "本地局域网",
+                ["camera.manualHost"] = "IP地址",
+                ["camera.ok"] = "好",
                 ["camera.pairing"] = "请在相机屏幕上确认配对",
                 ["camera.password"] = "密码",
                 ["camera.recentCameras"] = "历史相机",
@@ -1402,13 +1425,14 @@ internal static class GeneratedStringTables
                 ["camera.selectScope"] = "选择照片范围",
                 ["camera.slot"] = "卡槽{slot}",
                 ["camera.slots"] = "存储卡槽",
-                ["camera.sony"] = "Sony",
+                ["camera.sony"] = "SONY",
                 ["camera.switchCamera"] = "切换相机",
                 ["camera.switchScope"] = "切换范围",
                 ["camera.title"] = "连接相机",
-                ["camera.trust"] = "信任并继续",
+                ["camera.trust"] = "信任",
                 ["camera.unencrypted"] = "未加密",
-                ["camera.username"] = "用户名",
+                ["camera.unsupported"] = "暂未支持",
+                ["camera.username"] = "用户",
                 ["command.bindingSeparator"] = " / ",
                 ["command.exchange"] = "切换上一张",
                 ["command.fit"] = "缩放适应",
@@ -1969,6 +1993,8 @@ internal static class GeneratedStringTables
                 ["app.name.standard"] = "Pikro",
                 ["camera.addCamera"] = "Add Camera",
                 ["camera.allPhotos"] = "All Photos",
+                ["camera.authStep1"] = "1. Open camera menu Network → Network Option",
+                ["camera.authStep2"] = "2. Open Access Authen. Info to find User and Password",
                 ["camera.back"] = "Back",
                 ["camera.cancel"] = "Cancel",
                 ["camera.connect"] = "Connect",
@@ -1976,7 +2002,7 @@ internal static class GeneratedStringTables
                 ["camera.connectHotspot"] = "Connect to camera hotspot",
                 ["camera.connected"] = "Connected",
                 ["camera.connecting"] = "Connecting…",
-                ["camera.credentials"] = "SSH Credentials",
+                ["camera.credentials"] = "Access Authentication",
                 ["camera.currentConnection"] = "Current Connection",
                 ["camera.dates"] = "Capture Dates",
                 ["camera.delete"] = "Delete",
@@ -1988,9 +2014,14 @@ internal static class GeneratedStringTables
                 ["camera.guideAuth"] = "Confirm access authentication",
                 ["camera.guideWifi"] = "Turn on camera Wi-Fi",
                 ["camera.hostKey"] = "Host Key",
-                ["camera.hostKeyChanged"] = "Host key changed",
+                ["camera.hostKeyChanged"] = "Host Key Changed",
                 ["camera.hotspot"] = "Camera Hotspot",
-                ["camera.manualHost"] = "Manual IP",
+                ["camera.lanStep1"] = "1. Open camera menu Network → Wi-Fi",
+                ["camera.lanStep2"] = "2. Use Access Point Set. to join the same LAN (router or personal hotspot)",
+                ["camera.lanStep3"] = "3. Open Disp. Wi-Fi Info. to find the IP Address",
+                ["camera.localLan"] = "Local Network",
+                ["camera.manualHost"] = "IP Address",
+                ["camera.ok"] = "OK",
                 ["camera.pairing"] = "Confirm pairing on the camera",
                 ["camera.password"] = "Password",
                 ["camera.recentCameras"] = "Recent Cameras",
@@ -2001,13 +2032,14 @@ internal static class GeneratedStringTables
                 ["camera.selectScope"] = "Choose Photos",
                 ["camera.slot"] = "Slot {slot}",
                 ["camera.slots"] = "Memory Slots",
-                ["camera.sony"] = "Sony",
+                ["camera.sony"] = "SONY",
                 ["camera.switchCamera"] = "Change Camera",
                 ["camera.switchScope"] = "Change Range",
                 ["camera.title"] = "Connect Camera",
-                ["camera.trust"] = "Trust and Continue",
+                ["camera.trust"] = "Trust",
                 ["camera.unencrypted"] = "Unencrypted",
-                ["camera.username"] = "Username",
+                ["camera.unsupported"] = "Not Supported",
+                ["camera.username"] = "User",
                 ["command.bindingSeparator"] = " / ",
                 ["command.exchange"] = "Last Viewed",
                 ["command.fit"] = "Fit",

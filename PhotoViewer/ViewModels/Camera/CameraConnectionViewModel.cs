@@ -15,6 +15,7 @@ namespace PhotoViewer.ViewModels.Camera;
 public enum CameraConnectPage
 {
     Home,
+    SonyMode,
     SonyGuide,
     Credentials,
     HostKeyVerify,
@@ -36,6 +37,8 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
     private bool _disposed;
     private bool _connectInProgress;
     private bool _handedOffToMain;
+    private SavedCameraProfile? _lastAttemptProfile;
+    private CameraSshCredentials? _pendingAutoCredentials;
 
     private CameraConnectPage _page = CameraConnectPage.Home;
     private CameraConnectionState _connectionState;
@@ -43,7 +46,7 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
     private IReadOnlyList<SavedCameraProfile> _savedProfiles = [];
     private IReadOnlyList<CameraDiscoveredDevice> _discoveredDevices = [];
     private CameraHostKeyChallenge? _pendingHostKeyChallenge;
-    private string _hostAddress = SonyHotspotAddress;
+    private string _hostAddress = string.Empty;
     private string _sshUsername = string.Empty;
     private string _sshPassword = string.Empty;
     private IReadOnlyList<CameraSlotInfo> _slots = [];
@@ -73,6 +76,7 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
             if (_page == value) return;
             this.RaiseAndSetIfChanged(ref _page, value);
             this.RaisePropertyChanged(nameof(IsHomePage));
+            this.RaisePropertyChanged(nameof(IsSonyModePage));
             this.RaisePropertyChanged(nameof(IsSonyGuidePage));
             this.RaisePropertyChanged(nameof(IsCredentialsPage));
             this.RaisePropertyChanged(nameof(IsHostKeyVerifyPage));
@@ -82,6 +86,8 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
     }
 
     public bool IsHomePage => Page == CameraConnectPage.Home;
+
+    public bool IsSonyModePage => Page == CameraConnectPage.SonyMode;
 
     public bool IsSonyGuidePage => Page == CameraConnectPage.SonyGuide;
 
@@ -101,6 +107,7 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
             if (_connectionState == value) return;
             this.RaiseAndSetIfChanged(ref _connectionState, value);
             this.RaisePropertyChanged(nameof(IsConnected));
+            this.RaisePropertyChanged(nameof(IsCredentialsSubmitting));
             this.RaisePropertyChanged(nameof(CanSubmitCredentials));
         }
     }
@@ -231,15 +238,18 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
             if (_isBusy == value) return;
             this.RaiseAndSetIfChanged(ref _isBusy, value);
             this.RaisePropertyChanged(nameof(CanConnect));
+            this.RaisePropertyChanged(nameof(IsCredentialsSubmitting));
             this.RaisePropertyChanged(nameof(CanSubmitCredentials));
         }
     }
 
     public bool CanConnect => !IsBusy && !string.IsNullOrWhiteSpace(HostAddress);
 
+    public bool IsCredentialsSubmitting
+        => IsBusy && ConnectionState != CameraConnectionState.AwaitingCredentials;
+
     public bool CanSubmitCredentials
-        => !string.IsNullOrWhiteSpace(SshUsername)
-            && (!IsBusy || ConnectionState == CameraConnectionState.AwaitingCredentials);
+        => !string.IsNullOrWhiteSpace(SshUsername) && !IsCredentialsSubmitting;
 
     public bool IsHandedOffToMain => _handedOffToMain;
 
@@ -258,7 +268,14 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         ApplyManagerState(_manager.State, _manager.CurrentConnection, _manager.PendingHostKeyChallenge);
     }
 
-    /// <summary>进入 Sony 连接引导页。</summary>
+    /// <summary>进入 Sony 连接方式选择页。</summary>
+    public void OpenSonyMode()
+    {
+        ErrorMessage = null;
+        Page = CameraConnectPage.SonyMode;
+    }
+
+    /// <summary>进入 Sony 本地局域网连接引导页。</summary>
     public void OpenSonyGuide()
     {
         ErrorMessage = null;
@@ -269,10 +286,15 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
     public void BackToHome()
     {
         ErrorMessage = null;
+        _pendingAutoCredentials = null;
+        SshPassword = string.Empty;
         Page = CameraConnectPage.Home;
     }
 
-    /// <summary>使用指定主机地址发起连接（相机热点默认 192.168.122.1 或手动 IP）。</summary>
+    /// <summary>清除当前待展示错误消息（原生错误弹窗确认后调用）。</summary>
+    public void ClearError() => ErrorMessage = null;
+
+    /// <summary>使用指定主机地址发起连接（本地局域网 IP 或相机热点地址）。</summary>
     public async Task ConnectHostAsync(string? host = null, CancellationToken cancellationToken = default)
     {
         if (host is not null) HostAddress = host;
@@ -285,54 +307,65 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
 
         HostAddress = normalizedHost;
         ErrorMessage = null;
-        CameraDiscoveredDevice? discovered = null;
+        _connectInProgress = true;
+        _handedOffToMain = false;
+        IsBusy = true;
         try
         {
-            discovered = await _manager.ProbeUnicastAsync(normalizedHost, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception)
-        {
-            // 单播描述探测失败仍可尝试 PTP-IP 直连；路由策略由连接管理器决定。
-        }
-
-        SavedCameraProfile? existing = null;
-        if (discovered is not null && IsNonZero(discovered.SerialNumber))
-        {
-            existing = SavedProfiles.FirstOrDefault(profile =>
-                IsNonZero(profile.SerialNumber)
-                && string.Equals(profile.SerialNumber.Trim(), discovered.SerialNumber.Trim(), StringComparison.Ordinal));
-        }
-
-        SavedCameraProfile profile;
-        if (existing is not null)
-        {
-            profile = existing with
+            CameraDiscoveredDevice? discovered = null;
+            try
             {
-                LastHost = normalizedHost,
-                RequiresSsh = existing.RequiresSsh || discovered!.RequiresSsh,
-                DisplayName = string.IsNullOrWhiteSpace(existing.DisplayName) ? discovered!.DisplayName : existing.DisplayName,
-            };
-        }
-        else
-        {
-            string profileId = discovered is not null && IsNonZero(discovered.SerialNumber)
-                ? "sony-" + discovered.SerialNumber.Trim()
-                : Guid.NewGuid().ToString("N");
-            profile = new SavedCameraProfile(
-                profileId,
-                CameraBrand.Sony,
-                discovered?.DisplayName ?? normalizedHost,
-                discovered?.ModelName ?? string.Empty,
-                discovered?.SerialNumber ?? string.Empty,
-                normalizedHost,
-                discovered?.RequiresSsh ?? false);
-        }
+                discovered = await _manager.ProbeUnicastAsync(normalizedHost, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception)
+            {
+                // 单播描述探测失败仍可尝试 PTP-IP 直连；路由策略由连接管理器决定。
+            }
 
-        await ConnectProfileAsync(profile, cancellationToken).ConfigureAwait(false);
+            SavedCameraProfile? existing = null;
+            if (discovered is not null && IsNonZero(discovered.SerialNumber))
+            {
+                existing = SavedProfiles.FirstOrDefault(profile =>
+                    IsNonZero(profile.SerialNumber)
+                    && string.Equals(profile.SerialNumber.Trim(), discovered.SerialNumber.Trim(), StringComparison.Ordinal));
+            }
+
+            SavedCameraProfile profile;
+            if (existing is not null)
+            {
+                profile = existing with
+                {
+                    LastHost = normalizedHost,
+                    RequiresSsh = existing.RequiresSsh || discovered!.RequiresSsh,
+                    DisplayName = string.IsNullOrWhiteSpace(existing.DisplayName) ? discovered!.DisplayName : existing.DisplayName,
+                };
+            }
+            else
+            {
+                string profileId = discovered is not null && IsNonZero(discovered.SerialNumber)
+                    ? "sony-" + discovered.SerialNumber.Trim()
+                    : Guid.NewGuid().ToString("N");
+                profile = new SavedCameraProfile(
+                    profileId,
+                    CameraBrand.Sony,
+                    discovered?.DisplayName ?? normalizedHost,
+                    discovered?.ModelName ?? string.Empty,
+                    discovered?.SerialNumber ?? string.Empty,
+                    normalizedHost,
+                    discovered?.RequiresSsh ?? false);
+            }
+
+            await ConnectProfileCoreAsync(profile, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _connectInProgress = false;
+            IsBusy = false;
+        }
     }
 
     /// <summary>连接历史相机档案。</summary>
@@ -360,25 +393,39 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         IsBusy = true;
         try
         {
-            await _manager.ConnectAsync(profile, cancellationToken).ConfigureAwait(false);
-            ConnectionInfo = _manager.CurrentConnection;
-            if (Page != CameraConnectPage.ScopeSelect)
-                Page = CameraConnectPage.ScopeSelect;
-            if (Slots.Count == 0)
-                await LoadSlotsAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            ErrorMessage = DescribeException(exception);
+            await ConnectProfileCoreAsync(profile, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _connectInProgress = false;
             IsBusy = false;
+        }
+    }
+
+    private async Task ConnectProfileCoreAsync(SavedCameraProfile profile, CancellationToken cancellationToken)
+    {
+        _lastAttemptProfile = profile;
+        Slots = [];
+        SelectedSlotId = null;
+        DateBuckets = [];
+        try
+        {
+            await _manager.ConnectAsync(profile, cancellationToken).ConfigureAwait(false);
+            ConnectionInfo = _manager.CurrentConnection;
+            _pendingAutoCredentials = null;
+            SshPassword = string.Empty;
+            SavedProfiles = await _manager.GetSavedProfilesAsync(cancellationToken).ConfigureAwait(false);
+            await LoadSlotsAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _pendingAutoCredentials = null;
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _pendingAutoCredentials = null;
+            ErrorMessage = DescribeException(exception);
         }
     }
 
@@ -408,7 +455,7 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
     }
 
-    /// <summary>提交等待中的 SSH 凭据。</summary>
+    /// <summary>提交等待中的 SSH 凭据；若上一次认证已失败结束，则用当前输入重新发起连接。</summary>
     public async Task SubmitSshCredentialsAsync(CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(SshUsername))
@@ -418,16 +465,34 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
 
         ErrorMessage = null;
-        try
+        var credentials = new CameraSshCredentials(SshUsername.Trim(), SshPassword);
+        if (_manager.State == CameraConnectionState.AwaitingCredentials)
         {
-            await _manager
-                .SubmitSshCredentialsAsync(new CameraSshCredentials(SshUsername.Trim(), SshPassword), cancellationToken)
-                .ConfigureAwait(false);
-            SshPassword = string.Empty;
+            try
+            {
+                await _manager
+                    .SubmitSshCredentialsAsync(credentials, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                ErrorMessage = DescribeException(exception);
+            }
+
+            return;
         }
-        catch (Exception exception)
+
+        if (_lastAttemptProfile is { } profile)
         {
-            ErrorMessage = DescribeException(exception);
+            _pendingAutoCredentials = credentials;
+            await ConnectProfileAsync(profile, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(HostAddress))
+        {
+            _pendingAutoCredentials = credentials;
+            await ConnectHostAsync(HostAddress, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -460,6 +525,8 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         ErrorMessage = null;
         _connectInProgress = false;
         _handedOffToMain = false;
+        _pendingAutoCredentials = null;
+        SshPassword = string.Empty;
         this.RaisePropertyChanged(nameof(IsHandedOffToMain));
         try
         {
@@ -588,6 +655,18 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
     }
 
+    private async Task SubmitAutoCredentialsAsync(CameraSshCredentials credentials)
+    {
+        try
+        {
+            await _manager.SubmitSshCredentialsAsync(credentials, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            ErrorMessage = DescribeException(exception);
+        }
+    }
+
     private async Task LoadSlotsInBackgroundAsync()
     {
         try
@@ -627,6 +706,13 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         {
             case CameraConnectionState.AwaitingCredentials:
                 PendingHostKeyChallenge = null;
+                if (_pendingAutoCredentials is { } autoCredentials)
+                {
+                    _pendingAutoCredentials = null;
+                    _ = SubmitAutoCredentialsAsync(autoCredentials);
+                    break;
+                }
+
                 Page = CameraConnectPage.Credentials;
                 break;
 
@@ -698,6 +784,8 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _pendingAutoCredentials = null;
+        _sshPassword = string.Empty;
         _manager.StateChanged -= OnManagerStateChanged;
     }
 }
