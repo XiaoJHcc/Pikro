@@ -2,6 +2,7 @@ using CoreGraphics;
 using Foundation;
 using PhotoViewer.Apple;
 using PhotoViewer.Core.Platform;
+using PhotoViewer.ViewModels.Hosting;
 using PhotoViewer.ViewModels.Main;
 using UIKit;
 
@@ -38,12 +39,14 @@ internal static class iOSContextMenus
         Action openFolder, Action toggleFilm, Action toggleControl, Action toggleAnalysis, Action toggleEnhance,
         Action openTools, Action openSettings, bool exifVisible = false, bool includeExif = false, Action? toggleExif = null,
         IReadOnlyList<PhotoShareOption>? shareOptions = null, Action<PhotoShareOption>? shareAction = null,
-        bool includeSimilarity = false, bool similarityVisible = false, Action? toggleSimilarity = null)
+        bool includeSimilarity = false, bool similarityVisible = false, Action? toggleSimilarity = null,
+        Action? connectCamera = null, bool? includeConnectCamera = null)
     {
         var handlers = new Dictionary<string, Action>(StringComparer.Ordinal);
         var actions = new Dictionary<PhotoMenuItemId, Action>
         {
             [PhotoMenuItemId.OpenFolder] = openFolder,
+            [PhotoMenuItemId.ConnectCamera] = connectCamera ?? (() => { }),
             [PhotoMenuItemId.Filmstrip] = toggleFilm,
             [PhotoMenuItemId.Similarity] = toggleSimilarity ?? (() => { }),
             [PhotoMenuItemId.Analysis] = toggleAnalysis,
@@ -79,8 +82,9 @@ internal static class iOSContextMenus
             groupItems.Clear();
         }
 
+        bool showConnectCamera = includeConnectCamera ?? NativeCameraConnectPresenter.IsSupported;
         foreach (var item in PhotoMenuCatalog.Build(state, includeOpenFile: false, includeExif, includeShare: true,
-            includeSimilarity))
+            includeSimilarity, showConnectCamera))
         {
             if (item.Group != currentGroup)
             {
@@ -164,6 +168,7 @@ internal static class iOSContextMenus
     {
         PhotoMenuItemId.OpenFile => "photo.open-file",
         PhotoMenuItemId.OpenFolder => "photo.open-folder",
+        PhotoMenuItemId.ConnectCamera => "photo.connect-camera",
         PhotoMenuItemId.Share => "photo.share",
         PhotoMenuItemId.Filmstrip => "photo.film",
         PhotoMenuItemId.Similarity => "photo.similarity",
@@ -180,6 +185,7 @@ internal static class iOSContextMenus
     {
         PhotoMenuItemId.OpenFile => AppleSymbolNames.Menu.OpenFile,
         PhotoMenuItemId.OpenFolder => AppleSymbolNames.Menu.OpenFolder,
+        PhotoMenuItemId.ConnectCamera => AppleSymbolNames.Menu.ConnectCamera,
         PhotoMenuItemId.Share => AppleSymbolNames.Menu.Share,
         PhotoMenuItemId.Filmstrip => AppleSymbolNames.Menu.Filmstrip,
         PhotoMenuItemId.Similarity => AppleSymbolNames.Menu.Similarity,

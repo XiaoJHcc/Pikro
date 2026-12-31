@@ -71,6 +71,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Pikro uses the local network to connect to your camera wirelessly and read your photos.</string>
 	<key>MinimumOSVersion</key>
 	<string>26.0</string>
 	<key>UIDeviceFamily</key>

@@ -101,6 +101,7 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
             if (_connectionState == value) return;
             this.RaiseAndSetIfChanged(ref _connectionState, value);
             this.RaisePropertyChanged(nameof(IsConnected));
+            this.RaisePropertyChanged(nameof(CanSubmitCredentials));
         }
     }
 
@@ -236,7 +237,9 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
 
     public bool CanConnect => !IsBusy && !string.IsNullOrWhiteSpace(HostAddress);
 
-    public bool CanSubmitCredentials => !IsBusy && !string.IsNullOrWhiteSpace(SshUsername);
+    public bool CanSubmitCredentials
+        => !string.IsNullOrWhiteSpace(SshUsername)
+            && (!IsBusy || ConnectionState == CameraConnectionState.AwaitingCredentials);
 
     public bool IsHandedOffToMain => _handedOffToMain;
 
@@ -435,7 +438,58 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         try
         {
             await _manager.ResolveHostKeyChallengeAsync(trust, cancellationToken).ConfigureAwait(false);
-            if (trust) PendingHostKeyChallenge = null;
+            if (trust)
+            {
+                PendingHostKeyChallenge = null;
+            }
+            else
+            {
+                PendingHostKeyChallenge = null;
+                Page = CameraConnectPage.Home;
+            }
+        }
+        catch (Exception exception)
+        {
+            ErrorMessage = DescribeException(exception);
+        }
+    }
+
+    /// <summary>断开当前相机会话并回到相机首页。</summary>
+    public async Task DisconnectAsync(CancellationToken cancellationToken = default)
+    {
+        ErrorMessage = null;
+        _connectInProgress = false;
+        _handedOffToMain = false;
+        this.RaisePropertyChanged(nameof(IsHandedOffToMain));
+        try
+        {
+            await _manager.DisconnectAsync(cancellationToken).ConfigureAwait(false);
+            ApplyManagerState(_manager.State, _manager.CurrentConnection, _manager.PendingHostKeyChallenge);
+            Page = CameraConnectPage.Home;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            ErrorMessage = DescribeException(exception);
+        }
+    }
+
+    /// <summary>删除历史相机档案，并同步清理其 Keychain 凭据与权威主机指纹。</summary>
+    public async Task DeleteSavedProfileAsync(string profileId, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
+        ErrorMessage = null;
+        try
+        {
+            await _manager.DeleteProfileAsync(profileId, cancellationToken).ConfigureAwait(false);
+            SavedProfiles = await _manager.GetSavedProfilesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception exception)
         {

@@ -343,6 +343,11 @@
       "spec": "TOOLBAR-01",
       "desc": "当前无照片时的状态标签"
     },
+    "status.preparingShare": {
+      "group": "status",
+      "spec": "STATE-03",
+      "desc": "远端照片分享准备中的轻量提示"
+    },
     "advice.reselect": {
       "group": "advice",
       "spec": "COPY-03",
@@ -3082,6 +3087,61 @@
       "group": "camera",
       "spec": "CAM-01",
       "desc": "相机已连接状态"
+    },
+    "camera.currentConnection": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "相机连接首页：当前连接分组标题"
+    },
+    "camera.savedCameras": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "相机连接首页：已保存相机分组标题"
+    },
+    "camera.addCamera": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "相机连接首页：添加相机分组标题"
+    },
+    "camera.disconnected": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "远端相机目录断线状态"
+    },
+    "camera.reconnect": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "重新连接相机按钮"
+    },
+    "camera.guideWifi": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "Sony 引导步骤：开启相机 Wi-Fi"
+    },
+    "camera.guideAuth": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "Sony 引导步骤：确认访问认证"
+    },
+    "camera.connectHotspot": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "Sony 引导：连接相机热点"
+    },
+    "camera.encrypted": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "相机连接已加密"
+    },
+    "camera.unencrypted": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "相机连接未加密"
+    },
+    "camera.delete": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "删除已保存相机"
     },
     "camera.recentCameras": {
       "group": "camera",

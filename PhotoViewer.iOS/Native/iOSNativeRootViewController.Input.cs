@@ -313,6 +313,8 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
         _main.CurrentFile != null,
         () => _ = OpenFolderPickerAsync(), _main.ToggleThumbnailView, _main.ToggleControlView, _main.ToggleAnalysisView,
         () => _session.ToggleEnhanced(), ShowTools, _main.OpenSettingWindow,
+        connectCamera: () => NativeCameraConnectPresenter.Show(),
+        includeConnectCamera: NativeCameraConnectPresenter.IsSupported,
         exifVisible: _main.IsExifViewVisible,
         includeExif: _form != ScreenForm.Wide,
         toggleExif: _main.ToggleExifView,
@@ -322,19 +324,29 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
         similarityVisible: _main.FileVM.FilterBar.IsSimilarityPanelOpen,
         toggleSimilarity: () => _main.FileVM.FilterBar.IsSimilarityPanelOpen = !_main.FileVM.FilterBar.IsSimilarityPanelOpen);
 
+    private readonly object _shareGate = new();
     private CancellationTokenSource? _shareCts;
+
+    /// <summary>取消尚未完成的分享准备（切图、再次分享或退出时），不触碰主图自身的单飞下载。</summary>
+    private void CancelPendingShare()
+    {
+        CancellationTokenSource? pending;
+        lock (_shareGate)
+        {
+            pending = _shareCts;
+            _shareCts = null;
+        }
+
+        if (pending == null) return;
+        try { pending.Cancel(); } catch { }
+        pending.Dispose();
+    }
 
     private void SharePhotoOption(PhotoShareOption option)
     {
-        var previous = _shareCts;
-        _shareCts = null;
-        if (previous != null)
-        {
-            try { previous.Cancel(); } catch { }
-            previous.Dispose();
-        }
+        CancelPendingShare();
         var cts = new CancellationTokenSource();
-        _shareCts = cts;
+        lock (_shareGate) _shareCts = cts;
         UIView? anchor = _form != ScreenForm.Wide
             ? (_phoneControlsBuilt && !_phoneMore.Hidden ? _phoneMore
                 : _phoneControlsBuilt && !_phoneFilterMore.Hidden ? _phoneMoreSegment : _photoPane)

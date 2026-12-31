@@ -17,6 +17,7 @@ internal sealed class iOSFolderUnavailableBar : UIView
 
     private readonly UILabel _label = new();
     private readonly UIButton _button = new(UIButtonType.System);
+    private bool _isRemote;
 
     /// <summary>用户点击「重新打开…」。</summary>
     internal event Action? ReopenRequested;
@@ -27,6 +28,8 @@ internal sealed class iOSFolderUnavailableBar : UIView
     internal string Text => _label.Text ?? string.Empty;
     /// <summary>「重新打开…」原生文字按钮，供验收核对文案与可用态。</summary>
     internal UIButton ActionButton => _button;
+    /// <summary>当前是否按远端相机目录呈现（相机断线文案与「重新连接」）。</summary>
+    internal bool IsRemoteMode => _isRemote;
 
     /// <summary>建立深色圆角状态条、只读文本与文字按钮。</summary>
     internal iOSFolderUnavailableBar() : base(CGRect.Empty)
@@ -37,7 +40,6 @@ internal sealed class iOSFolderUnavailableBar : UIView
         ClipsToBounds = true;
         Hidden = true;
 
-        _label.Text = StatusMessages.FolderUnavailable;
         _label.Font = UIFont.SystemFontOfSize((nfloat)DesignTokens.StatusToastFontSize)!;
         _label.TextColor = iOSColors.FromToken(DesignTokens.ColorStatusToastForeground);
         _label.Lines = 1;
@@ -45,20 +47,34 @@ internal sealed class iOSFolderUnavailableBar : UIView
         _label.BackgroundColor = UIColor.Clear;
         AddSubview(_label);
 
-        _button.SetTitle(StatusMessages.ReopenFolder, UIControlState.Normal);
         _button.SetTitleColor(UIColor.SystemBlue, UIControlState.Normal);
         _button.TitleLabel.Font = UIFont.SystemFontOfSize((nfloat)DesignTokens.StatusToastFontSize, UIFontWeight.Medium)!;
         _button.TitleLabel.LineBreakMode = UILineBreakMode.TailTruncation;
         _button.TouchUpInside += (_, _) => ReopenRequested?.Invoke();
         AddSubview(_button);
+        UpdateTexts();
+    }
+
+    /// <summary>切换本地目录与远端相机目录的状态文案：远端显示相机断线与「重新连接」。</summary>
+    /// <param name="isRemote">当前目录是否来自远端相机会话。</param>
+    internal void SetRemoteMode(bool isRemote)
+    {
+        if (_isRemote == isRemote) return;
+        _isRemote = isRemote;
+        UpdateTexts();
     }
 
     /// <summary>语言切换后刷新状态文案与按钮标题。</summary>
     internal void RefreshLocalization()
     {
-        _label.Text = StatusMessages.FolderUnavailable;
-        _button.SetTitle(StatusMessages.ReopenFolder, UIControlState.Normal);
+        UpdateTexts();
         SetNeedsLayout();
+    }
+
+    private void UpdateTexts()
+    {
+        _label.Text = _isRemote ? Strings.Camera.Disconnected : StatusMessages.FolderUnavailable;
+        _button.SetTitle(_isRemote ? Strings.Camera.Reconnect : StatusMessages.ReopenFolder, UIControlState.Normal);
     }
 
     /// <summary>只有文字按钮参与命中测试，其余触摸穿透到主图。</summary>

@@ -142,6 +142,10 @@
         <PropertyGroup>
             <AppBundleManifest>$(_SyncedInfoPlist)</AppBundleManifest>
         </PropertyGroup>
+        <!-- SDK 的 _CompileAppManifest 只监听输入清单文件，源 Info.plist 变化时补入输入项以触发重新编译。 -->
+        <ItemGroup>
+            <_CompileAppManifestInputFile Include="$(_SyncedInfoPlist)" />
+        </ItemGroup>
         <Message Importance="high" Text="[版本同步] $(ApplicationTitle) $(AppVersion) ($(AppBuildNumber)) $(PhotoViewerPackageId) → $(_SyncedInfoPlist)" />
     </Target>
 

@@ -7,8 +7,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using CoreGraphics;
 using Foundation;
+using PhotoViewer.Bootstrap;
+using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Image;
 using PhotoViewer.Core.Platform;
+using PhotoViewer.Core.Storage;
 using PhotoViewer.ViewModels.Main;
 using UIKit;
 
@@ -34,6 +37,13 @@ internal static class iOSShareService
 
         try
         {
+            if (option.File.File.Profile.Tier == StorageAccessTier.RemoteProtocol
+                && !HasCompletedMaterializedCache(option.File.File))
+            {
+                await UiDispatcher.InvokeAsync(() => showToast(Strings.Status.PreparingShare))
+                    .ConfigureAwait(false);
+            }
+
             string sharePath;
             if (option.Kind == PhotoShareOptionKind.ConvertToJpg)
             {
@@ -54,7 +64,7 @@ internal static class iOSShareService
 
             await UiDispatcher.InvokeAsync(() =>
             {
-                if (presenter.View?.Window == null) return;
+                if (cancellationToken.IsCancellationRequested || presenter.View?.Window == null) return;
                 var url = NSUrl.FromFilename(sharePath);
                 var activity = new UIActivityViewController(new NSObject[] { url }, null);
                 if (activity.PopoverPresentationController is { } popover)
@@ -78,6 +88,21 @@ internal static class iOSShareService
             AppLog.For(typeof(iOSShareService)).LogWarning(ex, "分享文件 {FileName} 失败", option.File.File.Name);
             await UiDispatcher.InvokeAsync(() =>
                 showToast(StatusMessages.ShareFailed(option.File.File.Name, StatusMessages.ReasonFor(ex)))).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>零网络查询远端文件是否已有完整物化缓存，决定是否需要先提示正在准备分享。</summary>
+    private static bool HasCompletedMaterializedCache(IFileRef file)
+    {
+        try
+        {
+            if (AppBootstrap.FileMaterializer is not { } materializer) return false;
+            using IMaterializedFile? lease = materializer.TryAcquireCompleted(file);
+            return lease is not null;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 }

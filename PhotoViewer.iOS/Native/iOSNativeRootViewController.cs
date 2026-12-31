@@ -657,12 +657,7 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
     {
         if (disposing)
         {
-            if (_shareCts != null)
-            {
-                try { _shareCts.Cancel(); } catch { }
-                _shareCts.Dispose();
-                _shareCts = null;
-            }
+            CancelPendingShare();
             _session.Changed -= OnSessionChanged;
             _session.Notice -= OnSessionNotice;
             _photo.ViewportChanged -= ReportViewport;
@@ -807,6 +802,7 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
         bool unavailable = _main.FolderVM.IsFolderUnavailable;
         _session.SetStorageUnavailable(unavailable);
         if (!IsViewLoaded) return;
+        _folderUnavailable.SetRemoteMode(_main.FolderVM.IsCurrentFolderRemote);
         _folderUnavailable.Hidden = !unavailable;
         if (unavailable)
         {
@@ -844,6 +840,8 @@ internal sealed partial class iOSNativeRootViewController : UIViewController
     {
         if (args.PropertyName == nameof(MainViewModel.CurrentFile))
         {
+            // 切图取消尚未完成的分享准备；主图单飞下载由展示会话自行管理，不随分享取消。
+            CancelPendingShare();
             // 同步登记"取消此刻之前的定位"，让切图后立刻发起的显式定位（上一张/下一张）胜出（[FILM-01/02]）。
             _filmstrip.CancelScrollUpToNow();
             _modifierWheel.Reset();

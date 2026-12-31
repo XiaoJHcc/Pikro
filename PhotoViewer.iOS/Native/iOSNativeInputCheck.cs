@@ -189,9 +189,9 @@ internal static class iOSNativeInputCheck
         // MENU-01：手机形态在栏位组末尾多一项 EXIF 开关；宽形态 AI 版在「胶片栏」下一行多一项相似聚类，二者不并存。
         string[] expected = root.Form == ScreenForm.Wide
             ? iOSAppCapabilities.HasDino
-                ? ["photo.open-folder", "photo.share", "photo.film", "photo.similarity", "photo.analysis", "photo.control", "photo.enhance", "photo.tools", "photo.settings.open"]
-                : ["photo.open-folder", "photo.share", "photo.film", "photo.analysis", "photo.control", "photo.enhance", "photo.tools", "photo.settings.open"]
-            : ["photo.open-folder", "photo.share", "photo.film", "photo.analysis", "photo.control", "photo.exif", "photo.enhance", "photo.tools", "photo.settings.open"];
+                ? ["photo.open-folder", "photo.connect-camera", "photo.share", "photo.film", "photo.similarity", "photo.analysis", "photo.control", "photo.enhance", "photo.tools", "photo.settings.open"]
+                : ["photo.open-folder", "photo.connect-camera", "photo.share", "photo.film", "photo.analysis", "photo.control", "photo.enhance", "photo.tools", "photo.settings.open"]
+            : ["photo.open-folder", "photo.connect-camera", "photo.share", "photo.film", "photo.analysis", "photo.control", "photo.exif", "photo.enhance", "photo.tools", "photo.settings.open"];
         if (!actions.Select(action => action.Id).SequenceEqual(expected))
             throw new InvalidOperationException($"主图菜单项与约定不符：{string.Join(",", actions.Select(action => action.Id))}");
         if (actions.Any(action => !action.HasImage)) throw new InvalidOperationException("主图菜单存在无 SF Symbols 图标的项");
@@ -208,7 +208,8 @@ internal static class iOSNativeInputCheck
 
         // MENU-07：无照片时「雾天增强」与「分享」不可用，其余项照常可用（工具仍可打开空态）。
         var noPhoto = iOSContextMenus.Photo(true, true, false, false, hasPhoto: false,
-            () => { }, () => { }, () => { }, () => { }, () => { }, () => { }, () => { });
+            () => { }, () => { }, () => { }, () => { }, () => { }, () => { }, () => { },
+            connectCamera: () => { }, includeConnectCamera: true);
         var noPhotoActions = Flatten(noPhoto.Menu);
         if (!noPhotoActions.Single(action => action.Id == "photo.enhance").Attributes.HasFlag(UIMenuElementAttributes.Disabled))
             throw new InvalidOperationException("MENU-07：无照片时「雾天增强」仍可用");
@@ -219,6 +220,8 @@ internal static class iOSNativeInputCheck
             throw new InvalidOperationException("MENU-07：无照片时除「雾天增强」「分享」外的项不应禁用");
         if (noPhotoActions.Single(action => action.Id == "photo.tools").Attributes.HasFlag(UIMenuElementAttributes.Disabled))
             throw new InvalidOperationException("MENU-07：无照片时「工具…」应保持可用（打开空态）");
+        if (noPhotoActions.Single(action => action.Id == "photo.connect-camera").Attributes.HasFlag(UIMenuElementAttributes.Disabled))
+            throw new InvalidOperationException("无照片时「连接相机…」应保持可用");
         var withPhoto = iOSContextMenus.Photo(true, true, false, false, hasPhoto: true,
             () => { }, () => { }, () => { }, () => { }, () => { }, () => { }, () => { });
         if (Flatten(withPhoto.Menu).Single(action => action.Id == "photo.enhance").Attributes.HasFlag(UIMenuElementAttributes.Disabled))

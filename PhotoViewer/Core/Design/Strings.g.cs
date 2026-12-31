@@ -121,6 +121,8 @@ public static partial class Strings
         public static string RatingFallbackToDatabaseOnly => StringCatalog.Get("status.ratingFallbackToDatabaseOnly");
         /// <summary>status.noPhoto (TOOLBAR-01)：当前无照片时的状态标签</summary>
         public static string NoPhoto => StringCatalog.Get("status.noPhoto");
+        /// <summary>status.preparingShare (STATE-03)：远端照片分享准备中的轻量提示</summary>
+        public static string PreparingShare => StringCatalog.Get("status.preparingShare");
     }
 
     public static class Advice
@@ -1231,6 +1233,28 @@ public static partial class Strings
         public static string Discover => StringCatalog.Get("camera.discover");
         /// <summary>camera.connected (CAM-01)：相机已连接状态</summary>
         public static string Connected => StringCatalog.Get("camera.connected");
+        /// <summary>camera.currentConnection (CAM-01)：相机连接首页：当前连接分组标题</summary>
+        public static string CurrentConnection => StringCatalog.Get("camera.currentConnection");
+        /// <summary>camera.savedCameras (CAM-01)：相机连接首页：已保存相机分组标题</summary>
+        public static string SavedCameras => StringCatalog.Get("camera.savedCameras");
+        /// <summary>camera.addCamera (CAM-01)：相机连接首页：添加相机分组标题</summary>
+        public static string AddCamera => StringCatalog.Get("camera.addCamera");
+        /// <summary>camera.disconnected (CAM-01)：远端相机目录断线状态</summary>
+        public static string Disconnected => StringCatalog.Get("camera.disconnected");
+        /// <summary>camera.reconnect (CAM-01)：重新连接相机按钮</summary>
+        public static string Reconnect => StringCatalog.Get("camera.reconnect");
+        /// <summary>camera.guideWifi (CAM-01)：Sony 引导步骤：开启相机 Wi-Fi</summary>
+        public static string GuideWifi => StringCatalog.Get("camera.guideWifi");
+        /// <summary>camera.guideAuth (CAM-01)：Sony 引导步骤：确认访问认证</summary>
+        public static string GuideAuth => StringCatalog.Get("camera.guideAuth");
+        /// <summary>camera.connectHotspot (CAM-01)：Sony 引导：连接相机热点</summary>
+        public static string ConnectHotspot => StringCatalog.Get("camera.connectHotspot");
+        /// <summary>camera.encrypted (CAM-01)：相机连接已加密</summary>
+        public static string Encrypted => StringCatalog.Get("camera.encrypted");
+        /// <summary>camera.unencrypted (CAM-01)：相机连接未加密</summary>
+        public static string Unencrypted => StringCatalog.Get("camera.unencrypted");
+        /// <summary>camera.delete (CAM-01)：删除已保存相机</summary>
+        public static string Delete => StringCatalog.Get("camera.delete");
         /// <summary>camera.recentCameras (CAM-01)：历史相机列表标题</summary>
         public static string RecentCameras => StringCatalog.Get("camera.recentCameras");
         /// <summary>camera.credentials (CAM-01)：SSH 凭据页标题</summary>
@@ -1334,18 +1358,26 @@ internal static class GeneratedStringTables
                 ["analysis.tile.sharpness"] = "锐度",
                 ["app.name.ai"] = "Pikro AI",
                 ["app.name.standard"] = "Pikro",
+                ["camera.addCamera"] = "添加相机",
                 ["camera.allPhotos"] = "全部照片",
                 ["camera.back"] = "返回",
                 ["camera.cancel"] = "取消",
                 ["camera.connect"] = "连接",
                 ["camera.connectFailed"] = "无法连接相机",
+                ["camera.connectHotspot"] = "连接相机热点",
                 ["camera.connected"] = "已连接",
                 ["camera.connecting"] = "正在连接…",
                 ["camera.credentials"] = "SSH凭据",
+                ["camera.currentConnection"] = "当前连接",
                 ["camera.dates"] = "拍摄日期",
-                ["camera.disconnect"] = "断开",
+                ["camera.delete"] = "删除",
+                ["camera.disconnect"] = "断开连接",
+                ["camera.disconnected"] = "相机已断开",
                 ["camera.discover"] = "搜索相机",
                 ["camera.emptySlot"] = "此卡槽没有照片",
+                ["camera.encrypted"] = "已加密",
+                ["camera.guideAuth"] = "确认访问认证",
+                ["camera.guideWifi"] = "开启相机Wi-Fi",
                 ["camera.hostKey"] = "主机指纹",
                 ["camera.hostKeyChanged"] = "主机指纹已变化",
                 ["camera.hotspot"] = "相机热点",
@@ -1353,8 +1385,10 @@ internal static class GeneratedStringTables
                 ["camera.pairing"] = "请在相机屏幕上确认配对",
                 ["camera.password"] = "密码",
                 ["camera.recentCameras"] = "历史相机",
+                ["camera.reconnect"] = "重新连接",
                 ["camera.reject"] = "拒绝",
                 ["camera.retry"] = "重试",
+                ["camera.savedCameras"] = "已保存的相机",
                 ["camera.selectScope"] = "选择照片范围",
                 ["camera.slot"] = "卡槽{slot}",
                 ["camera.slots"] = "存储卡槽",
@@ -1362,7 +1396,8 @@ internal static class GeneratedStringTables
                 ["camera.switchCamera"] = "切换相机",
                 ["camera.switchScope"] = "切换范围",
                 ["camera.title"] = "连接相机",
-                ["camera.trust"] = "信任并连接",
+                ["camera.trust"] = "信任并继续",
+                ["camera.unencrypted"] = "未加密",
                 ["camera.username"] = "用户名",
                 ["command.bindingSeparator"] = " / ",
                 ["command.exchange"] = "切换上一张",
@@ -1758,6 +1793,7 @@ internal static class GeneratedStringTables
                 ["status.folderFallbackName"] = "文件夹",
                 ["status.folderUnavailable"] = "文件夹不可用",
                 ["status.noPhoto"] = "无照片",
+                ["status.preparingShare"] = "正在准备分享…",
                 ["status.ratingFallbackToDatabaseOnly"] = "原文件不支持写入内嵌XMP，已仅写入星级数据库",
                 ["status.ratingSavedToDatabaseOnly"] = "已仅写入星级数据库",
                 ["status.reopenFolder"] = "重新打开…",
@@ -1916,18 +1952,26 @@ internal static class GeneratedStringTables
                 ["analysis.tile.sharpness"] = "Sharpness",
                 ["app.name.ai"] = "Pikro AI",
                 ["app.name.standard"] = "Pikro",
+                ["camera.addCamera"] = "Add Camera",
                 ["camera.allPhotos"] = "All Photos",
                 ["camera.back"] = "Back",
                 ["camera.cancel"] = "Cancel",
                 ["camera.connect"] = "Connect",
                 ["camera.connectFailed"] = "Unable to connect to the camera",
+                ["camera.connectHotspot"] = "Connect to camera hotspot",
                 ["camera.connected"] = "Connected",
                 ["camera.connecting"] = "Connecting…",
                 ["camera.credentials"] = "SSH Credentials",
+                ["camera.currentConnection"] = "Current Connection",
                 ["camera.dates"] = "Capture Dates",
+                ["camera.delete"] = "Delete",
                 ["camera.disconnect"] = "Disconnect",
+                ["camera.disconnected"] = "Camera Disconnected",
                 ["camera.discover"] = "Search Cameras",
                 ["camera.emptySlot"] = "No photos on this slot",
+                ["camera.encrypted"] = "Encrypted",
+                ["camera.guideAuth"] = "Confirm access authentication",
+                ["camera.guideWifi"] = "Turn on camera Wi-Fi",
                 ["camera.hostKey"] = "Host Key",
                 ["camera.hostKeyChanged"] = "Host key changed",
                 ["camera.hotspot"] = "Camera Hotspot",
@@ -1935,8 +1979,10 @@ internal static class GeneratedStringTables
                 ["camera.pairing"] = "Confirm pairing on the camera",
                 ["camera.password"] = "Password",
                 ["camera.recentCameras"] = "Recent Cameras",
+                ["camera.reconnect"] = "Reconnect",
                 ["camera.reject"] = "Reject",
                 ["camera.retry"] = "Retry",
+                ["camera.savedCameras"] = "Saved Cameras",
                 ["camera.selectScope"] = "Choose Photos",
                 ["camera.slot"] = "Slot {slot}",
                 ["camera.slots"] = "Memory Slots",
@@ -1944,7 +1990,8 @@ internal static class GeneratedStringTables
                 ["camera.switchCamera"] = "Change Camera",
                 ["camera.switchScope"] = "Change Range",
                 ["camera.title"] = "Connect Camera",
-                ["camera.trust"] = "Trust and Connect",
+                ["camera.trust"] = "Trust and Continue",
+                ["camera.unencrypted"] = "Unencrypted",
                 ["camera.username"] = "Username",
                 ["command.bindingSeparator"] = " / ",
                 ["command.exchange"] = "Last Viewed",
@@ -2340,6 +2387,7 @@ internal static class GeneratedStringTables
                 ["status.folderFallbackName"] = "Folder",
                 ["status.folderUnavailable"] = "Folder Unavailable",
                 ["status.noPhoto"] = "No Photo",
+                ["status.preparingShare"] = "Preparing to share…",
                 ["status.ratingFallbackToDatabaseOnly"] = "Format does not support embedded XMP; saved to rating database only",
                 ["status.ratingSavedToDatabaseOnly"] = "Saved to rating database only",
                 ["status.reopenFolder"] = "Reopen…",

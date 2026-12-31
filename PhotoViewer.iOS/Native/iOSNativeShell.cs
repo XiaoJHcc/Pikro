@@ -13,8 +13,10 @@ using PhotoViewer.Core.AI;
 using PhotoViewer.Core.Image;
 using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Platform;
+using PhotoViewer.Core.Remote.Ptp;
 using PhotoViewer.Core.Settings;
 using PhotoViewer.Core.Storage;
+using PhotoViewer.Core.Storage.IO;
 using PhotoViewer.ViewModels.Hosting;
 using PhotoViewer.iOS.Core;
 using PhotoViewer.ViewModels.Main;
@@ -42,6 +44,8 @@ public static class iOSNativeShell
     private static MainViewModel? _main;
     private static iOSNativeSettingsPresenter? _settingsPresenter;
     private static iOSNativeRootViewController? _rootViewController;
+    private static MaterializedFileCache? _materializedCache;
+    private static PtpCameraConnectionService? _cameraConnectionManager;
 
     /// <summary>诊断日志工厂（私有滚动文件 + NSLog 桥）；退出第 7 步随门面一起释放。</summary>
     private static AppLogFactory? s_logFactory;
@@ -390,12 +394,50 @@ public static class iOSNativeShell
         AppBootstrap.RegisterMemoryBudgetProvider(new iOSMemoryBudgetProvider());
         _settingsPresenter = new iOSNativeSettingsPresenter();
         NativeWindowPresenter.Initialize(new iOSWindowPresenter(_settingsPresenter, () => _main!.Tools));
+        // 可再生相机物化缓存落在系统可回收的 Caches 目录（按版别隔离），避免 512 MB 缓存进入 Documents 触发 iCloud 备份；
+        // 相机网络上下文与 Keychain 凭据存储在平台层装配，连接引导展示器沿用原生窗口展示器模式直接注入。
+        var materializedCache = new MaterializedFileCache(
+            ResolvePtpMaterializedCacheDirectory(),
+            512L * 1024 * 1024);
+        _materializedCache = materializedCache;
+        AppBootstrap.RegisterFileMaterializer(materializedCache);
+        var cameraConnectionManager = new PtpCameraConnectionService(
+            iOSCameraNetworkContext.Create(),
+            new iOSCameraCredentialStore());
+        _cameraConnectionManager = cameraConnectionManager;
+        AppBootstrap.RegisterCameraConnectionManager(cameraConnectionManager);
+        NativeCameraConnectPresenter.Initialize(
+            new iOSCameraConnectPresenter(cameraConnectionManager, OpenCameraFolderAsync));
 #if PHOTOVIEWER_DINO
         InstallOnnxRuntimeStaticResolver();
         DinoFeatureExtractor.ConfigureSession(options => options.AppendExecutionProvider_CoreML());
         AppBootstrap.RegisterInferenceAccelerator(new InferenceAcceleration("CoreML"));
 #endif
         BootTrace.Mark("native shell: platform facades ready");
+    }
+
+    /// <summary>Caches 目录下按版别隔离的相机物化缓存目录（系统可回收，不进入 iCloud 备份）。</summary>
+    private static string ResolvePtpMaterializedCacheDirectory()
+    {
+        string cachesRoot = NSSearchPath.GetDirectories(
+                NSSearchPathDirectory.CachesDirectory, NSSearchPathDomain.User, true)
+            .FirstOrDefault() ?? Path.GetTempPath();
+#if PHOTOVIEWER_DINO
+        const string productKey = AppDataRootProductKeys.Ai;
+#else
+        const string productKey = AppDataRootProductKeys.Standard;
+#endif
+        return Path.Combine(cachesRoot, productKey, "ptp-materialized");
+    }
+
+    /// <summary>相机连接浮窗交接目录：在 UI 线程打开远端相机目录，主屏接管会话。</summary>
+    private static async Task OpenCameraFolderAsync(IFolderRef folder)
+    {
+        MainViewModel main = _main
+            ?? throw new InvalidOperationException("主屏尚未就绪，无法打开相机目录。");
+        await UiDispatcher.InvokeAsync(() => main.FolderVM.OpenFolderAsync(folder))
+            .Unwrap()
+            .ConfigureAwait(false);
     }
 
 #if PHOTOVIEWER_DINO
@@ -622,6 +664,12 @@ public static class iOSNativeShell
         session?.Dispose();
         root?.Dispose();
         main?.Dispose();
+        var materializedCache = _materializedCache;
+        _materializedCache = null;
+        materializedCache?.Dispose();
+        var cameraConnectionManager = _cameraConnectionManager;
+        _cameraConnectionManager = null;
+        cameraConnectionManager?.Dispose();
         _openBridge = null;
         _openRequests = null;
     }

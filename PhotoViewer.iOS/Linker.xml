@@ -17,5 +17,12 @@
   <!-- DI container uses reflection -->
   <assembly fullname="Microsoft.Extensions.DependencyInjection" preserve="all" />
   <assembly fullname="Microsoft.Extensions.DependencyInjection.Abstractions" preserve="all" />
-</linker>
 
+  <!-- 相机无线接入（PTP/IP + SSH 2.0）：SSH.NET / BouncyCastle 与外部协议库按全量保留避免裁剪反射与加密路径 -->
+  <assembly fullname="Renci.SshNet" preserve="all" />
+  <assembly fullname="BouncyCastle.Cryptography" preserve="all" />
+  <assembly fullname="PtpRemote.Abstractions" preserve="all" />
+  <assembly fullname="PtpRemote.Ptp" preserve="all" />
+  <assembly fullname="PtpRemote.Transport.Ssh" preserve="all" />
+  <assembly fullname="PtpRemote.Sdi" preserve="all" />
+</linker>
