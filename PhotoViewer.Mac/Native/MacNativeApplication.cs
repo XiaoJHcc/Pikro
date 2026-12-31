@@ -120,8 +120,9 @@ public static class MacNativeApplication
 #endif
         AppBootstrap.RegisterViewStateStore(viewState);
 #if PHOTOVIEWER_DINO
-        DinoFeatureExtractor.ConfigureSession(options => options.AppendExecutionProvider_CoreML());
-        AppBootstrap.RegisterInferenceAccelerator(new InferenceAcceleration("CoreML"));
+        AppBootstrap.RegisterInferenceAccelerator(
+            new InferenceAcceleration("CoreML"),
+            options => options.AppendExecutionProvider_CoreML());
 #endif
         using var appDelegate = new NativeDelegate(args, settingsRepository, viewState);
         application.Delegate = appDelegate;

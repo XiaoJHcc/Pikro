@@ -14,6 +14,10 @@ using PhotoViewer.Core.Settings;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.ViewModels.Main;
 using PhotoViewer.Core.Storage.IO;
+#if PHOTOVIEWER_DINO
+using Microsoft.ML.OnnxRuntime;
+using PhotoViewer.Core.AI;
+#endif
 
 namespace CoreContractCheck;
 
@@ -166,6 +170,16 @@ internal static class BootstrapAssemblyChecks
         MarkerPicker picker,
         FixedBudgetProvider budgetProvider)
     {
+#if PHOTOVIEWER_DINO
+        var registeredAccelerator = new InferenceAcceleration("ProbeEP");
+        Action<SessionOptions> configureFirst = _ => { };
+        Action<SessionOptions> configureSecond = _ => { };
+        AppBootstrap.RegisterInferenceAccelerator(registeredAccelerator, configureFirst);
+        c.True("冻结前可登记推理加速提供器",
+            ReferenceEquals(registeredAccelerator, AppBootstrap.InferenceAccelerator));
+        c.True("冻结前可登记加速会话配置回调",
+            ReferenceEquals(configureFirst, OnnxInferenceRuntime.ConfiguratorOrNull));
+#endif
         var report = AppBootstrap.VerifyAssemblyComplete("CoreContractCheck");
         c.True("装配自检通过后冻结端口", report.Frozen);
         c.True("装配门面报告冻结状态", AppBootstrap.IsFrozen);
@@ -229,6 +243,51 @@ internal static class BootstrapAssemblyChecks
         var bridge = AppBootstrap.ExternalOpenBridge;
         c.True("外部打开桥接已登记", bridge is { Inbox: not null });
         c.True("外部打开桥接描述可追溯", bridge is { Platform.Length: > 0, Wiring.Length: > 0 });
+
+#if PHOTOVIEWER_DINO
+        c.True("冻结后等值重登记推理加速不抛错", !ThrowsAny(
+            () => AppBootstrap.RegisterInferenceAccelerator(
+                new InferenceAcceleration("ProbeEP"), configureFirst)));
+        c.True("冻结后等值重登记保持原推理加速描述",
+            ReferenceEquals(registeredAccelerator, AppBootstrap.InferenceAccelerator));
+        c.True("冻结后等值重登记保持原加速配置回调",
+            ReferenceEquals(configureFirst, OnnxInferenceRuntime.ConfiguratorOrNull));
+
+        var replacementsBeforeRejected = AppBootstrap.PostFreezeReplacementCount;
+        c.True("冻结后更换加速 Provider 抛 InvalidOperationException", ThrowsInvalidOperation(
+            () => AppBootstrap.RegisterInferenceAccelerator(
+                new InferenceAcceleration("OtherEP"), configureFirst)));
+        c.True("冻结后更换加速配置回调抛 InvalidOperationException", ThrowsInvalidOperation(
+            () => AppBootstrap.RegisterInferenceAccelerator(
+                new InferenceAcceleration("ProbeEP"), configureSecond)));
+        c.True("冻结后拒绝更换不改写推理加速描述",
+            ReferenceEquals(registeredAccelerator, AppBootstrap.InferenceAccelerator));
+        c.True("冻结后拒绝更换不改写加速配置回调",
+            ReferenceEquals(configureFirst, OnnxInferenceRuntime.ConfiguratorOrNull));
+        c.Equal("冻结后拒绝更换不计入替换次数",
+            replacementsBeforeRejected, AppBootstrap.PostFreezeReplacementCount);
+
+        var replacementsBeforeAcceptance = AppBootstrap.PostFreezeReplacementCount;
+        var acceptanceAccelerator = new InferenceAcceleration("AcceptanceEP");
+        Action<SessionOptions> configureAcceptance = _ => { };
+        using (AppBootstrap.BeginAcceptanceIsolation("CoreContractCheck 推理加速冻结契约"))
+        {
+            AppBootstrap.RegisterInferenceAccelerator(acceptanceAccelerator, configureAcceptance);
+            c.Equal("验收窗口内替换推理加速只计一次", replacementsBeforeAcceptance + 1,
+                AppBootstrap.PostFreezeReplacementCount);
+            c.True("验收窗口内推理加速描述已替换",
+                ReferenceEquals(acceptanceAccelerator, AppBootstrap.InferenceAccelerator));
+            c.True("验收窗口内加速配置回调已替换",
+                ReferenceEquals(configureAcceptance, OnnxInferenceRuntime.ConfiguratorOrNull));
+
+            AppBootstrap.RegisterInferenceAccelerator(registeredAccelerator, configureFirst);
+        }
+
+        c.True("验收窗口结束后还原推理加速描述",
+            ReferenceEquals(registeredAccelerator, AppBootstrap.InferenceAccelerator));
+        c.True("验收窗口结束后还原加速配置回调",
+            ReferenceEquals(configureFirst, OnnxInferenceRuntime.ConfiguratorOrNull));
+#endif
     }
 
     private static void RunReentryIdempotencyChecks(Checks c)

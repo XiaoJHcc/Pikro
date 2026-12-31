@@ -389,8 +389,9 @@ internal static class WindowsNativeApplication
 #endif
 #if PHOTOVIEWER_DINO
         // 标准版不注册推理后端：产物里没有 ONNX Runtime / DirectML，也不配置会话(EDITION-01)。
-        DinoFeatureExtractor.ConfigureSession(options => options.AppendExecutionProvider_DML());
-        AppBootstrap.RegisterInferenceAccelerator(new InferenceAcceleration("DirectML"));
+        AppBootstrap.RegisterInferenceAccelerator(
+            new InferenceAcceleration("DirectML"),
+            options => options.AppendExecutionProvider_DML());
 #endif
         NativeStartupLog.Write("facades ready");
     }

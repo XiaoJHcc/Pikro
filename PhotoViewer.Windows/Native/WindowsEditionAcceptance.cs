@@ -473,6 +473,7 @@ internal sealed partial class WindowsMainWindow
             "PhotoViewer.ViewModels.Analysis.DinoDiagnosticPresenter",
             "PhotoViewer.Core.AI.DinoFeatureExtractor",
             "PhotoViewer.Core.AI.FolderFeatureIndexer",
+            "PhotoViewer.Core.AI.OnnxSessionHost",
             "PhotoViewer.Core.AI.SimilarityService",
             "PhotoViewer.ViewModels.Main.File.SimilarityPanelViewModel",
             "PhotoViewer.ViewModels.Tools.DinoDebugViewModel",

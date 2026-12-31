@@ -9,6 +9,10 @@ using PhotoViewer.Core.Platform;
 using PhotoViewer.Core.Settings;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.Core.Storage.IO;
+#if PHOTOVIEWER_DINO
+using Microsoft.ML.OnnxRuntime;
+using PhotoViewer.Core.AI;
+#endif
 using SettingsLayoutCapabilities = PhotoViewer.Core.Settings.LayoutCapabilities;
 using StorageFilePicker = PhotoViewer.Core.Storage.FilePicker;
 
@@ -225,9 +229,39 @@ public static class AppBootstrap
     public static void RegisterInferenceAccelerator(InferenceAcceleration acceleration)
     {
         ArgumentNullException.ThrowIfNull(acceleration);
-        if (PlatformFreezeGate.GuardReplace("InferenceAccelerator", _inferenceAccelerator, acceleration))
-            _inferenceAccelerator = acceleration;
+        if (!PlatformFreezeGate.GuardReplace("InferenceAccelerator", _inferenceAccelerator, acceleration))
+            return;
+        _inferenceAccelerator = acceleration;
+#if PHOTOVIEWER_DINO
+        OnnxInferenceRuntime.SetAcceleratorFromBootstrap(null);
+#endif
     }
+
+#if PHOTOVIEWER_DINO
+    /// <summary>
+    /// 登记推理加速提供器及其 ONNX <see cref="SessionOptions"/> 配置回调（仅 AI 版；随容器冻结，AI-07）。
+    /// </summary>
+    /// <param name="acceleration">执行提供器描述。</param>
+    /// <param name="configureSession">为单个 ONNX 会话附加平台加速执行提供器的配置回调。</param>
+    public static void RegisterInferenceAccelerator(
+        InferenceAcceleration acceleration,
+        Action<SessionOptions>? configureSession)
+    {
+        ArgumentNullException.ThrowIfNull(acceleration);
+        var existing = _inferenceAccelerator is null
+            ? null
+            : new InferenceAcceleratorRegistration(_inferenceAccelerator, OnnxInferenceRuntime.ConfiguratorOrNull);
+        var incoming = new InferenceAcceleratorRegistration(acceleration, configureSession);
+        if (!PlatformFreezeGate.GuardReplace("InferenceAccelerator", existing, incoming))
+            return;
+        _inferenceAccelerator = acceleration;
+        OnnxInferenceRuntime.SetAcceleratorFromBootstrap(configureSession);
+    }
+
+    private sealed record InferenceAcceleratorRegistration(
+        InferenceAcceleration Descriptor,
+        Action<SessionOptions>? Configure);
+#endif
 
     // ---- 强类型只读查询 ----
 

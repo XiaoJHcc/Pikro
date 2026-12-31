@@ -522,8 +522,9 @@ public static class AndroidNativeShell
         AndroidInputDevices.Initialize(activity);
         _settingsPresenter = new AndroidNativeSettingsPresenter(activity);
 #if PHOTOVIEWER_DINO
-        DinoFeatureExtractor.ConfigureSession(options => options.AppendExecutionProvider_Nnapi());
-        AppBootstrap.RegisterInferenceAccelerator(new InferenceAcceleration("NNAPI"));
+        AppBootstrap.RegisterInferenceAccelerator(
+            new InferenceAcceleration("NNAPI"),
+            options => options.AppendExecutionProvider_Nnapi());
 #endif
         Logger.LogInformation("[Native] 平台门面就绪 (edition={Edition}, dino={Dino})",
             AndroidAppCapabilities.EditionName, AndroidAppCapabilities.HasDino);

@@ -392,8 +392,9 @@ public static class iOSNativeShell
         NativeWindowPresenter.Initialize(new iOSWindowPresenter(_settingsPresenter, () => _main!.Tools));
 #if PHOTOVIEWER_DINO
         InstallOnnxRuntimeStaticResolver();
-        DinoFeatureExtractor.ConfigureSession(options => options.AppendExecutionProvider_CoreML());
-        AppBootstrap.RegisterInferenceAccelerator(new InferenceAcceleration("CoreML"));
+        AppBootstrap.RegisterInferenceAccelerator(
+            new InferenceAcceleration("CoreML"),
+            options => options.AppendExecutionProvider_CoreML());
 #endif
         BootTrace.Mark("native shell: platform facades ready");
     }

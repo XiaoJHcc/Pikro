@@ -1,6 +1,6 @@
 # AI 相似模型与抖动/失焦分析解耦重构计划
 
-> 状态：执行中 — M0 已完成，下一步 M1a（2026-12-31）
+> 状态：执行中 — M0、M1a 已完成，下一步 M1b / M2a / M3（2026-12-31）
 > 关联规范：[Design/backend/06-ai-analysis.md](../Design/backend/06-ai-analysis.md) · [Design/backend/02-identity-db.md](../Design/backend/02-identity-db.md) · [Design/backend/05-memory.md](../Design/backend/05-memory.md) · [Design/spec/analysis.md](../Design/spec/analysis.md) · [Design/spec/tools.md](../Design/spec/tools.md) · [Design/spec/editions.md](../Design/spec/editions.md) · [Design/spec/similarity.md](../Design/spec/similarity.md) · [Design/spec/scope.md](../Design/spec/scope.md) · [分发包体积优化计划](distribution-package-size-optimization-plan.md)
 
 ## 1. 背景、目标与战略边界
@@ -207,10 +207,10 @@ flowchart LR
 - 已在 [Design/tokens.json](../Design/tokens.json) 新增 `color.analysis.blur.{sharp,defocus,motion,invalid}` 色彩令牌，并在 `Design/strings/` 新增新模糊诊断与四态角标双语文案令牌，同步重生成 `DesignTokens.g.cs`、`Strings.g.cs` 与 Web `tokens.g.js` / `strings.g.js`。（既有 `analysis.dino.patchGrid` 与 `analysis.background.alpha` 待 M1b / M2a 移除最后消费方时一并从 `tokens.json` 删清，确保 M0/M1a 期间全仓编译与契约门禁 100% 绿灯。）
 - 已固化许可证白名单、静态 shape ONNX 协议与算力上限（视觉 ≤ 7 GMACs、抖动 ≤ 5 GMACs）。
 
-### M1a：ONNX 宿主基础设施重构（零行为变化，独立验收）
+### M1a：ONNX 宿主基础设施重构（零行为变化，独立验收） *(已完成)*
 
-- 在 `PhotoViewer/Core/AI/` 引入实例化的 `OnnxSessionHost`、进程级共享优先级推理闸与独占 CPU 调度器。
-- 将平台加速 EP 注册收口至 `Bootstrap` 冻结装配，保持现行 `dinov3_vits16_f32_518_v2` 行为与所有契约测试 100% 绿灯。
+- 已在 `PhotoViewer/Core/AI/` 落地 `OnnxPriorityGate`、`OnnxInferenceRuntime`（进程级共享优先级闸 + 冻结加速回调 + `OnnxBackendPolicy`）与可实例化的 `OnnxSessionHost`（每会话独立 GPU 回退、独立 `IMemoryClient`、批量作用域与修剪/卸载生命周期），并将 `DinoFeatureExtractor` 收敛为薄门面；三份 AI 专属文件纳入标准版 `Compile Remove`。
+- 已将四端加速 EP 注册收口至 `AppBootstrap.RegisterInferenceAccelerator(acceleration, configureSession)` 冻结装配，并新增 `OnnxSessionHostChecks` 与 `BootstrapAssemblyChecks` 冻结契约断言，双版 `CoreContractCheck` 及桌面/类型检查构建全部通过。
 
 ### M1b：视觉模型规格化、动态网格与分数标定（仅 AI 版）
 
