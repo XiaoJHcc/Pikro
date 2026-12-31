@@ -10,22 +10,24 @@
 - **规则**：
   - `CaptureWallTime` 只采信 EXIF `DateTimeOriginal` 或协议提供的真实拍摄时间，截断至秒并置为 `DateTimeKind.Unspecified`，不做时区换算。
   - `CaptureTzOffset` 只采信规范偏移并格式化为 `±HH:mm`；超出 ±14 小时或格式非法置 `null`。
-  - `CaptureSubSec` 取前 3 位 ASCII 数字，不足右补零；无数字置 `null`。
+  - `CaptureSubSec` 取前 3 位 ASCII 数字，不足右补零；优先读取 EXIF `SubSecTimeOriginal`（兼容多品牌厂商标签中记录的同源亚秒数字）；无数字置 `null`。
+  - `ShutterCount` 仅采信经验证具备机身生命周期单调性的快门计数（如 Sony 加密标签 `ShutterCount2`/机身快门计数、Nikon `ShutterCount`、Pentax `ShutterCount`）；非正值、厂商占位符或会随换卡/重置/回绕复用的文件序号与图像序号（如 Canon `FileNumber`、未经证实单调性的 Fujifilm `ImageCount`）一律置 `null`，不得写入 `ShutterCount`。
   - `CameraMake`、`CameraModel` 执行 `trim + 大写`；`CameraSerial` 执行 `trim`；原始文件名进入领域时只去一次路径与最后一级扩展名得到 `OriginalStem`（如 `DSC.001.jpg` → `dsc.001`），对已规范化的 `OriginalStem` 与别名执行 `trim + 小写` 且必须对任意次往返幂等，不得二次剥离点号后缀；`PtpUmid`、`ImageUniqueId`、`LegacyFingerprint` 执行 `trim + 小写`。
   - 曝光参数整数化：`FocalLengthX100`、`ApertureX100`、`ExposureUs`、`Iso`。
 - **禁止与故障**：
   - 禁止以文件修改时间、创建时间、文件名日期猜测或解码时间回填 `CaptureWallTime`。
-  - 不含任何非零字母数字的唯一串（全 `0` UUID/UMID）与 `ShutterCount <= 0` 视为相机占位符，不得作为强唯一键参与匹配。
+  - 不含任何非零字母数字的唯一串（全 `0` UUID/UMID）与 `ShutterCount <= 0` 视为相机占位符，不得作为强唯一键参与匹配；可重置或可回绕的文件/图像序号不得进入 L1 强唯一键，亦不得单独满足 `HasValidCaptureIdentity`。
 
 ### IDEN-02 零启发式 L1–L3 匹配阶梯 · 必须
 
 - **意图**：`PhotoIdentityMatcher.Match` 对去重后的候选集（同一 `AssetId` 只计一次）按确定性阶梯匹配，宁可判为歧义或不可识别，绝不猜测归并。
 - **规则**：
   - **前提门控**：既无 `CaptureWallTime` 又无 L1 强唯一键的探针直接返回 `Unidentifiable`。
-  - **L1 强唯一键（`ExactUnique`）**，满足任一即命中：
+  - **L1 强唯一键（`ExactUnique`）**，满足任一且无明确身份事实冲突时命中：
     1. 双方均有非零 `PtpUmid` 且相等；
     2. 双方均有非零 `CameraSerial` 且相等，且均有非零 `ImageUniqueId` 且相等；
     3. 双方均有非零 `CameraSerial` 且相等，且均有正 `ShutterCount` 且相等。
+    - **事实冲突拒绝**：若双方均有有效 `CaptureWallTime` 且秒值不等，或双方均有非零 `PtpUmid` / `ImageUniqueId` / 正 `ShutterCount` 且对应字段值不等，即使其它 L1 键相等也一律拒绝 L1 命中，绝不归并两张明确不同的照片。
   - **L2 完整拍摄签名（`FullSignature`）**：同墙钟秒值 + 同 `OriginalStem` 或命中候选已登记别名 + 双方均有值的 `CameraModel`、`CameraSerial`、`CaptureSubSec` 一致（允许单侧缺失）。
   - **L3 改名精确签名（`RenamedExact`）**：同墙钟 + 双方均有且相等的亚秒 + 双方均有且相等的 `CameraModel` + 双方有值时一致的 `CameraSerial` + 四项曝光签名双方均有值项全一致。
   - 每层统计命中数：恰为 `1` 返回该层结果；`> 1` 立即返回 `Ambiguous` 并不再降级；L1 无命中且缺 `CaptureWallTime` 返回 `NoMatch`；全部层级无命中返回 `NoMatch`。

@@ -11,8 +11,8 @@
 - **意图**：运行时只消费不可变快照，编解码层只做纯结构映射，版本号只为不兼容变更而提升。
 - **规则**：
   - `AppSettings` 为不可变 `sealed record`，集合属性使用 `ImmutableArray`，判重经 `ContentEquals`。文档只持久化行为设置；窗口几何、栏位显隐、相似面板展开等视图状态归 `IViewStateStore`。
-  - `SettingsDocumentCodec` 按 SETTINGS-14 执行版本判定、默认值补全（`SettingsDefaults` 按 `IPerformanceBudget` 推导）、未知字段忽略、三张表按稳定 ID 保序合并与数值夹取。
-  - **版本策略**：新增字段、新增表项与放宽取值范围属于前向兼容变更，不提升 `schemaVersion`；只有改名、删除语义或改变结构等不兼容变更才提升版本（旧文档按 SETTINGS-14 备份后以默认值启动）。
+  - `SettingsDocumentCodec` 按 SETTINGS-14 执行版本判定、默认值补全（`SettingsDefaults` 按 `IPerformanceBudget` 推导）、既有 v2 星级写入授权的保守兼容映射、未知字段忽略、四张表按稳定 ID 保序合并与数值夹取。
+  - **版本策略**：新增字段、新增表项与放宽取值范围属于前向兼容变更，不提升 `schemaVersion`；但当新增字段改变默认文件修改授权（如星级来源表与自动新建 `.xmp`）时，必须在 SETTINGS-14 与编解码层明确区分全新安装与既有 v2 文档的保守升级映射，禁止以全新默认值覆盖旧文档原本受限的写入授权。只有改名、删除语义或改变结构等不兼容变更才提升版本（旧文档按 SETTINGS-14 备份后以默认值启动）。
 - **禁止与故障**：
   - 编解码层禁止夹带篡改、强制覆盖或丢弃持久化字段值的特性开关；功能开放策略与持久化模型分离（[scope.md](../spec/scope.md) SCOPE-01）。
 
