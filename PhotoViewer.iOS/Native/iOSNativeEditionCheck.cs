@@ -349,7 +349,7 @@ internal static class iOSNativeEditionCheck
                     await WaitAsync(() => presenter.SharpnessTile.Source != null
                         || presenter.SharpnessTile.Placeholder == "分析失败",
                         $"DINO={dino} CV={cv} CV 侧完成");
-                    if (presenter.SharpnessTile.Source == null || presenter.ShakeTile.ShakeField == null)
+                    if (presenter.SharpnessTile.Source == null || presenter.ShakeTile.Source == null)
                         throw new InvalidOperationException($"DINO={dino} CV={cv} CV 侧失败：{presenter.SharpnessTile.Placeholder}");
                 }
                 else
@@ -442,29 +442,40 @@ internal static class iOSNativeEditionCheck
 
             using var presenter = new CvDiagnosticPresenter();
             presenter.SetSource(file);
-            await WaitAsync(() => presenter.SharpnessTile.Source != null || presenter.Status.StartsWith("失败", StringComparison.Ordinal),
+            await WaitAsync(() => presenter.SharpnessTile.Source != null && presenter.ShakeTile.Source != null
+                && presenter.BlurAnalysisText != Strings.Tools.DiagStatusNotLoaded
+                || presenter.Status.StartsWith("失败", StringComparison.Ordinal),
                 "CV 诊断完成");
             var tile = presenter.SharpnessTile.Source
                 ?? throw new InvalidOperationException("CV 诊断未出图：" + presenter.Status);
+            var blurTile = presenter.ShakeTile.Source
+                ?? throw new InvalidOperationException("CV 诊断抖动热力图未出图：" + presenter.Status);
 
             using var display = await BitmapLoader.GetBitmapAsync(file.File, CancellationToken.None)
                 ?? throw new InvalidOperationException("CV 诊断展示解码产物为空");
             using var analysis = ColorEngine.ToAnalysisSrgb8(display);
-            var grid = await CvGridExtractor.ExtractAsync(analysis);
-            using var expected = HeatmapBitmapBuilder.BuildViridis(
-                CvHeatmap.BuildSharpness(grid), CvDiagnosticPresenter.CvGridPixels, CvDiagnosticPresenter.CvGridPixels);
-            if (!SamePixels(tile, expected))
+            var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
+            var blur = await analyzer.AnalyzeAsync(BlurPatchSampler.Sample(analysis));
+            using var expectedSharpness = BlurHeatmap.BuildSharpnessMap(blur);
+            using var expectedBlur = BlurHeatmap.BuildBlurMap(blur);
+            if (!SamePixels(tile, expectedSharpness))
                 throw new InvalidOperationException(
-                    $"CV 诊断锐度图与 ToAnalysisSrgb8 参考不一致（{tile.Width}×{tile.Height} vs {expected.Width}×{expected.Height}）");
-            float diagonal = MathF.Sqrt((float)analysis.Width * analysis.Width + (float)analysis.Height * analysis.Height);
-            if (!SameField(presenter.ShakeTile.ShakeField, CvHeatmap.BuildShakeField(grid, diagonal)))
-                throw new InvalidOperationException("CV 诊断抖动矢量场与参考不一致");
+                    $"CV 诊断锐度图与 ToAnalysisSrgb8 参考不一致（{tile.Width}×{tile.Height} vs {expectedSharpness.Width}×{expectedSharpness.Height}）");
+            if (!SamePixels(blurTile, expectedBlur))
+                throw new InvalidOperationException(
+                    $"CV 诊断抖动热力图与 ToAnalysisSrgb8 参考不一致（{blurTile.Width}×{blurTile.Height} vs {expectedBlur.Width}×{expectedBlur.Height}）");
+            var evaluation = BlurVerdictEvaluator.Evaluate(blur, AnalysisDataReader.ExtractFocusHint(file.ExifData));
+            string verdictLabel = BlurVerdictEvaluator.FormatVerdictLabel(evaluation.Verdict);
+            if (presenter.BlurAnalysisText == Strings.Tools.DiagStatusNotLoaded
+                || presenter.BlurAnalysisText.Split('\n').Length != 8
+                || !presenter.BlurAnalysisText.Contains(verdictLabel, StringComparison.Ordinal))
+                throw new InvalidOperationException("CV 诊断模糊分析文本未按结构化八行输出判定：" + verdictLabel);
             double ratio = (double)analysis.Width / analysis.Height;
             if (Math.Abs(presenter.AspectRatio - ratio) > 0.01)
                 throw new InvalidOperationException($"CV 诊断宽高比 {presenter.AspectRatio:0.####} 未取显示朝向 {ratio:0.####}");
             if (analysis.Orientation != 1) throw new InvalidOperationException("CV 分析图方向未归 1");
             await AssertUnextractedAsync(fingerprint, "CV 探针（现算后）");
-            lines.Add($"PASS 真实 CV：analysis {analysis.Width}×{analysis.Height} sRGB8 与 presenter 一致，ratio {ratio:0.###}，未写库");
+            lines.Add($"PASS 真实 CV：analysis {analysis.Width}×{analysis.Height} sRGB8 与 presenter 模糊热力图/文本一致，ratio {ratio:0.###}，未写库");
         }
         finally
         {
@@ -526,12 +537,13 @@ internal static class iOSNativeEditionCheck
         await WaitForPreferencesPersistedAsync(main.Settings.ShowZoomIndicator, "prepare");
 
         var db = await CaptureDbAsync(fingerprint);
-        if (db.Features.Count == 0 || db.Patches.Count == 0 || db.Cv == null)
+        if (db.Features.Count == 0 || db.Patches.Count == 0 || db.Blur == null)
             throw new InvalidOperationException("prepare 特征索引不完整");
         if (!db.Features.Any(entry => entry.ModelId == DinoModelResources.ModelId))
             throw new InvalidOperationException($"prepare 缺少当前模型 {DinoModelResources.ModelId}");
-        if (db.Cv.Spec != CvGridResult.CurrentVersion)
-            throw new InvalidOperationException($"prepare CV 版本不是当前 schema：{db.Cv.Spec}");
+        string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
+        if (db.Blur.EngineId != engineId)
+            throw new InvalidOperationException($"prepare 模糊分析引擎不是当前活跃引擎：{db.Blur.EngineId}");
 
         var state = new EditionState
         {
@@ -545,7 +557,7 @@ internal static class iOSNativeEditionCheck
             SimilarityPanelExpanded = true,
             Features = db.Features,
             Patches = db.Patches,
-            Cv = db.Cv,
+            Blur = db.Blur,
         };
         await SaveStateAsync(state);
         lines.Add($"PASS prepare：fingerprint={fingerprint}，{Describe(db)}，fixture={Path.GetFileName(path)}");
@@ -736,16 +748,28 @@ internal static class iOSNativeEditionCheck
             long count = Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L);
             if (count != 0) throw new InvalidOperationException($"{label} 已存在于 {table}");
         }
-        await using var photos = connection.CreateCommand();
-        photos.CommandText = "SELECT cv_grid FROM photos WHERE fingerprint = $fp;";
-        photos.Parameters.AddWithValue("$fp", fingerprint);
-        object? cv = await photos.ExecuteScalarAsync();
-        if (cv is byte[] { Length: > 0 }) throw new InvalidOperationException($"{label} 已存在于 photos.cv_grid");
+        await using var blur = connection.CreateCommand();
+        blur.CommandText = "SELECT COUNT(*) FROM photo_blur WHERE fingerprint = $fp AND engine_id = $e;";
+        blur.Parameters.AddWithValue("$fp", fingerprint);
+        blur.Parameters.AddWithValue("$e", BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
+        long blurCount = Convert.ToInt64(await blur.ExecuteScalarAsync() ?? 0L);
+        if (blurCount != 0) throw new InvalidOperationException($"{label} 已存在于 photo_blur");
     }
 
     private static async Task<EditionState> CaptureDbAsync(string fingerprint)
     {
         var state = new EditionState { Fingerprint = fingerprint };
+        string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
+        var blurRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId);
+        if (blurRecord is { } record && string.Equals(record.EngineId, engineId, StringComparison.Ordinal)
+            && BlurAnalysisResult.Decode(record.Blob) != null)
+        {
+            state.Blur = new EditionBlurSnapshot
+            {
+                EngineId = record.EngineId, Width = record.ImageWidth, Height = record.ImageHeight,
+                Bytes = record.Blob.Length, Sha256 = Sha256Hex(record.Blob),
+            };
+        }
         await using var connection = PhotoDatabase.OpenConnection();
         await using (var command = connection.CreateCommand())
         {
@@ -775,23 +799,6 @@ internal static class iOSNativeEditionCheck
                 });
             }
         }
-        await using (var command = connection.CreateCommand())
-        {
-            command.CommandText = "SELECT cv_grid, cv_grid_spec, cv_image_width, cv_image_height FROM photos WHERE fingerprint = $fp;";
-            command.Parameters.AddWithValue("$fp", fingerprint);
-            await using var reader = await command.ExecuteReaderAsync();
-            if (await reader.ReadAsync() && !reader.IsDBNull(0))
-            {
-                byte[] blob = (byte[])reader.GetValue(0);
-                state.Cv = new EditionCvSnapshot
-                {
-                    Spec = reader.IsDBNull(1) ? null : reader.GetString(1),
-                    Width = reader.IsDBNull(2) ? 0 : reader.GetInt32(2),
-                    Height = reader.IsDBNull(3) ? 0 : reader.GetInt32(3),
-                    Bytes = blob.Length, Sha256 = Sha256Hex(blob),
-                };
-            }
-        }
         return state;
     }
 
@@ -801,8 +808,8 @@ internal static class iOSNativeEditionCheck
             throw new InvalidOperationException("photo_features 被改写：" + features);
         if (Diff("photo_patches", expected.Patches, actual.Patches) is { } patches)
             throw new InvalidOperationException("photo_patches 被改写：" + patches);
-        if (Diff(expected.Cv, actual.Cv) is { } cv)
-            throw new InvalidOperationException("photos.cv_grid 被改写：" + cv);
+        if (Diff(expected.Blur, actual.Blur) is { } blur)
+            throw new InvalidOperationException("photo_blur 被改写：" + blur);
     }
 
     private static string? Diff(string label, List<EditionFeatureSnapshot> expected, List<EditionFeatureSnapshot> actual)
@@ -820,12 +827,12 @@ internal static class iOSNativeEditionCheck
         return null;
     }
 
-    private static string? Diff(EditionCvSnapshot? expected, EditionCvSnapshot? actual)
+    private static string? Diff(EditionBlurSnapshot? expected, EditionBlurSnapshot? actual)
     {
         if (expected == null && actual == null) return null;
-        if (expected == null) return "多出 CV 行";
-        if (actual == null) return "CV 行丢失";
-        if (expected.Spec != actual.Spec) return $"版本 {expected.Spec}→{actual.Spec}";
+        if (expected == null) return "多出模糊分析行";
+        if (actual == null) return "模糊分析行丢失";
+        if (expected.EngineId != actual.EngineId) return $"引擎 {expected.EngineId}→{actual.EngineId}";
         if (expected.Width != actual.Width || expected.Height != actual.Height)
             return $"尺寸 {expected.Width}×{expected.Height}→{actual.Width}×{actual.Height}";
         if (expected.Bytes != actual.Bytes) return $"字节 {expected.Bytes}→{actual.Bytes}";
@@ -837,8 +844,10 @@ internal static class iOSNativeEditionCheck
     {
         string features = string.Join(",", state.Features.Select(entry => $"{entry.ModelId}:{entry.Sha256[..12]}"));
         string patches = string.Join(",", state.Patches.Select(entry => $"{entry.ModelId}:{entry.Sha256[..12]}"));
-        string cv = state.Cv == null ? "absent" : $"{state.Cv.Spec} {state.Cv.Width}x{state.Cv.Height} {state.Cv.Sha256[..12]}";
-        return $"features=[{features}] patches=[{patches}] cv={cv}";
+        string blur = state.Blur == null
+            ? "absent"
+            : $"{state.Blur.EngineId} {state.Blur.Width}x{state.Blur.Height} {state.Blur.Sha256[..12]}";
+        return $"features=[{features}] patches=[{patches}] blur={blur}";
     }
 
     private static string Sha256Hex(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -898,25 +907,6 @@ internal static class iOSNativeEditionCheck
     private static bool SamePixels(DecodedImage a, DecodedImage b)
         => a.Width == b.Width && a.Height == b.Height && a.Pixels.AsSpan().SequenceEqual(b.Pixels);
 
-    private static bool SameField(ShakeField? actual, ShakeField expected)
-    {
-        if (actual == null) return false;
-        return SameFloats(actual.Direction, expected.Direction)
-            && SameFloats(actual.Width, expected.Width)
-            && actual.Mask.AsSpan().SequenceEqual(expected.Mask)
-            && SameFloats(actual.LocalConsistency, expected.LocalConsistency)
-            && SameFloats(actual.Contrast, expected.Contrast)
-            && BitConverter.SingleToInt32Bits(actual.Diagonal) == BitConverter.SingleToInt32Bits(expected.Diagonal);
-    }
-
-    private static bool SameFloats(float[] a, float[] b)
-    {
-        if (a.Length != b.Length) return false;
-        for (int index = 0; index < a.Length; index++)
-            if (BitConverter.SingleToInt32Bits(a[index]) != BitConverter.SingleToInt32Bits(b[index])) return false;
-        return true;
-    }
-
     private static async Task RestoreLocalAsync(iOSNativeRootViewController root, MainViewModel main,
         AppSettings snapshot, bool analysis, bool film, bool control, ImageFile? originalFile)
     {
@@ -961,7 +951,7 @@ internal sealed class EditionState
     public bool SimilarityPanelExpanded { get; set; }
     public List<EditionFeatureSnapshot> Features { get; set; } = [];
     public List<EditionFeatureSnapshot> Patches { get; set; } = [];
-    public EditionCvSnapshot? Cv { get; set; }
+    public EditionBlurSnapshot? Blur { get; set; }
 }
 
 internal sealed class EditionFeatureSnapshot
@@ -971,9 +961,9 @@ internal sealed class EditionFeatureSnapshot
     public string Sha256 { get; set; } = "";
 }
 
-internal sealed class EditionCvSnapshot
+internal sealed class EditionBlurSnapshot
 {
-    public string? Spec { get; set; }
+    public string EngineId { get; set; } = "";
     public int Width { get; set; }
     public int Height { get; set; }
     public int Bytes { get; set; }

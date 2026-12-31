@@ -7,8 +7,6 @@ namespace PhotoViewer.Core.Design;
 /// <summary>设计令牌（L3 数值唯一来源 Design/tokens.json 的生成镜像）；pt 为逻辑点（macOS/iOS point、Windows DIP、Android dp）。</summary>
 public static class DesignTokens
 {
-    /// <summary>analysis.background.alpha（ratio） ANALYSIS-01：压暗的原图背景层不透明度（叠在主图下方）。</summary>
-    public const double AnalysisBackgroundAlpha = 0.3;
     /// <summary>analysis.badge.compact.fontSize（pt） ANALYSIS-02：小布局（手机形态）瓦片左上角标签与占位文字字号。</summary>
     public const double AnalysisBadgeCompactFontSize = 9.0;
     /// <summary>analysis.badge.compact.height（pt） ANALYSIS-02：小布局（手机形态）瓦片左上角标签固定高度（文字垂直居中，配合圆角 8 呈胶囊）。</summary>

@@ -7,8 +7,8 @@ namespace PhotoViewer.Mac.Native;
 /// <summary>
 /// 原生诊断瓦片:正方形外框跟随父容器宽度定高,内容按 <see cref="AspectRatio"/> letterbox 居中铺开
 /// (横图取满宽、竖图取满高,不裁切不变形),说明文字排在正方形下方、仍属瓦片自身范围。
-/// 绘制层自下而上:内层圆角底色与内容裁剪 → 压暗背景图(<see cref="BackgroundSource"/>,透明度取 <see cref="DesignTokens.AnalysisBackgroundAlpha"/>)→ 主图(<see cref="Source"/>,不做插值)
-/// → 外框描边 → 叠加视图 <see cref="Overlay"/> → 装饰层(占位文本、十字准星、左上角圆角矩形标签)。
+/// 绘制层自下而上:内层圆角底色与内容裁剪 → 主图(<see cref="Source"/>,最近邻放大) → 外框描边
+/// → 装饰层(占位文本、十字准星、左上角圆角矩形标签)。
 /// 瓦片吞掉自身范围内的所有左键按下,内容矩形内交给 <see cref="TileClicked"/>,其余位置（letterbox/说明区/角标）交给 <see cref="BlankClicked"/>。
 /// 收到的 <see cref="NSImage"/> 由调用方持有,本类只引用、从不释放。
 /// </summary>
@@ -26,8 +26,6 @@ public sealed class MacDiagnosticTile : NSView
     private const double CaptionMarginTop = 6;
     private const double CaptionMarginRight = 4;
     private const double CaptionMarginBottom = 4;
-    /// <summary>背景缩略图压暗后的不透明度（analysis.background.alpha）。</summary>
-    private const double BackgroundAlpha = DesignTokens.AnalysisBackgroundAlpha;
     /// <summary>占位文本左右各留的空白,避免长文本顶到边框。</summary>
     private const double PlaceholderInset = 8;
     /// <summary>说明文字量高时给出的高度上限,仅用于取换行后的实际高度。</summary>
@@ -59,8 +57,6 @@ public sealed class MacDiagnosticTile : NSView
     private readonly NSTextField _cornerText;
     private readonly NSTextField _caption;
     private NSImage? _source;
-    private NSImage? _backgroundSource;
-    private NSView? _overlay;
     private double _aspectRatio = 1.0;
     private string? _cornerLabel;
     private string? _label;
@@ -96,18 +92,6 @@ public sealed class MacDiagnosticTile : NSView
             if (ReferenceEquals(_source, value)) return;
             _source = value;
             SyncPlaceholder();
-            NeedsDisplay = true;
-        }
-    }
-
-    /// <summary>压暗的原图缩略图,作为主图背景层(透明度取 <see cref="DesignTokens.AnalysisBackgroundAlpha"/>,高质量插值)。</summary>
-    public NSImage? BackgroundSource
-    {
-        get => _backgroundSource;
-        set
-        {
-            if (ReferenceEquals(_backgroundSource, value)) return;
-            _backgroundSource = value;
             NeedsDisplay = true;
         }
     }
@@ -164,25 +148,6 @@ public sealed class MacDiagnosticTile : NSView
         }
     }
 
-    /// <summary>内容区叠加视图(如矢量场),随内容矩形同步尺寸;替换时把旧视图从父视图摘除。</summary>
-    public NSView? Overlay
-    {
-        get => _overlay;
-        set
-        {
-            if (ReferenceEquals(_overlay, value)) return;
-            _overlay?.RemoveFromSuperview();
-            _overlay = value;
-            if (_overlay != null)
-            {
-                // 插到装饰层之下:叠加视图须在图像之上、准星与药丸之下。
-                AddSubview(_overlay, NSWindowOrderingMode.Below, _chrome);
-                _overlay.Frame = _contentRect;
-                _overlay.NeedsDisplay = true;
-            }
-        }
-    }
-
     /// <summary>内容矩形内点击回调,参数为归一化图像坐标(0 左/上,1 右/下)。</summary>
     public Action<double, double>? TileClicked { get; set; }
     /// <summary>点击内容矩形之外（letterbox、说明区或角标）时触发，等同面板空白（ANALYSIS-08）。</summary>
@@ -216,7 +181,7 @@ public sealed class MacDiagnosticTile : NSView
     }
 
     /// <summary>
-    /// 绘制内层圆角底色、内容圆角裁剪与两层图像，描边仅在令牌非全透明时绘制外框。
+    /// 绘制内层圆角底色、内容圆角裁剪与主图，描边仅在令牌非全透明时绘制外框。
     /// 底色与裁剪共享按外框描边宽度内缩的同心矩形，保证底色不外溢进透明描边占位；
     /// 主图用不做插值的 CoreGraphics 绘制,让热力图保持像素级清晰。
     /// </summary>
@@ -242,8 +207,7 @@ public sealed class MacDiagnosticTile : NSView
         try
         {
             clip.AddClip();
-            DrawImage(_backgroundSource, _contentRect, BackgroundAlpha, NSImageInterpolation.High);
-            DrawImage(_source, _contentRect, 1.0, NSImageInterpolation.None);
+            DrawImage(_source, _contentRect);
         }
         finally
         {
@@ -283,13 +247,12 @@ public sealed class MacDiagnosticTile : NSView
         TileClicked?.Invoke(u, v);
     }
 
-    /// <summary>把正方形、内容矩形、装饰子视图、叠加视图与说明文字按当前尺寸和数据同步。</summary>
+    /// <summary>把正方形、内容矩形、装饰子视图与说明文字按当前尺寸和数据同步。</summary>
     private void SyncLayout()
     {
         double side = Math.Max(0, (double)Bounds.Width);
         _contentRect = ContentRect(side);
         _chrome.Frame = new CGRect(0, 0, side, side);
-        if (_overlay != null) _overlay.Frame = _contentRect;
         SyncPlaceholder();
         SyncCornerPill();
         SyncCaption(side);
@@ -409,9 +372,9 @@ public sealed class MacDiagnosticTile : NSView
 
     /// <summary>
     /// 在指定矩形内铺满绘制位图(不裁切、不变形)。瓦片坐标自上而下,而 CoreGraphics 图像原点在左下,
-    /// 故通过翻转 CTM 摆正图像,再按调用方要求设置插值与整体透明度。
+    /// 故通过翻转 CTM 摆正图像,并采用最近邻插值保持热力图像素级清晰。
     /// </summary>
-    private static void DrawImage(NSImage? image, CGRect rect, double alpha, NSImageInterpolation interpolation)
+    private static void DrawImage(NSImage? image, CGRect rect)
     {
         var context = NSGraphicsContext.CurrentContext;
         if (context == null || image == null || rect.Width <= 0 || rect.Height <= 0) return;
@@ -419,12 +382,11 @@ public sealed class MacDiagnosticTile : NSView
         if (cgImage == null) return;
 
         var previous = context.ImageInterpolation;
-        context.ImageInterpolation = interpolation;
+        context.ImageInterpolation = NSImageInterpolation.None;
         var cg = context.CGContext;
         cg.SaveState();
         try
         {
-            cg.SetAlpha((nfloat)alpha);
             cg.TranslateCTM(rect.X, rect.Y + rect.Height);
             cg.ScaleCTM(1, -1);
             cg.DrawImage(new CGRect(0, 0, rect.Width, rect.Height), cgImage);
@@ -438,7 +400,7 @@ public sealed class MacDiagnosticTile : NSView
 
     /// <summary>
     /// 正方形范围内的装饰层:绘制左上角圆角矩形标签底与十字准星,并承载占位文本与标签文字两个只读标签。
-    /// 作为瓦片的子视图,它始终叠在叠加视图之上;命中的判定在瓦片层完成。
+    /// 作为瓦片的子视图,它始终叠在主图之上;命中的判定在瓦片层完成。
     /// </summary>
     private sealed class ChromeView(MacDiagnosticTile owner) : NSView
     {

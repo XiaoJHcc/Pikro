@@ -199,7 +199,7 @@ internal static partial class AndroidNativeChecks
                 presenter.Tiles.Count == 3,
                 $"{presenter.Tiles.Count} labels=[{string.Join("/", presenter.Tiles.Select(tile => tile.ShortLabel))}]");
             await WaitAsync(() => presenter.ThumbnailTile.Source != null && presenter.SharpnessTile.Source != null
-                && presenter.ShakeTile.ShakeField != null, "CV 诊断三瓦片现算", 90000);
+                && presenter.ShakeTile.Source != null, "CV 诊断三瓦片现算", 90000);
             Check("标准版 CV 诊断可现算",
                 presenter.Status == main.CurrentFile?.Name && !presenter.IsBusy,
                 $"status={presenter.Status} busy={presenter.IsBusy}");

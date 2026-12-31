@@ -10,7 +10,6 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
-using PhotoViewer.Core.AI;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Shared;
 
@@ -20,7 +19,7 @@ namespace PhotoViewer.Windows.Native;
 /// 原生诊断瓦片:正方形外框 + 按照片纵横比 letterbox 的内容区 + 可选底部说明。
 ///
 /// 分析栏与 DINO 诊断工具页共用(与 macOS 的 <c>MacDiagnosticTile</c> 同一职责):
-/// 内容层自下而上为压暗背景图 / 主图 / 叠加层(抖动矢量场) / 准星,再叠左上角药丸标签。
+/// 内容层为主图（最近邻放大的诊断热力图）与准星,再叠左上角药丸标签。
 /// 瓦片吞掉自身范围内的点击,只有命中内容矩形时才把归一化坐标交给 <see cref="TileClicked"/>;
 /// letterbox 留边与说明文字区的点击交给 <see cref="BackgroundClicked"/>。
 /// 收到的位图由调用方持有,本类只引用、从不释放。
@@ -55,7 +54,6 @@ internal sealed class WindowsDiagnosticTile : Panel
     private readonly Grid _square;
     private readonly ContentHost _contentHost;
     private readonly Grid _content;
-    private readonly Image _backgroundImage;
     private readonly Image _image;
     private readonly Canvas _crosshair;
     private readonly Line _crosshairHorizontal;
@@ -67,19 +65,12 @@ internal sealed class WindowsDiagnosticTile : Panel
     private readonly CompositionGeometricClip _contentClip;
     private readonly CompositionRoundedRectangleGeometry _contentClipGeometry;
 
-    private FrameworkElement? _overlay;
     private double? _crosshairU;
     private double? _crosshairV;
 
     /// <summary>创建空瓦片;内容与标签随后由 presenter 状态填充。</summary>
     public WindowsDiagnosticTile()
     {
-        _backgroundImage = new Image
-        {
-            Stretch = Stretch.Fill,
-            Opacity = DesignTokens.AnalysisBackgroundAlpha,
-            IsHitTestVisible = false,
-        };
         _image = new Image
         {
             Stretch = Stretch.Fill,
@@ -102,7 +93,6 @@ internal sealed class WindowsDiagnosticTile : Panel
         _crosshair.Children.Add(_crosshairVertical);
 
         _content = new Grid { IsHitTestVisible = false };
-        _content.Children.Add(_backgroundImage);
         _content.Children.Add(_image);
         _content.Children.Add(_crosshair);
 
@@ -201,8 +191,8 @@ internal sealed class WindowsDiagnosticTile : Panel
     /// <summary>是否已有主图位图。</summary>
     public bool HasBitmap => _image.Source != null;
 
-    /// <summary>是否已有可显示内容(主图或带数据的叠加层)。</summary>
-    public bool HasContent => HasBitmap || _overlay is WindowsShakeFieldView { HasField: true };
+    /// <summary>是否已有可显示内容(统一为诊断热力图主图)。</summary>
+    public bool HasContent => HasBitmap;
 
     /// <summary>当前正方形边长(逻辑单位);布局完成前为 0。</summary>
     public double Side => _frame.ActualWidth;
@@ -226,7 +216,7 @@ internal sealed class WindowsDiagnosticTile : Panel
     }
 
     /// <summary>
-    /// 清空瓦片当前显示的全部内容(主图/压暗背景/叠加层矢量场)并落到占位文字。
+    /// 清空瓦片当前显示的主图并落到占位文字。
     /// 换图代际、未提取、计算中与失败态都必须走这里:只比较位图引用不足以保证旧图被摘掉,
     /// 例如缓存引用与源同时为 null 时旧位图会一直留在 <see cref="_image"/> 上。
     /// </summary>
@@ -234,11 +224,6 @@ internal sealed class WindowsDiagnosticTile : Panel
     internal void ClearContent(string? placeholder)
     {
         _image.Source = null;
-        _backgroundImage.Source = null;
-        if (_overlay is WindowsShakeFieldView shake)
-        {
-            shake.ShakeField = null;
-        }
 
         SetPlaceholder(placeholder);
     }
@@ -250,32 +235,6 @@ internal sealed class WindowsDiagnosticTile : Panel
         bool visible = _image.Source == null && !string.IsNullOrWhiteSpace(placeholder);
         _placeholder.Text = visible ? placeholder : string.Empty;
         _placeholder.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    /// <summary>设置压暗的背景缩略图。</summary>
-    /// <param name="background">背景位图;null 清空</param>
-    public void SetBackground(WriteableBitmap? background) => _backgroundImage.Source = background;
-
-    /// <summary>设置内容区叠加层(如抖动矢量场),替换时摘除旧元素。</summary>
-    /// <param name="overlay">叠加元素;null 清空</param>
-    public void SetOverlay(FrameworkElement? overlay)
-    {
-        if (ReferenceEquals(_overlay, overlay))
-        {
-            return;
-        }
-
-        if (_overlay != null)
-        {
-            _content.Children.Remove(_overlay);
-        }
-
-        _overlay = overlay;
-        if (_overlay != null)
-        {
-            _overlay.IsHitTestVisible = false;
-            _content.Children.Insert(_content.Children.IndexOf(_crosshair), _overlay);
-        }
     }
 
     /// <summary>设置内容纵横比(宽/高),用于内容矩形与准星换算。</summary>
@@ -325,7 +284,6 @@ internal sealed class WindowsDiagnosticTile : Panel
         _contentClip.Dispose();
         _contentClipGeometry.Dispose();
         _image.Source = null;
-        _backgroundImage.Source = null;
         _crosshair.Children.Clear();
         Children.Clear();
     }

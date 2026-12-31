@@ -218,12 +218,12 @@ flowchart LR
 - `PatchHeatmap`、`AnalysisComputer`、`AnalysisDataReader`、`AnalysisResultCache.Entry`、`AnalysisPresenter`、`DinoDiagnosticPresenter`、`DinoDebugViewModel`、`SimilarityService`、`DinoFeatureCache` 与 `FolderFeatureIndexer` 全链路接入动态网格、分数标定与 FP16 patch 存库；`PhotoDatabase` 新增 `PruneInactiveVisionModelsAsync` 按非当前 `model_id` 清理实验数据。
 - 已从 `Design/tokens.json` 退役 `analysis.dino.patchGrid` 并同步 `PhotoViewer.Web/` 与生成产物；新增 `VisionModelSpecChecks` 契约自检并通过双版 `CoreContractCheck` 与全端编译验证。
 
-### M2a：抖动/失焦解耦框架 + S1′ + 四端热力图收敛（纯 C#，不碰 ORT）
+### M2a：抖动/失焦解耦框架 + S1′ + 四端热力图收敛（纯 C#，不碰 ORT） *(已完成)*
 
-- `PhotoDatabase` 增量建表 `photo_blur`，更新清库、空库短路与缺失评估接口；旧 `CvGridExtractor` / `CvGridResult` 保持冻结不删（供 `Training/DatasetBuilder` 过渡）。
-- 实现 `BlurEngineDescriptor`、`BlurAnalysisResult`（`BLR1` 原始载荷）、`BlurPatchSampler`（规范尺度 ~6000 px + 裁块即释全图租约）、`IBlurShakeAnalyzer`、标准版 S1′ 引擎（Liu 2008 / Shi 2014 + 自写基-2 FFT + 轻量分类器）、`BlurHeatmap`、`BlurVerdictEvaluator`。
-- 接入 `AnalysisPresenter`（全分辨率门控）、`ShakeFlagService`（含失焦可配置开关与 `ImageFile.ExifData` 快门透传）、`AnalysisComputer`、`FolderFeatureIndexer`。
-- 简化 `AnalysisTile` 与四端渲染：移除 `MacShakeFieldView`、`iOSShakeFieldView`、`WindowsShakeFieldView` 与 Android 矢量绘制分支；更新四端徽标弹出层文案、诊断文本、`PhotoViewer.Web/`、`Tools/CoreContractCheck` 与四端约 20 份原生验收文件。
+- 已在 `PhotoDatabase` 增量建表 `photo_blur(fingerprint, engine_id, blob, image_w, image_h, computed_at)`，同步更新四表清库、`HasAnyBlurAsync(engineId)`、`EvaluateMissingPartsForBlurAsync`、`PruneInactiveBlurEnginesAsync` 与 `WriteSingleBlurAsync`；冻结保留旧 `CvGridExtractor` / `CvGridResult` / `CvHeatmap` / `ShakeClassifier`（`CvDebugTool` 正常编译）。
+- 已实现双版共用纯 C# 模糊/抖动核心：`BlurAnalysisResult`（`BLR1` 原始载荷，无派生聚合分）、`BlurPatchSampler`（规范尺度 6000 px + 纯平天空剪枝 + 裁块即释全图租约）、`IBlurShakeAnalyzer` + 冻结闸 `BlurAnalyzerRegistry`、标准版默认 S1′ 引擎 `ClassicalBlurAnalyzer`（`s1_classical_v1`，自写基-2 2D FFT + Liu/Shi 局部模糊特征 + 方向频谱缺口估计，零原生依赖）、`BlurVerdictEvaluator`（对焦点加权 + 2θ 全局一致性慢门流水保护 + `IncludeDefocusInBadge` 单点开关）与 `BlurHeatmap`。
+- 已接线 `AnalysisPresenter`（落实 `ANALYSIS-09` 全分辨率门控，代理/顶替图不抢跑计算）、`ShakeFlagService`、`AnalysisComputer`、`AnalysisDataReader`、`FolderFeatureIndexer`（裁块后立刻释放全分辨率租约）与双诊断呈现器/工具页模型。
+- 已退役 `analysis.background.alpha` 令牌，移除 `MacShakeFieldView`、`iOSShakeFieldView`、`WindowsShakeFieldView` 与 Android 矢量场绘制，四端壳层与 `PhotoViewer.Web/` 全部收敛为统一四态热力图，补齐 `BlurAnalysisChecks` 并完成双版 `CoreContractCheck`（AI 5360 PASS / 标准 5115 PASS）、Web（412 PASS）及四端双版编译验收。
 
 ### M3：模型导出、训练、公开集基准与真机探针（`Training/` 仓，与 M1/M2a 并行）
 

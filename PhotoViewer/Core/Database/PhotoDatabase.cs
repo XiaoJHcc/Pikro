@@ -406,6 +406,7 @@ public static class PhotoDatabase
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
                 cmd.CommandText = @"
+                    DELETE FROM photo_blur;
                     DELETE FROM photo_patches;
                     DELETE FROM photo_features;
                     DELETE FROM photos;";
@@ -494,7 +495,8 @@ public static class PhotoDatabase
 
         if (!tables.Contains("photos") ||
             !tables.Contains("photo_features") ||
-            !tables.Contains("photo_patches"))
+            !tables.Contains("photo_patches") ||
+            !tables.Contains("photo_blur"))
         {
             return false;
         }
@@ -789,6 +791,102 @@ public static class PhotoDatabase
     }
 
     /// <summary>
+    /// 分析栏单图模糊分析回写：将版本化 BLR1 原始载荷按 <paramref name="engineId"/> 写入 <c>photo_blur</c>，
+    /// 并补齐代表文件基础身份列；已有 EXIF 与 rating 经 COALESCE 保留。标准版与 AI 版均可用（AI-03 / DATA-07）。
+    /// </summary>
+    public static Task<bool> WriteSingleBlurAsync(
+        PhotoFingerprintInput input,
+        string fingerprint,
+        string engineId,
+        byte[] blurBlob,
+        int imageWidth,
+        int imageHeight,
+        long? writeGeneration = null)
+    {
+        return WriteIndexedAsync(
+            input, fingerprint, modelId: string.Empty,
+            clsBlob: null, patchBlob: null, cvGridBlob: null, cvSpec: null,
+            cvImageWidth: 0, cvImageHeight: 0,
+            exif: null, writeGeneration: writeGeneration,
+            source: FeatureWriteSource.SingleCv,
+            blurBlob: blurBlob, blurEngineId: engineId,
+            blurImageWidth: imageWidth, blurImageHeight: imageHeight);
+    }
+
+    /// <summary>读取指定指纹与活跃引擎的模糊分析原始载荷（<c>photo_blur</c>），不命中返回 null。</summary>
+    public static async Task<BlurAnalysisRecord?> ReadBlurAsync(string fingerprint, string engineId)
+    {
+        if (string.IsNullOrWhiteSpace(fingerprint) || string.IsNullOrWhiteSpace(engineId)) return null;
+        Initialize();
+        if (_readOnly) return null;
+        await EnterReadLeaseAsync().ConfigureAwait(false);
+        try
+        {
+            await using var conn = OpenConnectionInternal();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+                SELECT blob, engine_id, image_w, image_h
+                FROM photo_blur
+                WHERE fingerprint = $fp AND engine_id = $e
+                LIMIT 1;";
+            cmd.Parameters.AddWithValue("$fp", fingerprint);
+            cmd.Parameters.AddWithValue("$e", engineId);
+            await using var r = await cmd.ExecuteReaderAsync().ConfigureAwait(false);
+            if (!await r.ReadAsync().ConfigureAwait(false)) return null;
+            if (r.IsDBNull(0) || r.IsDBNull(1)) return null;
+            return new BlurAnalysisRecord(
+                (byte[])r.GetValue(0),
+                r.GetString(1),
+                r.IsDBNull(2) ? 0 : r.GetInt32(2),
+                r.IsDBNull(3) ? 0 : r.GetInt32(3));
+        }
+        finally
+        {
+            ExitReadLease();
+        }
+    }
+
+    /// <summary>
+    /// 清理非当前活跃 <paramref name="activeEngineId"/> 的历史模糊分析行（AI-01 / DATA-04）。
+    /// 完整保留 <c>photos</c>、视觉特征表与当前活跃引擎记录，返回删除的行数。
+    /// </summary>
+    public static async Task<int> PruneInactiveBlurEnginesAsync(string activeEngineId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(activeEngineId);
+        Initialize();
+        if (_readOnly) return 0;
+
+        await _writeGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await using var conn = OpenConnectionInternal();
+            await using var tx = conn.BeginTransaction(System.Data.IsolationLevel.Serializable, deferred: false);
+            int deleted;
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = "DELETE FROM photo_blur WHERE engine_id <> $active;";
+                cmd.Parameters.AddWithValue("$active", activeEngineId);
+                deleted = await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync().ConfigureAwait(false);
+            if (deleted > 0)
+            {
+                await using var ckpt = conn.CreateCommand();
+                ckpt.CommandText = "PRAGMA wal_checkpoint(PASSIVE);";
+                await ckpt.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
+
+            return deleted;
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    /// <summary>
     /// 分析栏单图 CV 回写：写入 cv_grid / spec 与实际解码尺寸，并补齐代表文件的基础身份列；
     /// 已有 EXIF 与 rating 经 WriteIndexed 的 COALESCE 路径保留。标准版与 AI 版均可用。
     /// </summary>
@@ -855,7 +953,11 @@ public static class PhotoDatabase
         int cvImageHeight = 0,
         ExifSnapshot? exif = null,
         long? writeGeneration = null,
-        FeatureWriteSource source = FeatureWriteSource.None)
+        FeatureWriteSource source = FeatureWriteSource.None,
+        byte[]? blurBlob = null,
+        string? blurEngineId = null,
+        int blurImageWidth = 0,
+        int blurImageHeight = 0)
     {
         Initialize();
         if (RejectMissingCaptureTime(input)) return false;
@@ -867,7 +969,8 @@ public static class PhotoDatabase
         {
             written = await WriteIndexedCoreAsync(
                 input, fingerprint, modelId, clsBlob, patchBlob, cvGridBlob, cvSpec,
-                cvImageWidth, cvImageHeight, exif, writeGeneration).ConfigureAwait(false);
+                cvImageWidth, cvImageHeight, exif, writeGeneration,
+                blurBlob, blurEngineId, blurImageWidth, blurImageHeight).ConfigureAwait(false);
         }
         finally
         {
@@ -922,7 +1025,8 @@ public static class PhotoDatabase
                     conn, tx,
                     request.Input, request.Fingerprint, request.ModelId,
                     request.ClsBlob, request.PatchBlob, request.CvGridBlob, request.CvSpec,
-                    request.CvImageWidth, request.CvImageHeight, request.Exif, nowIso).ConfigureAwait(false);
+                    request.CvImageWidth, request.CvImageHeight, request.Exif, nowIso,
+                    request.BlurBlob, request.BlurEngineId, request.BlurImageWidth, request.BlurImageHeight).ConfigureAwait(false);
                 results[i] = true;
             }
 
@@ -955,7 +1059,11 @@ public static class PhotoDatabase
         int cvImageWidth,
         int cvImageHeight,
         ExifSnapshot? exif,
-        long? writeGeneration)
+        long? writeGeneration,
+        byte[]? blurBlob = null,
+        string? blurEngineId = null,
+        int blurImageWidth = 0,
+        int blurImageHeight = 0)
     {
         if (IsGenerationStale(writeGeneration)) return false;
 
@@ -965,7 +1073,8 @@ public static class PhotoDatabase
         var nowIso = FormatTime(DateTime.UtcNow);
         await WriteIndexedRowAsync(
             conn, tx, input, fingerprint, modelId, clsBlob, patchBlob, cvGridBlob, cvSpec,
-            cvImageWidth, cvImageHeight, exif, nowIso).ConfigureAwait(false);
+            cvImageWidth, cvImageHeight, exif, nowIso,
+            blurBlob, blurEngineId, blurImageWidth, blurImageHeight).ConfigureAwait(false);
         await tx.CommitAsync();
         return true;
     }
@@ -983,7 +1092,11 @@ public static class PhotoDatabase
         int cvImageWidth,
         int cvImageHeight,
         ExifSnapshot? exif,
-        string nowIso)
+        string nowIso,
+        byte[]? blurBlob = null,
+        string? blurEngineId = null,
+        int blurImageWidth = 0,
+        int blurImageHeight = 0)
     {
         await EnsurePhotoRowAsync(conn, tx, fingerprint, input, nowIso);
 
@@ -1067,6 +1180,27 @@ public static class PhotoDatabase
             cmd.Parameters.AddWithValue("$t", nowIso);
             await cmd.ExecuteNonQueryAsync();
         }
+
+        if (blurBlob != null && !string.IsNullOrWhiteSpace(blurEngineId))
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"
+                INSERT INTO photo_blur (fingerprint, engine_id, blob, image_w, image_h, computed_at)
+                VALUES ($fp, $e, $b, $w, $h, $ts)
+                ON CONFLICT(fingerprint, engine_id) DO UPDATE SET
+                    blob        = excluded.blob,
+                    image_w     = excluded.image_w,
+                    image_h     = excluded.image_h,
+                    computed_at = excluded.computed_at;";
+            cmd.Parameters.AddWithValue("$fp", fingerprint);
+            cmd.Parameters.AddWithValue("$e", blurEngineId);
+            cmd.Parameters.AddWithValue("$b", blurBlob);
+            cmd.Parameters.AddWithValue("$w", blurImageWidth);
+            cmd.Parameters.AddWithValue("$h", blurImageHeight);
+            cmd.Parameters.AddWithValue("$ts", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            await cmd.ExecuteNonQueryAsync();
+        }
     }
 
     /// <summary>捕获代际与当前代际不一致时视为库已重置；null 表示调用方未参与门控。</summary>
@@ -1141,6 +1275,107 @@ public static class PhotoDatabase
             }
 
             return new MissingParts(needCls, needPatch, needCv);
+        }
+        finally
+        {
+            ExitReadLease();
+        }
+    }
+
+    /// <summary>
+    /// 按当前活跃视觉 <paramref name="modelId"/> 与模糊引擎 <paramref name="blurEngineId"/> 评估三路特征缺失情况（AI-02）。
+    /// </summary>
+    public static async Task<MissingParts> EvaluateMissingPartsForBlurAsync(
+        string fingerprint, string modelId, string blurEngineId)
+    {
+        Initialize();
+        if (_readOnly) return new MissingParts(true, true, true);
+        await EnterReadLeaseAsync().ConfigureAwait(false);
+        try
+        {
+            await using var conn = OpenConnectionInternal();
+            bool needBlur = true;
+            bool needCls = true;
+            bool needPatch = true;
+
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = @"
+                    SELECT 1 FROM photo_blur
+                    WHERE fingerprint = $fp AND engine_id = $e LIMIT 1;";
+                cmd.Parameters.AddWithValue("$fp", fingerprint);
+                cmd.Parameters.AddWithValue("$e", blurEngineId);
+                if (await cmd.ExecuteScalarAsync().ConfigureAwait(false) != null) needBlur = false;
+            }
+
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = @"
+                    SELECT 1 FROM photo_features
+                    WHERE fingerprint = $fp AND model_id = $m LIMIT 1;";
+                cmd.Parameters.AddWithValue("$fp", fingerprint);
+                cmd.Parameters.AddWithValue("$m", modelId);
+                if (await cmd.ExecuteScalarAsync().ConfigureAwait(false) != null) needCls = false;
+            }
+
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = @"
+                    SELECT 1 FROM photo_patches
+                    WHERE fingerprint = $fp AND model_id = $m LIMIT 1;";
+                cmd.Parameters.AddWithValue("$fp", fingerprint);
+                cmd.Parameters.AddWithValue("$m", modelId);
+                if (await cmd.ExecuteScalarAsync().ConfigureAwait(false) != null) needPatch = false;
+            }
+
+            return new MissingParts(needCls, needPatch, needBlur);
+        }
+        finally
+        {
+            ExitReadLease();
+        }
+    }
+
+    /// <summary>
+    /// 判断库里是否已有任一匹配活跃引擎 <paramref name="engineId"/> 的 <c>photo_blur</c> 记录（AI-06）。
+    /// 空库或无匹配引擎时直接短路，不在探测中凭空建空库。
+    /// </summary>
+    public static async Task<bool> HasAnyBlurAsync(string engineId)
+    {
+        if (string.IsNullOrWhiteSpace(engineId)) return false;
+
+        if (!_initialized)
+        {
+            await EnterReadLeaseAsync().ConfigureAwait(false);
+            ExitReadLease();
+        }
+
+        if (!_initialized)
+        {
+            var path = _dbPath ?? AppDataRoot.FeatureDatabasePath;
+            if (string.IsNullOrEmpty(path)) return false;
+            if (!File.Exists(path))
+            {
+                if (_dbPath != null) return false;
+                var legacyPath = Path.Combine(Path.GetDirectoryName(path)!, "photos.db");
+                if (!File.Exists(legacyPath)) return false;
+                await Task.Run(() => Initialize()).ConfigureAwait(false);
+            }
+            else
+            {
+                Initialize(path);
+            }
+        }
+
+        if (_readOnly) return false;
+        await EnterReadLeaseAsync().ConfigureAwait(false);
+        try
+        {
+            await using var conn = OpenConnectionInternal();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT 1 FROM photo_blur WHERE engine_id = $e LIMIT 1;";
+            cmd.Parameters.AddWithValue("$e", engineId);
+            return await cmd.ExecuteScalarAsync().ConfigureAwait(false) != null;
         }
         finally
         {
@@ -1464,6 +1699,18 @@ public static class PhotoDatabase
                 FOREIGN KEY (fingerprint) REFERENCES photos(fingerprint) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_patches_model ON photo_patches(model_id);
+
+            CREATE TABLE IF NOT EXISTS photo_blur (
+                fingerprint  TEXT NOT NULL,
+                engine_id    TEXT NOT NULL,
+                blob         BLOB NOT NULL,
+                image_w      INTEGER NOT NULL,
+                image_h      INTEGER NOT NULL,
+                computed_at  INTEGER NOT NULL,
+                PRIMARY KEY (fingerprint, engine_id),
+                FOREIGN KEY (fingerprint) REFERENCES photos(fingerprint) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_blur_engine ON photo_blur(engine_id);
         ";
         cmd.ExecuteNonQuery();
     }
@@ -1542,6 +1789,9 @@ public sealed class PhotoCacheRecord
 /// <summary>CV grid 读取结果:blob + spec + 解码尺寸。尺寸为 0 表示旧记录无尺寸列(理论上 schema reset 后不应出现)。</summary>
 public readonly record struct CvGridRecord(byte[] Blob, string Spec, int ImageWidth, int ImageHeight);
 
+/// <summary><c>photo_blur</c> 读取结果：BLR1 原始载荷 + 引擎标识 + 提取时源图显示朝向尺寸。</summary>
+public readonly record struct BlurAnalysisRecord(byte[] Blob, string EngineId, int ImageWidth, int ImageHeight);
+
 /// <summary>三路数据齐备评估结果。任一字段为 true 表示该项缺失,需要 indexer 补齐。</summary>
 public readonly record struct MissingParts(bool NeedCls, bool NeedPatches, bool NeedCv)
 {
@@ -1580,4 +1830,8 @@ public sealed record IndexedWriteRequest(
     int CvImageWidth = 0,
     int CvImageHeight = 0,
     ExifSnapshot? Exif = null,
-    long? WriteGeneration = null);
+    long? WriteGeneration = null,
+    byte[]? BlurBlob = null,
+    string? BlurEngineId = null,
+    int BlurImageWidth = 0,
+    int BlurImageHeight = 0);

@@ -37,8 +37,6 @@ internal sealed class iOSAnalysisPanel : UIView
     private readonly List<AnalysisTile> _order = [];
     private readonly Dictionary<AnalysisTile, DecodedImage?> _imageKeys = [];
     private readonly Dictionary<AnalysisTile, UIImage?> _images = [];
-    private readonly Dictionary<AnalysisTile, DecodedImage?> _backgroundImageKeys = [];
-    private readonly Dictionary<AnalysisTile, UIImage?> _backgroundImages = [];
     private readonly Dictionary<AnalysisTile, (DecodedImage? Source, double U, double V, int Pixels)> _cropKeys = [];
     private bool _disposed;
     private double _tileSize;
@@ -257,10 +255,7 @@ internal sealed class iOSAnalysisPanel : UIView
             view.Label = tile.Caption;
             view.PlaceholderText = tile.Placeholder;
             view.Source = ImageFor(tile);
-            view.BackgroundSource = BackgroundImageFor(tile);
             view.SetCrosshair(histogram ? null : _presenter.CrosshairU, histogram ? null : _presenter.CrosshairV);
-            if (ReferenceEquals(tile, _presenter.ShakeTile) && view.Overlay is iOSShakeFieldView shake)
-                shake.ShakeField = tile.ShakeField;
         }
     }
 
@@ -301,8 +296,6 @@ internal sealed class iOSAnalysisPanel : UIView
                     diagnostic.TileClicked = (u, v) => _presenter.OnTileClicked(u, v);
                     diagnostic.BlankClicked = _presenter.ClearCrosshair;
                 }
-                if (ReferenceEquals(tile, _presenter.ShakeTile))
-                    diagnostic.Overlay = new iOSShakeFieldView();
                 view = diagnostic;
             }
             AddSubview(view);
@@ -333,12 +326,6 @@ internal sealed class iOSAnalysisPanel : UIView
     private UIImage? ImageFor(AnalysisTile tile)
         => CachedImageFor(tile, tile.Source, _imageKeys, _images);
 
-    /// <summary>按瓦片背景位图引用取（并按需创建）压暗底图，替换时释放旧图。</summary>
-    /// <param name="tile">目标瓦片。</param>
-    /// <returns>由本面板缓存持有的背景位图。</returns>
-    private UIImage? BackgroundImageFor(AnalysisTile tile)
-        => CachedImageFor(tile, tile.Background, _backgroundImageKeys, _backgroundImages);
-
     private static UIImage? CachedImageFor(AnalysisTile tile, DecodedImage? key,
         Dictionary<AnalysisTile, DecodedImage?> keys, Dictionary<AnalysisTile, UIImage?> images)
     {
@@ -355,11 +342,8 @@ internal sealed class iOSAnalysisPanel : UIView
     private void DisposeCachedImages()
     {
         foreach (var image in _images.Values) image?.Dispose();
-        foreach (var image in _backgroundImages.Values) image?.Dispose();
         _imageKeys.Clear();
         _images.Clear();
-        _backgroundImageKeys.Clear();
-        _backgroundImages.Clear();
     }
 
     /// <summary>细节预览的裁剪内容：从展示会话的全分辨率图按显示朝向裁 1:1 方块；代理期与当前文件未上屏时留空。</summary>

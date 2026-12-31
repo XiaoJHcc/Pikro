@@ -68,7 +68,7 @@ public sealed class AnalysisPresenter : IDisposable
     private int _patchGridWidth;
     private int _patchGridHeight;
     private int _patchFeatureDim;
-    private ShakeVerdict? _lastShakeVerdict;
+    private BlurVerdict? _lastBlurVerdict;
     private DecodedImage? _customCosine;   // 用户点击重算的 cosine 图(presenter 所有)
     private DecodedImage? _histogram;      // 当前显示的直方图(presenter 所有,通常也在缓存里)
     private DecodedImage? _histogramComputingSource; // 正在算直方图的源实例;仅用于去重
@@ -105,7 +105,7 @@ public sealed class AnalysisPresenter : IDisposable
     /// <summary>锐度热力图瓦片。</summary>
     public AnalysisTile SharpnessTile => _sharpnessTile;
 
-    /// <summary>抖动拖影瓦片(承载 <see cref="AnalysisTile.ShakeField"/> 矢量场)。</summary>
+    /// <summary>抖动/失焦四态热力图瓦片。</summary>
     public AnalysisTile ShakeTile => _shakeTile;
 
     /// <summary>诊断瓦片的图像长宽比(宽/高);从 cv_image_width/height 推。</summary>
@@ -322,7 +322,11 @@ public sealed class AnalysisPresenter : IDisposable
         var merged = MergeEntries(baseline, immediate, aspect);
         ApplyEntry(merged);
         bool computeDino = dino && (enhanced ? immediate.Patches == null : merged.Patches == null);
-        bool computeCv = cv && (enhanced ? immediate.SharpnessBmp == null : merged.SharpnessBmp == null);
+        // ANALYSIS-09：抖动/锐度即时计算仅在全分辨率源图就绪后执行，代理期不抢跑也不闪「计算中…」。
+        bool sourceFullReady = _host.DisplayImage is { } disp
+            && !_host.DisplayIsSubstituteOrProxy
+            && IsSourceResolution(disp);
+        bool computeCv = cv && sourceFullReady && (enhanced ? immediate.SharpnessBmp == null : merged.SharpnessBmp == null);
         if (!computeDino && !computeCv) return;
         SetPlaceholder(Strings.Hint.Computing, computeDino, computeCv);
         _ = RunImmediateAsync(file, key, baseline, immediate, enhanced, computeDino, computeCv, ct);
@@ -340,9 +344,10 @@ public sealed class AnalysisPresenter : IDisposable
             var entry = AnalysisResultCache.TryGet(fingerprint);
             if (entry == null)
             {
+                var focus = AnalysisDataReader.ExtractFocusHint(file.ExifData);
                 var data = string.IsNullOrEmpty(fingerprint)
                     ? new AnalysisDataReader.Result()
-                    : await AnalysisDataReader.ReadByFingerprintAsync(fingerprint, ct).ConfigureAwait(false);
+                    : await AnalysisDataReader.ReadByFingerprintAsync(fingerprint, ct, focus).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 entry = await Task.Run(() => AnalysisComputer.Compute(data), ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
@@ -391,11 +396,10 @@ public sealed class AnalysisPresenter : IDisposable
             _cosineTile.ShortLabel = FormatCosineLabel(rx, ry);
             oldCustom?.Dispose();
         }
-        _shakeTile.ShakeField = entry.ShakeField;
-        _shakeTile.Background = entry.ShakeField != null ? _host.CurrentFile?.Thumbnail : null;
-        _lastShakeVerdict = entry.ShakeVerdict;
-        _shakeTile.ShortLabel = entry.ShakeLabel;
-        _shakeTile.Placeholder = entry.ShakeField == null ? Strings.Analysis.StateNotExtracted : null;
+        _shakeTile.Source = entry.BlurBmp;
+        _lastBlurVerdict = entry.BlurEvaluation?.Verdict;
+        _shakeTile.ShortLabel = entry.BlurBadgeLabel;
+        _shakeTile.Placeholder = entry.BlurBmp == null ? Strings.Analysis.StateNotExtracted : null;
         TilesChanged?.Invoke();
     }
 
@@ -409,8 +413,8 @@ public sealed class AnalysisPresenter : IDisposable
         _pcaTile.ShortLabel = Strings.Analysis.TileDinoPca;
         _cosineTile.ShortLabel = FormatCosineLabel(RefGridX, RefGridY);
         _sharpnessTile.ShortLabel = Strings.Analysis.TileSharpness;
-        _shakeTile.ShortLabel = _lastShakeVerdict is { } verdict
-            ? ShakeClassifier.FormatLabel(verdict)
+        _shakeTile.ShortLabel = _lastBlurVerdict is { } verdict
+            ? BlurVerdictEvaluator.FormatBadgeLabel(verdict)
             : Strings.Analysis.TileShake;
         if (_host.AnalysisVisible)
         {
@@ -418,7 +422,7 @@ public sealed class AnalysisPresenter : IDisposable
             return;
         }
         if (_sharpnessTile.Source == null) _sharpnessTile.Placeholder = Strings.Analysis.StateNotExtracted;
-        if (_shakeTile.ShakeField == null) _shakeTile.Placeholder = Strings.Analysis.StateNotExtracted;
+        if (_shakeTile.Source == null) _shakeTile.Placeholder = Strings.Analysis.StateNotExtracted;
         bool hasDino = EditionCapabilities.HasDino;
         if (hasDino)
         {
@@ -432,14 +436,17 @@ public sealed class AnalysisPresenter : IDisposable
         AnalysisResultCache.Entry baseline, AnalysisResultCache.Entry computed, double aspect)
     {
         bool useComputedPatches = computed.HasPatches;
+        bool useComputedBlur = computed.BlurBmp != null;
         return new AnalysisResultCache.Entry
         {
             AspectRatio = aspect,
             PcaBmp = useComputedPatches ? computed.PcaBmp : baseline.PcaBmp,
             CenterCosineBmp = useComputedPatches ? computed.CenterCosineBmp : baseline.CenterCosineBmp,
-            SharpnessBmp = computed.SharpnessBmp ?? baseline.SharpnessBmp,
-            ShakeField = computed.ShakeField ?? baseline.ShakeField,
-            ShakeVerdict = computed.ShakeField != null ? computed.ShakeVerdict : baseline.ShakeVerdict,
+            SharpnessBmp = useComputedBlur ? computed.SharpnessBmp : (computed.SharpnessBmp ?? baseline.SharpnessBmp),
+            BlurBmp = useComputedBlur ? computed.BlurBmp : baseline.BlurBmp,
+            Blur = useComputedBlur ? computed.Blur : baseline.Blur,
+            BlurEvaluation = useComputedBlur ? computed.BlurEvaluation : baseline.BlurEvaluation,
+            BlurEngineId = useComputedBlur ? computed.BlurEngineId : baseline.BlurEngineId,
             Patches = useComputedPatches ? computed.Patches : baseline.Patches,
             PatchGridWidth = useComputedPatches ? computed.PatchGridWidth : baseline.PatchGridWidth,
             PatchGridHeight = useComputedPatches ? computed.PatchGridHeight : baseline.PatchGridHeight,
@@ -466,6 +473,7 @@ public sealed class AnalysisPresenter : IDisposable
                 }
             }
             bool allowPersist = false;
+            bool runCv = false;
             image = await UiDispatcher.InvokeAsync(() =>
             {
                 ct.ThrowIfCancellationRequested();
@@ -473,8 +481,14 @@ public sealed class AnalysisPresenter : IDisposable
                     || enhanced != _host.EnhancedDisplay) return null;
                 var source = _host.DisplayImage;
                 if (source == null || source.TryAcquire() != true) return null;
-                // 即时计算照旧执行；只有确认为非增强的全分辨率原图才允许回写特征库。
-                allowPersist = !enhanced && !_host.DisplayIsSubstituteOrProxy && IsSourceResolution(source);
+                bool isFullSource = !_host.DisplayIsSubstituteOrProxy && IsSourceResolution(source);
+                runCv = cv && isFullSource;
+                allowPersist = !enhanced && runCv;
+                if (!dino && !runCv)
+                {
+                    source.Release();
+                    return null;
+                }
                 return source;
             }).ConfigureAwait(false);
             if (image == null)
@@ -482,9 +496,11 @@ public sealed class AnalysisPresenter : IDisposable
                 PostPlaceholder(Strings.Analysis.StateNotExtracted, ct, dino, cv);
                 return;
             }
+            if (cv && !runCv)
+                PostPlaceholder(Strings.Analysis.StateNotExtracted, ct, dino: false, cv: true);
             var source = image;
             await Task.Run(() => ComputeDiagnosticsAsync(
-                    file, source, cacheKey, baseline, immediate, allowPersist, dino, cv, ct), ct)
+                    file, source, cacheKey, baseline, immediate, allowPersist, dino, runCv, ct), ct)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }
@@ -510,16 +526,24 @@ public sealed class AnalysisPresenter : IDisposable
         var successful = immediate;
         bool cvFailed = false;
         bool dinoFailed = false;
-        CvGridResult? cvGrid = null;
+        BlurAnalysisResult? blurResult = null;
+        string? blurEngineId = null;
+        var focusHint = AnalysisDataReader.ExtractFocusHint(file.ExifData);
         if (cv)
         {
             try
             {
-                var grid = await CvGridExtractor.ExtractAsync(analysis, ct).ConfigureAwait(false);
-                cvGrid = grid;
+                var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
+                var patchBatch = BlurPatchSampler.Sample(analysis);
+                blurResult = await analyzer.AnalyzeAsync(patchBatch, ct).ConfigureAwait(false);
+                blurEngineId = analyzer.Descriptor.EngineId;
                 var computed = AnalysisComputer.Compute(new AnalysisDataReader.Result
                 {
-                    Cv = grid, CvImageWidth = analysis.Width, CvImageHeight = analysis.Height,
+                    Blur = blurResult,
+                    BlurEngineId = blurEngineId,
+                    ImageWidth = analysis.Width,
+                    ImageHeight = analysis.Height,
+                    FocusHint = focusHint,
                 });
                 successful = MergeEntries(successful, computed, aspect);
             }
@@ -527,7 +551,7 @@ public sealed class AnalysisPresenter : IDisposable
             catch (Exception ex)
             {
                 cvFailed = true;
-                Log.LogWarning(ex, "[Analysis] immediate CV failed");
+                Log.LogWarning(ex, "[Analysis] immediate blur analysis failed");
             }
         }
 #if PHOTOVIEWER_DINO
@@ -543,8 +567,8 @@ public sealed class AnalysisPresenter : IDisposable
                     PatchGridWidth = output.PatchGridWidth,
                     PatchGridHeight = output.PatchGridHeight,
                     PatchFeatureDim = output.FeatureDim,
-                    CvImageWidth = analysis.Width,
-                    CvImageHeight = analysis.Height,
+                    ImageWidth = analysis.Width,
+                    ImageHeight = analysis.Height,
                 });
                 successful = MergeEntries(successful, computed, aspect);
             }
@@ -557,8 +581,8 @@ public sealed class AnalysisPresenter : IDisposable
         }
 #endif
         ct.ThrowIfCancellationRequested();
-        if (allowPersist && cvGrid != null)
-            await PersistSingleCvAsync(file, cvGrid, analysis.Width, analysis.Height, writeGeneration)
+        if (allowPersist && blurResult != null && !string.IsNullOrEmpty(blurEngineId))
+            await PersistSingleBlurAsync(file, blurResult, blurEngineId, analysis.Width, analysis.Height, writeGeneration)
                 .ConfigureAwait(false);
 
         if (successful.Patches != null || successful.SharpnessBmp != null)
@@ -573,12 +597,12 @@ public sealed class AnalysisPresenter : IDisposable
     }
 
     /// <summary>
-    /// 单图 CV 回写：仅当前展示图确为全分辨率原图时调用；写入受代际门控，
+    /// 单图模糊分析回写：仅当前展示图确为全分辨率原图时调用；写入受代际门控，
     /// 成功发布共有特征写入事件。失败只记诊断，不影响已算出的即时诊断上屏与缓存。
     /// 自身通知由 <see cref="_selfCvWrites"/> 抑制二次重路由。
     /// </summary>
-    private async Task PersistSingleCvAsync(
-        ImageFile file, CvGridResult grid, int width, int height, long writeGeneration)
+    private async Task PersistSingleBlurAsync(
+        ImageFile file, BlurAnalysisResult blur, string engineId, int width, int height, long writeGeneration)
     {
         try
         {
@@ -600,8 +624,8 @@ public sealed class AnalysisPresenter : IDisposable
 
             try
             {
-                await PhotoDatabase.WriteSingleCvAsync(
-                    input, fingerprint, grid.Encode(), CvGridResult.CurrentVersion,
+                await PhotoDatabase.WriteSingleBlurAsync(
+                    input, fingerprint, engineId, blur.Encode(),
                     width, height, writeGeneration).ConfigureAwait(false);
             }
             finally
@@ -617,8 +641,7 @@ public sealed class AnalysisPresenter : IDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // 单图 CV 落库失败不得影响已算好的即时诊断上屏与即时缓存写入。
-            Log.LogWarning(ex, "[Analysis] single CV persist failed for {FileName}", file.Name);
+            Log.LogWarning(ex, "[Analysis] single blur persist failed for {FileName}", file.Name);
         }
     }
 
@@ -858,9 +881,8 @@ public sealed class AnalysisPresenter : IDisposable
         CrosshairV = null;
         _sharpnessTile.Source = null;
         _sharpnessTile.Placeholder = Strings.Analysis.StateNotExtracted;
-        _shakeTile.ShakeField = null;
-        _shakeTile.Background = null;
-        _lastShakeVerdict = null;
+        _shakeTile.Source = null;
+        _lastBlurVerdict = null;
         _shakeTile.ShortLabel = Strings.Analysis.TileShake;
         _shakeTile.Placeholder = Strings.Analysis.StateNotExtracted;
         AspectRatio = 1.0;
@@ -925,8 +947,8 @@ public sealed class AnalysisPresenter : IDisposable
         if (cv)
         {
             _sharpnessTile.Source = null;
-            _shakeTile.ShakeField = null;
-            _shakeTile.Background = null;
+            _shakeTile.Source = null;
+            _lastBlurVerdict = null;
             _shakeTile.ShortLabel = Strings.Analysis.TileShake;
         }
         SetPlaceholder(text, dino, cv);
@@ -949,7 +971,7 @@ public sealed class AnalysisPresenter : IDisposable
         UpdateFocusTile(_observedFile?.ExifData);
     }
 
-    /// <summary>EXIF 与列表缩略图到达或变化后更新对焦点瓦片与抖动底图；清空 EXIF 的瞬态不动瓦片，避免闪烁。</summary>
+    /// <summary>EXIF 到达后更新对焦点瓦片；清空 EXIF 的瞬态不动瓦片，避免闪烁。</summary>
     private void OnObservedFileChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName == nameof(ImageFile.ExifData))
@@ -959,18 +981,6 @@ public sealed class AnalysisPresenter : IDisposable
                 if (_disposed || !ReferenceEquals(sender, _observedFile)) return;
                 var exif = _observedFile?.ExifData;
                 if (exif != null) UpdateFocusTile(exif);
-            });
-            return;
-        }
-        if (args.PropertyName == nameof(ImageFile.Thumbnail))
-        {
-            UiDispatcher.Post(() =>
-            {
-                if (_disposed || !ReferenceEquals(sender, _observedFile) || _shakeTile.ShakeField == null) return;
-                var next = _observedFile?.Thumbnail;
-                if (ReferenceEquals(_shakeTile.Background, next)) return;
-                _shakeTile.Background = next;
-                TilesChanged?.Invoke();
             });
         }
     }

@@ -19,9 +19,9 @@
  * @property {Float32Array} patches     网格个 patch 特征，行优先，每个 PATCH_DIM 维单位向量
  * @property {number} patchGrid         当前视觉特征携带的 patch 网格边长
  * @property {Float32Array} pca         网格 × 3 的 PCA-RGB，0–1
- * @property {Float32Array} sharpness   网格大小的锐度，0–1
- * @property {{ dx: Float32Array, dy: Float32Array, mask: Uint8Array }} shake  网格大小的抖动矢量场
- * @property {string} verdict           抖动判定文字
+ * @property {Float32Array} sharpness   网格大小的清晰度概率，0–1
+ * @property {Uint8Array} shake         网格大小的四态模糊分类：0 无效 / 1 清晰 / 2 失焦 / 3 运动抖动
+ * @property {string} verdict           抖动/失焦判定角标文字
  *
  * @typedef {Object} Photo              文件夹里的一个文件
  * @property {string} id                全局唯一，= `${folderId}/${name}`

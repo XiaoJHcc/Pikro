@@ -50,13 +50,14 @@ internal static class NativeEditionAcceptance
         string fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(file, CancellationToken.None)
             ?? throw new InvalidOperationException("版本往返素材无法计算指纹");
         var state = await CaptureStateAsync(fingerprint, main.Settings.ShowZoomIndicator);
-        if (state.Features.Count == 0 || state.Patches.Count == 0 || state.Cv == null)
+        if (state.Features.Count == 0 || state.Patches.Count == 0 || state.Blur == null)
             throw new InvalidOperationException("AI 版特征准备不完整");
         if (state.Features.All(entry => entry.ModelId != DinoModelResources.ModelId))
             throw new InvalidOperationException($"特征库缺少当前模型 {DinoModelResources.ModelId}");
-        if (state.Cv.Spec != CvGridResult.CurrentVersion)
+        string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
+        if (state.Blur.EngineId != engineId)
             throw new InvalidOperationException(
-                $"CV 版本不是当前 schema：{state.Cv.Spec} ≠ {CvGridResult.CurrentVersion}");
+                $"模糊分析引擎不是当前活跃引擎：{state.Blur.EngineId} ≠ {engineId}");
         await SaveStateAsync(state);
         await File.WriteAllTextAsync(ReportPath,
             "prepare-ai: threshold=0.91 maxResults=13 immediateDINO=true immediateCV=false panel=true; " +
@@ -79,13 +80,13 @@ internal static class NativeEditionAcceptance
             throw new InvalidOperationException("往返后 CLS 特征被改写或丢失：" + featuresDiff);
         if (Diff("photo_patches", state.Patches, actual.Patches) is { } patchesDiff)
             throw new InvalidOperationException("往返后 patch token 被改写或丢失：" + patchesDiff);
-        if (Diff("photos.cv_grid", state.Cv, actual.Cv) is { } cvDiff)
-            throw new InvalidOperationException("往返后 CV blob/版本/尺寸被改写或丢失：" + cvDiff);
+        if (Diff("photo_blur", state.Blur, actual.Blur) is { } blurDiff)
+            throw new InvalidOperationException("往返后模糊分析 blob/引擎/尺寸被改写或丢失：" + blurDiff);
         if (actual.Features.All(entry => entry.ModelId != DinoModelResources.ModelId))
             throw new InvalidOperationException($"往返后特征库缺少当前模型 {DinoModelResources.ModelId}");
         await File.AppendAllTextAsync(ReportPath,
             "verify-ai: common edit, DINO/CV switches, similarity parameters and expanded state restored; " +
-            $"CLS/patch/CV SHA256 intact; zoom={actual.Zoom}; {Describe(actual)}\n");
+            $"CLS/patch/blur SHA256 intact; zoom={actual.Zoom}; {Describe(actual)}\n");
         File.Delete(StatePath);
         ClearViewState();
     }
@@ -108,8 +109,8 @@ internal static class NativeEditionAcceptance
             throw new InvalidOperationException("标准版启动清除了既有 CLS 特征：" + featuresDiff);
         if (Diff("photo_patches", state.Patches, before.Patches) is { } patchesDiff)
             throw new InvalidOperationException("标准版启动清除了既有 patch token：" + patchesDiff);
-        if (Diff("photos.cv_grid", state.Cv, before.Cv) is { } cvDiff)
-            throw new InvalidOperationException("标准版启动清除了既有 CV 特征：" + cvDiff);
+        if (Diff("photo_blur", state.Blur, before.Blur) is { } blurDiff)
+            throw new InvalidOperationException("标准版启动清除了既有模糊分析特征：" + blurDiff);
         foreach (var expected in state.Features)
         {
             if (await VerifyModelRowAsync("photo_features", "cls_vector", fingerprint, expected) is { } rowDiff)
@@ -131,10 +132,10 @@ internal static class NativeEditionAcceptance
             throw new InvalidOperationException("标准版保存设置改写了 CLS 特征：" + afterFeatures);
         if (Diff("photo_patches", state.Patches, after.Patches) is { } afterPatches)
             throw new InvalidOperationException("标准版保存设置改写了 patch token：" + afterPatches);
-        if (Diff("photos.cv_grid", state.Cv, after.Cv) is { } afterCv)
-            throw new InvalidOperationException("标准版保存设置改写了 CV 特征：" + afterCv);
+        if (Diff("photo_blur", state.Blur, after.Blur) is { } afterBlur)
+            throw new InvalidOperationException("标准版保存设置改写了模糊分析特征：" + afterBlur);
         await File.AppendAllTextAsync(ReportPath,
-            "verify-standard: persisted DINO values and feature rows preserved (CLS/patch/CV SHA256 compared read-only); " +
+            "verify-standard: persisted DINO values and feature rows preserved (CLS/patch/blur SHA256 compared read-only); " +
             $"expanded state ignored; unrelated setting saved; zoom={after.Zoom}\n");
     }
 
@@ -148,12 +149,26 @@ internal static class NativeEditionAcceptance
     }
 
     // ---------------------------------------------------------------
-    // 特征快照：CLS / patch / CV 三类的 model_id、字节数与 SHA256
+    // 特征快照：CLS / patch / 模糊分析三类的引擎与字节数、SHA256
     // ---------------------------------------------------------------
 
     private static async Task<EditionState> CaptureStateAsync(string fingerprint, bool zoom)
     {
         var state = new EditionState { Zoom = zoom };
+        string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
+        var blurRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId);
+        if (blurRecord is { } record && string.Equals(record.EngineId, engineId, StringComparison.Ordinal)
+            && BlurAnalysisResult.Decode(record.Blob) != null)
+        {
+            state.Blur = new EditionBlurSnapshot
+            {
+                EngineId = record.EngineId,
+                Width = record.ImageWidth,
+                Height = record.ImageHeight,
+                Bytes = record.Blob.Length,
+                Sha256 = Sha256Hex(record.Blob),
+            };
+        }
         await using var connection = PhotoDatabase.OpenConnection();
 
         await using (var command = connection.CreateCommand())
@@ -192,26 +207,6 @@ internal static class NativeEditionAcceptance
             }
         }
 
-        await using (var command = connection.CreateCommand())
-        {
-            command.CommandText =
-                "SELECT cv_grid, cv_grid_spec, cv_image_width, cv_image_height FROM photos WHERE fingerprint = $fp;";
-            command.Parameters.AddWithValue("$fp", fingerprint);
-            await using var reader = await command.ExecuteReaderAsync();
-            if (await reader.ReadAsync() && !reader.IsDBNull(0))
-            {
-                byte[] blob = (byte[])reader.GetValue(0);
-                state.Cv = new EditionCvSnapshot
-                {
-                    Spec = reader.IsDBNull(1) ? null : reader.GetString(1),
-                    Width = reader.IsDBNull(2) ? 0 : reader.GetInt32(2),
-                    Height = reader.IsDBNull(3) ? 0 : reader.GetInt32(3),
-                    Bytes = blob.Length,
-                    Sha256 = Sha256Hex(blob),
-                };
-            }
-        }
-
         return state;
     }
 
@@ -246,12 +241,12 @@ internal static class NativeEditionAcceptance
         return null;
     }
 
-    private static string? Diff(string label, EditionCvSnapshot? expected, EditionCvSnapshot? actual)
+    private static string? Diff(string label, EditionBlurSnapshot? expected, EditionBlurSnapshot? actual)
     {
         if (expected == null && actual == null) return null;
-        if (expected == null) return $"{label} 多出 CV 行";
-        if (actual == null) return $"{label} CV 行丢失";
-        if (expected.Spec != actual.Spec) return $"{label} 版本 {expected.Spec}→{actual.Spec}";
+        if (expected == null) return $"{label} 多出模糊分析行";
+        if (actual == null) return $"{label} 模糊分析行丢失";
+        if (expected.EngineId != actual.EngineId) return $"{label} 引擎 {expected.EngineId}→{actual.EngineId}";
         if (expected.Width != actual.Width || expected.Height != actual.Height)
             return $"{label} 尺寸 {expected.Width}×{expected.Height}→{actual.Width}×{actual.Height}";
         if (expected.Bytes != actual.Bytes) return $"{label} 字节 {expected.Bytes}→{actual.Bytes}";
@@ -263,10 +258,10 @@ internal static class NativeEditionAcceptance
     {
         string features = string.Join(",", state.Features.Select(entry => $"{entry.ModelId}:{entry.Sha256[..12]}"));
         string patches = string.Join(",", state.Patches.Select(entry => $"{entry.ModelId}:{entry.Sha256[..12]}"));
-        string cv = state.Cv == null
+        string blur = state.Blur == null
             ? "absent"
-            : $"{state.Cv.Spec} {state.Cv.Width}x{state.Cv.Height} {state.Cv.Sha256[..12]}";
-        return $"features=[{features}] patches=[{patches}] cv={cv}";
+            : $"{state.Blur.EngineId} {state.Blur.Width}x{state.Blur.Height} {state.Blur.Sha256[..12]}";
+        return $"features=[{features}] patches=[{patches}] blur={blur}";
     }
 
     private static string Sha256Hex(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -298,7 +293,7 @@ internal sealed class EditionState
     public bool Zoom { get; set; }
     public List<EditionFeatureSnapshot> Features { get; set; } = [];
     public List<EditionFeatureSnapshot> Patches { get; set; } = [];
-    public EditionCvSnapshot? Cv { get; set; }
+    public EditionBlurSnapshot? Blur { get; set; }
 }
 
 /// <summary>单个 (model_id, blob) 快照。</summary>
@@ -309,10 +304,10 @@ internal sealed class EditionFeatureSnapshot
     public string Sha256 { get; set; } = "";
 }
 
-/// <summary>photos 行上的 CV blob、版本与解码尺寸快照。</summary>
-internal sealed class EditionCvSnapshot
+/// <summary>photo_blur 行上的载荷、引擎与源图尺寸快照。</summary>
+internal sealed class EditionBlurSnapshot
 {
-    public string? Spec { get; set; }
+    public string EngineId { get; set; } = "";
     public int Width { get; set; }
     public int Height { get; set; }
     public int Bytes { get; set; }

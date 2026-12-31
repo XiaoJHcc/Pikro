@@ -287,9 +287,12 @@ public static class NativeAcceptanceRunner
             {
                 await VerifyRatingCopyAsync(window, first, output, results);
                 using var analysis = ColorEngine.ToAnalysisSrgb8(window.Session.Image!);
-                var cv = await CvGridExtractor.ExtractAsync(analysis);
-                if (cv.Encode().Length == 0) throw new InvalidOperationException("CV 输出为空");
-                results.Add(new NativeCheck { Check = "cv-native-adapter", Width = analysis.Width, Height = analysis.Height });
+                var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
+                var blur = await analyzer.AnalyzeAsync(BlurPatchSampler.Sample(analysis));
+                var blurBlob = blur.Encode();
+                if (blurBlob.Length == 0 || BlurAnalysisResult.Decode(blurBlob) is null)
+                    throw new InvalidOperationException("模糊分析输出为空");
+                results.Add(new NativeCheck { Check = "blur-native-adapter", Width = analysis.Width, Height = analysis.Height });
 #if PHOTOVIEWER_DINO
                 using var thumbnail = await ThumbnailService.GetThumbnailAsync(first.File, 560, DecodePriority.P3_Background) ?? throw new InvalidOperationException("DINO 缩略图无法取得");
                 var features = await DinoFeatureExtractor.ExtractDualAsync(thumbnail, includePatches: true);

@@ -160,9 +160,10 @@ internal static class WindowsToolsAcceptance
                 && Math.Abs((cv.CrosshairV ?? -1) - 0.25) < 0.01, "CV 诊断准星");
             // EDITION-04：诊断页现算只进进程缓存,不写特征数据库。
             var fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(main.CurrentFile!, CancellationToken.None);
-            Require(fingerprint == null || await PhotoDatabase.ReadCvGridAsync(fingerprint) == null,
-                "CV 诊断页现算写入了 photos.cv_grid");
-            checks.Add($"PASS CV diagnostics: 3 tiles in one row ({maxSide:0}px wide, top-aligned, captions only), status = {window.DiagnosticPage.StatusText}, shared crosshair, current-photo compute stays in memory (no cv_grid write)");
+            Require(fingerprint == null || await PhotoDatabase.ReadBlurAsync(
+                    fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId) == null,
+                "CV 诊断页现算写入了 photo_blur");
+            checks.Add($"PASS CV diagnostics: 3 tiles in one row ({maxSide:0}px wide, top-aligned, captions only), status = {window.DiagnosticPage.StatusText}, shared crosshair, current-photo compute stays in memory (no photo_blur write)");
 #endif
 
             var previous = window;

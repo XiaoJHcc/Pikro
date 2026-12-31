@@ -8,7 +8,7 @@ using PhotoViewer.Core.Memory;
 namespace PhotoViewer.Core.AI;
 
 /// <summary>
-/// 分析栏派生结果缓存:按指纹 LRU 缓存"读库 + 派生层现算"的全部产物 — 4 张诊断位图 + ShakeField + 判定文字 +
+/// 分析栏派生结果缓存：按指纹 LRU 缓存"读库 + 派生层现算"的全部产物 — 4 张诊断位图（PCA / 中心 Cosine / 锐度 / 四态模糊）+ 评估与判定标签 +
 /// patch tokens(供 cosine 切参考点)+ aspect/CV 尺寸。命中即可让分析栏直接 UI swap,不再走 SVD/锐度/抖动场重算。
 ///
 /// 由两条路径填充:
@@ -46,18 +46,24 @@ public static class AnalysisResultCache
         /// <summary>默认中心参考点(16,16)的 cosine 热力图,null 表示未提取 patch。</summary>
         public DecodedImage? CenterCosineBmp { get; init; }
 
-        /// <summary>锐度图,null 表示未提取 CV。</summary>
+        /// <summary>锐度热力图（逐格 sharp_prob），null 表示未提取模糊分析。</summary>
         public DecodedImage? SharpnessBmp { get; init; }
 
-        /// <summary>抖动矢量场结构,null 表示未提取 CV。</summary>
-        public ShakeField? ShakeField { get; init; }
+        /// <summary>抖动/失焦四态热力图，null 表示未提取模糊分析。</summary>
+        public DecodedImage? BlurBmp { get; init; }
 
-        /// <summary>抖动判定结论，按当前语言实时格式化为 <see cref="ShakeLabel"/>。</summary>
-        public ShakeVerdict? ShakeVerdict { get; init; }
+        /// <summary>版本化模糊分析原始结果，null 表示未提取。</summary>
+        public BlurAnalysisResult? Blur { get; init; }
 
-        /// <summary>抖动判定文字("抖动拖影 / 平移抖动 / …")，按当前语言动态解析。</summary>
-        public string ShakeLabel => ShakeVerdict is { } verdict
-            ? ShakeClassifier.FormatLabel(verdict)
+        /// <summary>模糊/抖动综合派生评估，按当前语言实时格式化为 <see cref="BlurBadgeLabel"/>。</summary>
+        public BlurEvaluation? BlurEvaluation { get; init; }
+
+        /// <summary>产出 <see cref="Blur"/> 的引擎标识。</summary>
+        public string? BlurEngineId { get; init; }
+
+        /// <summary>分析栏抖动/失焦瓦片左上角简洁角标文案（信息不足 / 清晰 / 抖动 / 失焦 / 不确定），按当前语言动态解析。</summary>
+        public string BlurBadgeLabel => BlurEvaluation is { } eval
+            ? BlurVerdictEvaluator.FormatBadgeLabel(eval.Verdict)
             : Strings.Analysis.TileShake;
 
         /// <summary>视觉空间 patch token，null 表示未提取或当前模型不输出 patch；用于 cosine 切参考点时重算。</summary>

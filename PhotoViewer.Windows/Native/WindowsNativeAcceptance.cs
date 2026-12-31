@@ -2231,16 +2231,17 @@ internal sealed partial class WindowsMainWindow
                     var missing = await FolderFeatureIndexer.EvaluateMissingPartsAsync(group.Fingerprint);
                     RequireSmoke(!missing.AnyMissing,
                         $"组 {group.Representative.Name} 三路不齐: cls={missing.NeedCls} patches={missing.NeedPatches} cv={missing.NeedCv}");
-                    var cv = await PhotoDatabase.ReadCvGridAsync(group.Fingerprint);
-                    RequireSmoke(cv is { ImageWidth: 6000, ImageHeight: 4000 },
-                        $"组 {group.Representative.Name} 的 CV 并非原始 6000×4000: {cv?.ImageWidth}×{cv?.ImageHeight}");
+                    var blur = await PhotoDatabase.ReadBlurAsync(
+                        group.Fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
+                    RequireSmoke(blur is { ImageWidth: 6000, ImageHeight: 4000 },
+                        $"组 {group.Representative.Name} 的模糊分析并非原始 6000×4000: {blur?.ImageWidth}×{blur?.ImageHeight}");
                 }
 
                 var midrunFullsAfter = FullCacheEntries(midrunFiles);
                 var midrunLeaked = midrunFullsAfter.Except(midrunFullsBefore, StringComparer.OrdinalIgnoreCase).ToList();
                 RequireSmoke(midrunLeaked.Count == 0,
                     $"中途加压提取把 {midrunLeaked.Count} 张全图灌进了浏览 LRU: {string.Join(",", midrunLeaked)}");
-                checks.Add($"PASS similarity extraction mid-run pressure: {midrunStart} → Warning after group {switchCompleted}/{midrunCount} (level={levelAfterSwitch}) and the pipeline still finished; per-group progress exactly once with real totals ({midrunCount}); LastError empty; all {midrunCount} fingerprints re-verified CLS+patch+CV in the isolated DB; {DescribeHeartbeat(midrunHeartbeat)}; browse LRU full {midrunFullsBefore.Count}→{midrunFullsAfter.Count} with no batch full added");
+                checks.Add($"PASS similarity extraction mid-run pressure: {midrunStart} → Warning after group {switchCompleted}/{midrunCount} (level={levelAfterSwitch}) and the pipeline still finished; per-group progress exactly once with real totals ({midrunCount}); LastError empty; all {midrunCount} fingerprints re-verified CLS+patch+blur in the isolated DB; {DescribeHeartbeat(midrunHeartbeat)}; browse LRU full {midrunFullsBefore.Count}→{midrunFullsAfter.Count} with no batch full added");
             }
             finally
             {
@@ -2478,8 +2479,8 @@ internal sealed partial class WindowsMainWindow
     /// <summary>
     /// <summary>
     /// 诊断瓦片视图状态:先在当前照片上跑出成功结果,再切到一张无库基线的新图并关掉两侧现算,
-    /// 瓦片必须清掉上一代的位图/矢量场并显示「未提取」——这是视图层断言,不以 presenter 状态代替。
-    /// 覆盖锐度、抖动拖影(AI 版另含 PCA/Cosine)与分析栏直方图。
+    /// 瓦片必须清掉上一代的位图并显示「未提取」——这是视图层断言,不以 presenter 状态代替。
+    /// 覆盖锐度、抖动/失焦热力图(AI 版另含 PCA/Cosine)与分析栏直方图。
     /// </summary>
     /// <param name="checks">验收结果收集器</param>
     /// <returns>检查完成后的任务</returns>
@@ -2511,8 +2512,8 @@ internal sealed partial class WindowsMainWindow
             await WaitForSmokeAsync(() => _main.CurrentFile?.Name == "clear-a.jpg" && _session.Image != null,
                 "瓦片清空检查:首图上屏", 30);
             await WaitForSmokeAsync(() => _analysis.HasDiagnostics, "瓦片清空检查:首图诊断出图", 150);
-            RequireSmoke(_analysis.SharpnessTileHasBitmap && _analysis.ShakeTileHasField,
-                "瓦片清空检查:首图没有留下锐度位图/抖动矢量场");
+            RequireSmoke(_analysis.SharpnessTileHasBitmap && _analysis.ShakeTileHasBitmap,
+                "瓦片清空检查:首图没有留下锐度位图/抖动热力图");
 
             // 第二步:换到无库基线的新图并关掉现算 —— 视图必须清掉首图内容并显示未提取。
             SetDinoImmediateForSmoke(false);
@@ -2526,7 +2527,7 @@ internal sealed partial class WindowsMainWindow
             RequireSmoke(_analysis.DiagnosticViewsCleared,
                 $"换图后诊断瓦片仍显示上一代内容: {_analysis.DiagnosticViewStaleContent}");
             checks.Add($"PASS tile clear: successful diagnostics on {Path.GetFileName(firstPath)} then a no-baseline photo with both toggles off leave every diagnostic tile empty"
-                + $" (no bitmaps/field, 未提取 visible){(WindowsProductInfo.HasDino ? " incl. PCA/Cosine" : string.Empty)}");
+                + $" (no bitmaps, 未提取 visible){(WindowsProductInfo.HasDino ? " incl. PCA/Cosine" : string.Empty)}");
         }
         finally
         {

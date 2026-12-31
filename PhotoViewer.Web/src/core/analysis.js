@@ -71,6 +71,7 @@ function dinoView(features) {
     return {
         pca: features.pca,
         patches: features.patches,
+        patchGrid: features.patchGrid,
         cls: features.cls,
         verdict: features.verdict,
     };
@@ -131,16 +132,16 @@ export class AnalysisPresenter {
         this.enhanced = false;
         this.displaySurfaceReady = false;
 
-        this.hover = null;
-        this.crosshairPos = null;
-        this.cosineRef = this.centerCell();
-        this.cosineData = null;
-
         this.dinoSide = newSide();
         this.cvSide = newSide();
         this.libraryState = "idle";
         this.libraryError = null;
         this.diagnosticsView = null;
+
+        this.hover = null;
+        this.crosshairPos = null;
+        this.cosineRef = this.centerCell();
+        this.cosineData = null;
 
         this.histogramData = null;
         this.histogramFrame = null;
@@ -186,7 +187,7 @@ export class AnalysisPresenter {
     }
 
     patchGrid() {
-        return this.dinoSide.render?.patchGrid ?? GRID;
+        return this.dinoSide?.render?.patchGrid ?? GRID;
     }
 
     centerCell() {

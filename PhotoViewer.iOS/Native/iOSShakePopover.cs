@@ -8,7 +8,7 @@ using UIKit;
 namespace PhotoViewer.iOS.Native;
 
 /// <summary>
-/// FILM-05：胶片卡片抖动图标点击后的轻量浮层，朝主图内侧展示抖动判定标签（强旋转抖动 / 旋转抖动 / 平移抖动）。
+/// FILM-05：胶片卡片抖动图标点击后的轻量浮层，朝主图内侧展示模糊判定标签（抖动 / 失焦）。
 /// 采用窗口内玻璃胶囊，不切换主图；点按外部关闭并透传触摸，再次点按同一入口只关闭不重开。
 /// </summary>
 internal sealed class iOSShakePopover : IDisposable

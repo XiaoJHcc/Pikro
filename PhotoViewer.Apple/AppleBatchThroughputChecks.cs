@@ -94,12 +94,14 @@ internal static class AppleBatchThroughputChecks
                 var missing = await FolderFeatureIndexer.EvaluateMissingPartsAsync(group.Fingerprint);
                 if (missing.AnyMissing)
                     throw new InvalidOperationException($"三路数据不齐：{group.Representative.Name}");
-                var cv = await PhotoDatabase.ReadCvGridAsync(group.Fingerprint);
-                if (cv == null || cv.Value.ImageWidth <= 0 || cv.Value.ImageHeight <= 0)
-                    throw new InvalidOperationException($"CV 尺寸未落库：{group.Representative.Name}");
+                var engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
+                var blur = await PhotoDatabase.ReadBlurAsync(group.Fingerprint, engineId);
+                if (blur == null || blur.Value.ImageWidth <= 0 || blur.Value.ImageHeight <= 0
+                    || blur.Value.EngineId != engineId || BlurAnalysisResult.Decode(blur.Value.Blob) == null)
+                    throw new InvalidOperationException($"模糊分析载荷或尺寸未落库：{group.Representative.Name}");
             }
 
-            lines.Add("PASS Caution 起跑，首组后进入 Warning，8 组 CLS/patch/CV 全部落库，进度每组一次");
+            lines.Add("PASS Caution 起跑，首组后进入 Warning，8 组 CLS/patch/模糊分析全部落库，进度每组一次");
             lines.Add($"wallMs={stopwatch.Elapsed.TotalMilliseconds:F1} groupsPerSecond={FixtureCount / stopwatch.Elapsed.TotalSeconds:F2} ep={(DinoFeatureExtractor.UsesGpuExecutionProvider ? "CoreML" : "CPU")} processors={Environment.ProcessorCount}");
             lines.Add($"footprintMB={startFootprint / 1048576.0:F0}->{peakFootprint / 1048576.0:F0}->{budget.GetFootprintBytes() / 1048576.0:F0} peakReservedMB={peakReserved / 1048576.0:F0} pressure={MemoryGovernor.CurrentLevel}");
         }

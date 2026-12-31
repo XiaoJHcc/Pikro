@@ -28,7 +28,7 @@ using Windows.System;
 namespace PhotoViewer.Windows.Native;
 
 /// <summary>
-/// 原生分析栏:细节预览(中心 / 对焦点)+ 直方图 + 锐度 + 抖动矢量场;AI 版另有 DINO PCA 与 Cosine。
+/// 原生分析栏:细节预览(中心 / 对焦点)+ 直方图 + 锐度 + 抖动/失焦热力图;AI 版另有 DINO PCA 与 Cosine。
 /// 瓦片集合由共享 presenter 决定(标准版 4/5 张、AI 版 6/7 张),本类按实际集合排序,不建空框(EDITION-02)。
 ///
 /// 数据编排全部交给平台中立的 <see cref="AnalysisPresenter"/>(Windows/macOS/iPad 原生分析栏同一份):
@@ -67,7 +67,6 @@ internal sealed class WindowsAnalysisPanel : Grid, IAnalysisHost
 #endif
     private readonly WindowsDiagnosticTile _sharpnessTile;
     private readonly WindowsDiagnosticTile _shakeTile;
-    private readonly WindowsShakeFieldView _shakeOverlay;
     private readonly PreviewHighlightTracker _previewTracker;
     private AnalysisPreviewTile? _capturedPreview;
     private XamlRoot? _subscribedXamlRoot;
@@ -79,7 +78,7 @@ internal sealed class WindowsAnalysisPanel : Grid, IAnalysisHost
     private DecodedImage? _lastCosineSource;
 #endif
     private DecodedImage? _lastSharpnessSource;
-    private DecodedImage? _lastShakeBackground;
+    private DecodedImage? _lastShakeSource;
     private double _lastDiagnosticAspect = double.NaN;
 
     /// <summary>
@@ -113,8 +112,6 @@ internal sealed class WindowsAnalysisPanel : Grid, IAnalysisHost
 #endif
         _sharpnessTile = new WindowsDiagnosticTile { TileClicked = OnTileClicked, BackgroundClicked = ClearCrosshair };
         _shakeTile = new WindowsDiagnosticTile { TileClicked = OnTileClicked, BackgroundClicked = ClearCrosshair };
-        _shakeOverlay = new WindowsShakeFieldView();
-        _shakeTile.SetOverlay(_shakeOverlay);
 
         _tiles = new WindowsAnalysisTilePanel
         {
@@ -199,11 +196,11 @@ internal sealed class WindowsAnalysisPanel : Grid, IAnalysisHost
     internal bool DiagnosticCrosshairVisible => DiagnosticTileForAcceptance.CrosshairVisible;
 
     /// <summary>验收专用:全部诊断瓦片是否都已出图(AI 版四张,标准版两张)。</summary>
-    internal bool HasDiagnostics => DiagnosticTileForAcceptance.HasBitmap && _shakeOverlay.HasField
+    internal bool HasDiagnostics => DiagnosticTileForAcceptance.HasBitmap && _shakeTile.HasBitmap
         && HasDinoDiagnostics;
 
-    /// <summary>验收专用:CV 两张诊断瓦片是否都已出图(锐度 + 抖动拖影)。</summary>
-    internal bool CvDiagnosticsReady => _sharpnessTile.HasContent && _shakeTile.HasContent;
+    /// <summary>验收专用:CV 两张诊断瓦片是否都已出图(锐度 + 抖动/失焦热力图)。</summary>
+    internal bool CvDiagnosticsReady => _presenter.SharpnessTile.Source != null && _presenter.ShakeTile.Source != null;
 
     /// <summary>验收专用:CV 诊断瓦片是否仍处于未提取占位。</summary>
     internal bool CvDiagnosticsPlaceholder => _sharpnessTile.PlaceholderVisible;
@@ -226,14 +223,14 @@ internal sealed class WindowsAnalysisPanel : Grid, IAnalysisHost
     /// <summary>验收专用:锐度瓦片视图是否还挂着位图。</summary>
     internal bool SharpnessTileHasBitmap => _sharpnessTile.HasBitmap;
 
-    /// <summary>验收专用:抖动拖影瓦片视图是否还挂着矢量场。</summary>
-    internal bool ShakeTileHasField => _shakeOverlay.HasField;
+    /// <summary>验收专用:抖动/失焦瓦片视图是否还挂着位图。</summary>
+    internal bool ShakeTileHasBitmap => _shakeTile.HasBitmap;
 
     /// <summary>验收专用:诊断瓦片视图是否都已清空旧内容并显示占位;余留项见 <see cref="DiagnosticViewStaleContent"/>。</summary>
     internal bool DiagnosticViewsCleared => DiagnosticViewStaleContent.Length == 0;
 
     /// <summary>
-    /// 验收专用:诊断瓦片在视图层残留的内容(旧位图/旧矢量场/占位未显示)。
+    /// 验收专用:诊断瓦片在视图层残留的内容(旧位图/占位未显示)。
     /// 直接读原生控件状态,不以 presenter 状态代替渲染结果。
     /// </summary>
     internal string DiagnosticViewStaleContent
@@ -242,7 +239,7 @@ internal sealed class WindowsAnalysisPanel : Grid, IAnalysisHost
         {
             var stale = new List<string>();
             if (_sharpnessTile.HasBitmap) stale.Add("sharpness-bitmap");
-            if (_shakeOverlay.HasField || _shakeTile.HasBitmap) stale.Add("shake-field");
+            if (_shakeTile.HasBitmap) stale.Add("shake-bitmap");
             if (!_sharpnessTile.PlaceholderVisible) stale.Add("sharpness-placeholder-hidden");
             if (!_shakeTile.PlaceholderVisible) stale.Add("shake-placeholder-hidden");
 #if PHOTOVIEWER_DINO
@@ -480,6 +477,7 @@ internal sealed class WindowsAnalysisPanel : Grid, IAnalysisHost
     {
         _lastHistogramSource = null;
         _lastSharpnessSource = null;
+        _lastShakeSource = null;
         _lastDiagnosticAspect = double.NaN;
 #if PHOTOVIEWER_DINO
         _lastPcaSource = null;
@@ -574,32 +572,11 @@ internal sealed class WindowsAnalysisPanel : Grid, IAnalysisHost
         }
 
         SyncDiagnostic(_sharpnessTile, _presenter.SharpnessTile, ref _lastSharpnessSource, aspect);
+        SyncDiagnostic(_shakeTile, _presenter.ShakeTile, ref _lastShakeSource, aspect);
 #if PHOTOVIEWER_DINO
         SyncDiagnostic(_pcaTile, _presenter.PcaTile, ref _lastPcaSource, aspect);
         SyncDiagnostic(_cosineTile, _presenter.CosineTile, ref _lastCosineSource, aspect);
 #endif
-
-        _shakeTile.SetAspect(aspect);
-        _shakeTile.SetLabel(_presenter.ShakeTile.ShortLabel);
-        var shakeField = _presenter.ShakeTile.ShakeField;
-        if (shakeField == null)
-        {
-            // 未提取/计算中/失败/换图:矢量场、压暗背景与旧主图一起清掉,只留占位文字。
-            _lastShakeBackground = null;
-            _shakeTile.ClearContent(_presenter.ShakeTile.Placeholder);
-        }
-        else
-        {
-            var background = _presenter.ShakeTile.Background;
-            if (!ReferenceEquals(background, _lastShakeBackground))
-            {
-                _lastShakeBackground = background;
-                _shakeTile.SetBackground(background == null ? null : WindowsImageAdapter.ToSource(background));
-            }
-            _shakeTile.SetPlaceholder(_presenter.ShakeTile.Placeholder);
-        }
-
-        _shakeOverlay.ShakeField = shakeField;
 
         SyncCrosshair();
         // presenter 的 ApplyEntry 会同步改 aspect/位图引用;细节中心/对焦点瓦片增删时才重裁,
@@ -656,6 +633,7 @@ internal sealed class WindowsAnalysisPanel : Grid, IAnalysisHost
             _lastCosineSource = null;
 #endif
             _lastSharpnessSource = null;
+            _lastShakeSource = null;
         }
 
         view.SetAspect(aspect);
@@ -679,7 +657,7 @@ internal sealed class WindowsAnalysisPanel : Grid, IAnalysisHost
 
     /// <summary>
     /// 把 presenter 的准星同步到诊断瓦片;直方图与细节预览不显示准星(ANALYSIS-08)。
-    /// 标准版只有锐度与抖动拖影两张瓦片共享准星,没有 cosine 参考点(EDITION-03)。
+    /// 标准版只有锐度与抖动/失焦两张瓦片共享准星,没有 cosine 参考点(EDITION-03)。
     /// </summary>
     private void SyncCrosshair()
     {

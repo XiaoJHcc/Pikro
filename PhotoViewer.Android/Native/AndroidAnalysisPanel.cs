@@ -5,7 +5,6 @@ using Android.Content;
 using Android.Graphics;
 using Android.Views;
 using Microsoft.Extensions.Logging;
-using PhotoViewer.Core.AI;
 using PhotoViewer.Core.Decoding;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Diagnostics;
@@ -48,7 +47,7 @@ internal sealed class AndroidAnalysisHost : IAnalysisHost
     public DecodedImage? DisplayImage => _session.ImageFor(_main.CurrentFile?.File);
     /// <summary>当前展示图是否增强图。</summary>
     public bool EnhancedDisplay => _session.IsDisplaying(_main.CurrentFile?.File) && _session.EnhancedDisplay;
-    /// <summary>当前展示图是否为代理或顶替预览（单图 CV 回写闸）。</summary>
+    /// <summary>当前展示图是否为代理或顶替预览（单图模糊分析回写闸）。</summary>
     public bool DisplayIsSubstituteOrProxy => _session.IsDisplaying(_main.CurrentFile?.File)
         && (_session.IsProxy || _session.IsSubstitute);
     /// <summary>缩略图通道是否忙（未提取回退让位）。</summary>
@@ -271,11 +270,7 @@ internal sealed class AndroidAnalysisPanel : View
             canvas.ClipPath(clip);
             if (diagnostic)
             {
-                var background = BitmapFor(tile.Background);
-                if (background != null)
-                    DrawImage(canvas, background, diagRect, (float)DesignTokens.AnalysisBackgroundAlpha, true);
                 if (source != null) DrawImage(canvas, source, diagRect, 1f, false);
-                DrawShakeField(canvas, tile.ShakeField, diagRect, density);
                 if (_presenter.CrosshairU is { } u && _presenter.CrosshairV is { } v)
                     DrawCrosshair(canvas, diagRect, u, v, density, _crosshairPaint);
             }
@@ -290,7 +285,7 @@ internal sealed class AndroidAnalysisPanel : View
                 }
                 if (source != null) DrawImage(canvas, source, content, 1f, true);
             }
-            if (source == null && tile.ShakeField == null && string.IsNullOrEmpty(tile.Placeholder) == false)
+            if (source == null && string.IsNullOrEmpty(tile.Placeholder) == false)
             {
                 AndroidUiTheme.DrawCentered(canvas, tile.Placeholder, _placeholderPaint, content.CenterX(),
                     content.CenterY() + _placeholderPaint.TextSize * .36f, content.Width() - 8 * density);
@@ -355,7 +350,6 @@ internal sealed class AndroidAnalysisPanel : View
         foreach (var tile in _presenter.Tiles)
         {
             if (tile.Source != null) active.Add(tile.Source);
-            if (tile.Background != null) active.Add(tile.Background);
         }
         var stale = new List<DecodedImage>();
         foreach (var key in _images.Keys)
@@ -434,41 +428,6 @@ internal sealed class AndroidAnalysisPanel : View
         float y = rect.Top + centerY;
         canvas.DrawLine(x, rect.Top + top, x, rect.Top + top + verticalLength, paint);
         canvas.DrawLine(rect.Left + left, y, rect.Left + left + horizontalLength, y, paint);
-    }
-
-    /// <summary>叠加抖动矢量场：32×32 网格逐格画定长线段，配色与 Mac/iOS/Windows 同源。</summary>
-    internal static void DrawShakeField(Canvas canvas, ShakeField? field, RectF rect, float density)
-    {
-        if (field == null || field.Diagonal <= 0f) return;
-        if (rect.Width() <= 0 || rect.Height() <= 0) return;
-        const int Grid = CvGridResult.GridSize;
-        float cellWidth = rect.Width() / Grid;
-        float cellHeight = rect.Height() / Grid;
-        float half = Math.Min(cellWidth, cellHeight) * 0.5f * 0.85f;
-        if (half < 0.5f * density) return;
-        using var paint = AndroidUiTheme.Paint(Color.White, 1.4f * density);
-        for (int gy = 0; gy < Grid; gy++)
-        {
-            for (int gx = 0; gx < Grid; gx++)
-            {
-                int index = gy * Grid + gx;
-                if (index >= field.Mask.Length || !field.Mask[index]) continue;
-                float width = field.Width[index];
-                float direction = field.Direction[index];
-                if (float.IsNaN(width) || float.IsNaN(direction)) continue;
-                float dragR = width / field.Diagonal;
-                if (dragR < CvHeatmap.DragRMinDisplay) continue;
-                float rLocal = field.LocalConsistency.Length > index ? field.LocalConsistency[index] : float.NaN;
-                float contrast = field.Contrast.Length > index ? CvHeatmap.ContrastFactor(field.Contrast[index]) : 1f;
-                var (red, green, blue) = CvHeatmap.ColorForShake(dragR, rLocal, contrast);
-                paint.Color = Color.Rgb(red, green, blue);
-                float cx = rect.Left + (gx + 0.5f) * cellWidth;
-                float cy = rect.Top + (gy + 0.5f) * cellHeight;
-                float dx = (float)Math.Cos(direction) * half;
-                float dy = (float)Math.Sin(direction) * half;
-                canvas.DrawLine(cx - dx, cy - dy, cx + dx, cy + dy, paint);
-            }
-        }
     }
 
     /// <summary>

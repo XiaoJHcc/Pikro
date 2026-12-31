@@ -3,6 +3,7 @@ using PhotoViewer.Apple;
 using PhotoViewer.Core.AI;
 using PhotoViewer.Core.Color;
 using PhotoViewer.Core.Database;
+using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Exif;
 using PhotoViewer.Core.Identity;
 using PhotoViewer.Core.Image;
@@ -18,6 +19,7 @@ namespace PhotoViewer.Mac.Native;
 /// <summary>
 /// 双版本共用的分析口径增量回归：CV 诊断页必须先用 <see cref="ColorEngine.ToAnalysisSrgb8"/> 把
 /// 真实展示解码产物（macOS 恒 F16 线性 scRGB、宽色域、带待应用方向）规范到显示朝向 sRGB8 再算 CV，
+/// 统一经 <see cref="BlurPatchSampler"/> + <see cref="BlurAnalyzerRegistry"/> 分析并渲染热力图，
 /// 结果与独立参考逐字节一致且不写特征库；AI 版另验 DINO-only 的宽高比取当前展示图显示朝向尺寸、
 /// 禁算侧仍显示只读库基线。素材只用自有副本；当前照片停在探针副本上，由调用方收尾。
 /// </summary>
@@ -40,7 +42,7 @@ internal static class NativeEditionAnalysisChecks
 
     /// <summary>
     /// 用真实展示解码器 + 真实 <see cref="CvDiagnosticPresenter"/> 现算，与
-    /// "同一解码产物 → ToAnalysisSrgb8 → CvGridExtractor" 的独立参考逐字节对拍。
+    /// "同一解码产物 → ToAnalysisSrgb8 → 活跃模糊引擎" 的独立参考逐字节对拍。
     /// </summary>
     private static async Task VerifyCvDiagnosticAsync(
         MainViewModel main, string label, string path, List<string> checks)
@@ -51,30 +53,41 @@ internal static class NativeEditionAnalysisChecks
         var file = main.CurrentFile!;
         string? fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(file, CancellationToken.None)
             ?? throw new InvalidOperationException(label + " 探针图无法计算指纹");
-        if (await PhotoDatabase.ReadCvGridAsync(fingerprint) != null)
-            throw new InvalidOperationException(label + " 探针图已有 CV 入库，无法验证现算不写库");
+        string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
+        if (await PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null)
+            throw new InvalidOperationException(label + " 探针图已有模糊分析入库，无法验证现算不写库");
 
         using var presenter = new CvDiagnosticPresenter();
         presenter.SetSource(file);
-        await WaitAsync(() => presenter.SharpnessTile.Source != null
+        await WaitAsync(() => presenter.SharpnessTile.Source != null && presenter.ShakeTile.Source != null
+            && presenter.BlurAnalysisText != Strings.Tools.DiagStatusNotLoaded
             || presenter.Status.StartsWith("失败", StringComparison.Ordinal), label + " CV 诊断完成");
         var tile = presenter.SharpnessTile.Source
             ?? throw new InvalidOperationException(label + " CV 诊断未出图：" + presenter.Status);
+        var blurTile = presenter.ShakeTile.Source
+            ?? throw new InvalidOperationException(label + " CV 诊断抖动热力图未出图：" + presenter.Status);
 
         using var display = await BitmapLoader.GetBitmapAsync(file.File, CancellationToken.None)
             ?? throw new InvalidOperationException(label + " 展示解码产物为空");
         using var analysis = ColorEngine.ToAnalysisSrgb8(display);
-        var grid = await CvGridExtractor.ExtractAsync(analysis);
-        using var expected = HeatmapBitmapBuilder.BuildViridis(
-            CvHeatmap.BuildSharpness(grid), CvDiagnosticPresenter.CvGridPixels, CvDiagnosticPresenter.CvGridPixels);
-        if (!SamePixels(tile, expected))
+        var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
+        var blur = await analyzer.AnalyzeAsync(BlurPatchSampler.Sample(analysis));
+        using var expectedSharpness = BlurHeatmap.BuildSharpnessMap(blur);
+        using var expectedBlur = BlurHeatmap.BuildBlurMap(blur);
+        if (!SamePixels(tile, expectedSharpness))
             throw new InvalidOperationException(
-                $"{label} CV 诊断锐度图与 ToAnalysisSrgb8 参考运算不一致（{tile.Width}×{tile.Height} vs {expected.Width}×{expected.Height}）");
+                $"{label} CV 诊断锐度图与 ToAnalysisSrgb8 参考运算不一致（{tile.Width}×{tile.Height} vs {expectedSharpness.Width}×{expectedSharpness.Height}）");
 
-        float diagonal = MathF.Sqrt((float)analysis.Width * analysis.Width + (float)analysis.Height * analysis.Height);
-        var field = CvHeatmap.BuildShakeField(grid, diagonal);
-        if (!SameField(presenter.ShakeTile.ShakeField, field))
-            throw new InvalidOperationException(label + " CV 诊断抖动矢量场与参考运算不一致");
+        if (!SamePixels(blurTile, expectedBlur))
+            throw new InvalidOperationException(
+                $"{label} CV 诊断抖动热力图与 ToAnalysisSrgb8 参考运算不一致（{blurTile.Width}×{blurTile.Height} vs {expectedBlur.Width}×{expectedBlur.Height}）");
+
+        var evaluation = BlurVerdictEvaluator.Evaluate(blur, AnalysisDataReader.ExtractFocusHint(file.ExifData));
+        string verdictLabel = BlurVerdictEvaluator.FormatVerdictLabel(evaluation.Verdict);
+        if (presenter.BlurAnalysisText == Strings.Tools.DiagStatusNotLoaded
+            || presenter.BlurAnalysisText.Split('\n').Length != 8
+            || !presenter.BlurAnalysisText.Contains(verdictLabel, StringComparison.Ordinal))
+            throw new InvalidOperationException(label + " CV 诊断模糊分析文本未按结构化八行输出判定：" + verdictLabel);
 
         double expectedRatio = (double)analysis.Width / analysis.Height;
         if (Math.Abs(presenter.AspectRatio - expectedRatio) > 0.01)
@@ -83,10 +96,10 @@ internal static class NativeEditionAnalysisChecks
         if (analysis.Orientation != 1)
             throw new InvalidOperationException(label + " 分析图方向未归 1");
 
-        if (await PhotoDatabase.ReadCvGridAsync(fingerprint) != null)
+        if (await PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null)
             throw new InvalidOperationException(label + " CV 诊断现算写入了特征库");
         checks.Add(
-            $"cv diagnostic {label}: analysis {analysis.Width}×{analysis.Height} sRGB8 matches presenter CV; ratio {expectedRatio:0.###}; no DB write");
+            $"cv diagnostic {label}: analysis {analysis.Width}×{analysis.Height} sRGB8 matches presenter blur heatmaps; ratio {expectedRatio:0.###}; no DB write");
     }
 
 #if PHOTOVIEWER_DINO
@@ -107,9 +120,13 @@ internal static class NativeEditionAnalysisChecks
         string fingerprint = PhotoFingerprint.Compute(input);
 
         using var baselineImage = CreatePattern(400, 300, invert: true);
-        var baselineGrid = await CvGridExtractor.ExtractAsync(baselineImage);
-        await PhotoDatabase.WriteIndexedAsync(input, fingerprint, DinoModelResources.ModelId, null,
-            CreatePatchBlob(), baselineGrid.Encode(), CvGridResult.CurrentVersion, 400, 300);
+        var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
+        string engineId = analyzer.Descriptor.EngineId;
+        var baselineBlur = await analyzer.AnalyzeAsync(BlurPatchSampler.Sample(baselineImage));
+        await PhotoDatabase.WriteIndexedAsync(input, fingerprint, DinoModelResources.ModelId,
+            clsBlob: null, patchBlob: CreatePatchBlob(), cvGridBlob: null, cvSpec: null,
+            blurBlob: baselineBlur.Encode(), blurEngineId: engineId,
+            blurImageWidth: 400, blurImageHeight: 300);
         AnalysisResultCache.Invalidate(fingerprint);
         try
         {
@@ -133,12 +150,11 @@ internal static class NativeEditionAnalysisChecks
                     $"DINO-only 宽高比 {presenter.AspectRatio:0.####} 未取当前展示图显示朝向尺寸 {expectedRatio:0.####}");
             if (presenter.SharpnessTile.Source is not { } tile)
                 throw new InvalidOperationException("DINO-only 禁算侧 CV 基线被清空");
-            using var expected = HeatmapBitmapBuilder.BuildViridis(
-                CvHeatmap.BuildSharpness(baselineGrid), 32, 32);
+            using var expected = BlurHeatmap.BuildSharpnessMap(baselineBlur);
             if (!SamePixels(tile, expected))
                 throw new InvalidOperationException("DINO-only 禁算侧 CV 基线与库内容不一致");
             checks.Add(
-                $"dino-only ratio: display {display.Width}×{display.Height} orientation {display.Orientation} → ratio {expectedRatio:0.###}; library CV baseline still shown");
+                $"dino-only ratio: display {display.Width}×{display.Height} orientation {display.Orientation} → ratio {expectedRatio:0.###}; library blur baseline still shown");
         }
         finally
         {
@@ -159,25 +175,6 @@ internal static class NativeEditionAnalysisChecks
 
     private static bool SamePixels(DecodedImage a, DecodedImage b)
         => a.Width == b.Width && a.Height == b.Height && a.Pixels.AsSpan().SequenceEqual(b.Pixels);
-
-    private static bool SameField(ShakeField? actual, ShakeField expected)
-    {
-        if (actual == null) return false;
-        return SameFloats(actual.Direction, expected.Direction)
-            && SameFloats(actual.Width, expected.Width)
-            && actual.Mask.AsSpan().SequenceEqual(expected.Mask)
-            && SameFloats(actual.LocalConsistency, expected.LocalConsistency)
-            && SameFloats(actual.Contrast, expected.Contrast)
-            && BitConverter.SingleToInt32Bits(actual.Diagonal) == BitConverter.SingleToInt32Bits(expected.Diagonal);
-    }
-
-    private static bool SameFloats(float[] a, float[] b)
-    {
-        if (a.Length != b.Length) return false;
-        for (int i = 0; i < a.Length; i++)
-            if (BitConverter.SingleToInt32Bits(a[i]) != BitConverter.SingleToInt32Bits(b[i])) return false;
-        return true;
-    }
 
     private static DecodedImage CreatePattern(int width, int height, bool invert, int orientation = 1)
     {

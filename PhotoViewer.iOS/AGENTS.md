@@ -39,8 +39,8 @@
 | 文件 | 职责 |
 |---|---|
 | [iOSAnalysisHost.cs](Native/iOSAnalysisHost.cs) / [iOSAnalysisPanel.cs](Native/iOSAnalysisPanel.cs) | 分析宿主上报；面板瓦片顺序、几何、外边界与准星。 |
-| [iOSDetailPreview.cs](Native/iOSDetailPreview.cs) / [iOSDiagnosticTile.cs](Native/iOSDiagnosticTile.cs) | 细节预览活动目标；诊断瓦片外观、命中与叠加。 |
-| [iOSShakeFieldView.cs](Native/iOSShakeFieldView.cs) / [iOSSimilarityPanel.cs](Native/iOSSimilarityPanel.cs) | 抖动矢量场；相似面板复用胶片布局与共享 VM。 |
+| [iOSDetailPreview.cs](Native/iOSDetailPreview.cs) / [iOSDiagnosticTile.cs](Native/iOSDiagnosticTile.cs) | 细节预览活动目标；诊断瓦片外观与命中。 |
+| [iOSSimilarityPanel.cs](Native/iOSSimilarityPanel.cs) | 相似面板复用胶片布局与共享 VM。 |
 | [iOSToolsPresenter.cs](Native/iOSToolsPresenter.cs) / [iOSExifDetailView.cs](Native/iOSExifDetailView.cs) / [iOSDinoDiagnosticView.cs](Native/iOSDinoDiagnosticView.cs) | 工具页 sheet 导航；EXIF 详情分组/格式切换；诊断页瓦片。 |
 | [iOSNativeSettingsCheck.cs](Native/iOSNativeSettingsCheck.cs) / [iOSNativeTapProbe.cs](Native/iOSNativeTapProbe.cs) / [iOSStorageRefExtensions.cs](Native/iOSStorageRefExtensions.cs) | 设置与控件验收注入；窗口命中探针；验收取本地真实路径。 |
 

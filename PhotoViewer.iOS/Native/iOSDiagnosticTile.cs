@@ -10,10 +10,9 @@ namespace PhotoViewer.iOS.Native;
 /// 原生诊断瓦片（UIKit 版，分析栏与当前发行版诊断页共用）：正方形外框跟随宽度定高，内容按
 /// <see cref="AspectRatio"/> letterbox 居中铺开（横图取满宽、竖图取满高，不裁切不变形），
 /// 说明文字排在正方形下方、仍属瓦片自身范围。
-/// 绘制层自下而上：内层圆角底色与内容裁剪 → 压暗背景图（<see cref="BackgroundSource"/>，alpha 0.30，平滑插值）
-/// → 主图（<see cref="Source"/>，图层放大/缩小过滤器均为最近邻，32×32 热力图保持像素级）
-/// → 外框描边 → 叠加视图 <see cref="Overlay"/> → 装饰层（占位文本、十字准星、左上角圆角矩形标签）。
-/// 与 Mac 原生 <c>MacDiagnosticTile</c> 同一视觉口径（30% 纯黑底、1 点 color.analysis.tile.border 外描边占位；
+/// 绘制层自下而上：内层圆角底色与内容裁剪 → 主图（<see cref="Source"/>，图层放大/缩小过滤器均为最近邻，
+/// 热力图保持像素级）→ 外框描边 → 装饰层（占位文本、十字准星、左上角圆角矩形标签）。
+/// 与 Mac 原生 <c>MacDiagnosticTile</c> 同一视觉口径（1 点 color.analysis.tile.border 外描边占位；
 /// 外轮廓与内容圆角按形态取大 13 / 12、小 11 / 10；左上角标签定高大 20 / 小 16、圆角 8、距外轮廓大 5 / 小 3）。
 /// 收到的 <see cref="UIImage"/> 由调用方持有，本类只引用、从不释放。
 /// </summary>
@@ -27,8 +26,6 @@ internal sealed class iOSDiagnosticTile : UIView
     private const double CaptionMarginTop = 6;
     private const double CaptionMarginRight = 4;
     private const double CaptionMarginBottom = 4;
-    /// <summary>背景缩略图压暗后的不透明度（analysis.background.alpha）。</summary>
-    private const double BackgroundAlpha = DesignTokens.AnalysisBackgroundAlpha;
     /// <summary>占位文本左右各留的空白，避免长文本顶到边框。</summary>
     private const double PlaceholderInset = 8;
     /// <summary>换行文字测量的高度上限。</summary>
@@ -56,7 +53,6 @@ internal sealed class iOSDiagnosticTile : UIView
     private static readonly UIFont CaptionFont = UIFont.SystemFontOfSize((nfloat)DesignTokens.AnalysisCaptionFontSize)!;
 
     private readonly UIView _clip;
-    private readonly UIImageView _background;
     private readonly UIImageView _source;
     private readonly UILabel _placeholder;
     private readonly ChromeView _chrome;
@@ -64,8 +60,6 @@ internal sealed class iOSDiagnosticTile : UIView
     private readonly UILabel _caption;
     private readonly UITapGestureRecognizer _tap;
     private UIImage? _sourceImage;
-    private UIImage? _backgroundSource;
-    private UIView? _overlay;
     private double _aspectRatio = 1.0;
     private bool _compactBadge;
     private string? _cornerLabel;
@@ -89,10 +83,8 @@ internal sealed class iOSDiagnosticTile : UIView
 
         _clip = new UIView { ClipsToBounds = true, BackgroundColor = UIColor.Clear };
         _clip.Layer.CornerRadius = (nfloat)AnalysisPanelGeometry.TileStyle(false).InnerCornerRadius;
-        _background = ImageView();
         _source = ImageView();
-        _background.Alpha = (nfloat)BackgroundAlpha;
-        // 热力图是 32×32 放大的像素艺术：图层放大/缩小过滤器都取最近邻（等价 Mac 的 ImageInterpolation.None）。
+        // 热力图放大呈现：图层放大/缩小过滤器都取最近邻（等价 Mac 的 ImageInterpolation.None）。
         _source.Layer.MagnificationFilter = "nearest";
         _source.Layer.MinificationFilter = "nearest";
         _placeholder = new UILabel
@@ -104,7 +96,6 @@ internal sealed class iOSDiagnosticTile : UIView
             LineBreakMode = UILineBreakMode.TailTruncation,
             BackgroundColor = UIColor.Clear,
         };
-        _clip.AddSubview(_background);
         _clip.AddSubview(_source);
         _clip.AddSubview(_placeholder);
 
@@ -155,19 +146,6 @@ internal sealed class iOSDiagnosticTile : UIView
             _source.Image = value;
             _source.Hidden = value == null;
             SyncPlaceholder();
-        }
-    }
-
-    /// <summary>压暗的原图缩略图，作为主图背景层（alpha 0.30，平滑插值）。</summary>
-    internal UIImage? BackgroundSource
-    {
-        get => _backgroundSource;
-        set
-        {
-            if (ReferenceEquals(_backgroundSource, value)) return;
-            _backgroundSource = value;
-            _background.Image = value;
-            _background.Hidden = value == null;
         }
     }
 
@@ -234,25 +212,6 @@ internal sealed class iOSDiagnosticTile : UIView
         }
     }
 
-    /// <summary>内容区叠加视图（如矢量场），随内容矩形同步尺寸；替换时把旧视图从父视图摘除。</summary>
-    internal UIView? Overlay
-    {
-        get => _overlay;
-        set
-        {
-            if (ReferenceEquals(_overlay, value)) return;
-            _overlay?.RemoveFromSuperview();
-            _overlay = value;
-            if (_overlay != null)
-            {
-                // 插到装饰层之下：叠加视图须在图像之上、准星与药丸之下。
-                InsertSubviewBelow(_overlay, _chrome);
-                _overlay.Frame = _contentRect;
-                _overlay.SetNeedsDisplay();
-            }
-        }
-    }
-
     /// <summary>当前是否已贴上主图（细节预览按代理期留空的口径读取）。</summary>
     internal bool HasContent => _sourceImage != null;
 
@@ -260,9 +219,6 @@ internal sealed class iOSDiagnosticTile : UIView
     internal bool UsesNearestNeighbour
         => string.Equals(_source.Layer.MagnificationFilter, "nearest", StringComparison.Ordinal)
         && string.Equals(_source.Layer.MinificationFilter, "nearest", StringComparison.Ordinal);
-
-    /// <summary>背景层是否压暗到 <c>analysis.background.alpha</c> 0.30（验收核对）。</summary>
-    internal bool BackgroundDimmed => Math.Abs((double)_background.Alpha - BackgroundAlpha) < .001;
 
     /// <summary>设置归一化准星位置；任一坐标为 null 即隐藏，取值不变时不重绘。</summary>
     /// <param name="u">归一化横坐标。</param>
@@ -328,7 +284,7 @@ internal sealed class iOSDiagnosticTile : UIView
         return Hidden || !UserInteractionEnabled || Alpha < .01f || !Bounds.Contains(point) ? null : this;
     }
 
-    /// <summary>把正方形、内容矩形、装饰子视图、叠加视图与说明文字按当前尺寸和数据同步。</summary>
+    /// <summary>把正方形、内容矩形、装饰子视图与说明文字按当前尺寸和数据同步。</summary>
     private void SyncLayout()
     {
         double side = Math.Max(0, (double)Bounds.Width);
@@ -336,10 +292,8 @@ internal sealed class iOSDiagnosticTile : UIView
         _contentRect = ContentRect(side);
         _clip.Frame = Inset(new CGRect(0, 0, side, side), tileStyle.BorderWidth);
         _clip.Layer.CornerRadius = (nfloat)tileStyle.InnerCornerRadius;
-        _background.Frame = OffsetContent();
         _source.Frame = OffsetContent();
         _chrome.Frame = new CGRect(0, 0, side, side);
-        if (_overlay != null) _overlay.Frame = _contentRect;
         SyncPlaceholder();
         SyncCornerPill();
         SyncCaption(side);
@@ -485,7 +439,7 @@ internal sealed class iOSDiagnosticTile : UIView
 
     /// <summary>
     /// 正方形范围内的装饰层：绘制左上角圆角矩形标签底与十字准星，并承载标签文字。
-    /// 始终叠在叠加视图之上；命中判定在瓦片层完成，这里不接收触摸。
+    /// 始终叠在主图之上；命中判定在瓦片层完成，这里不接收触摸。
     /// </summary>
     private sealed class ChromeView(iOSDiagnosticTile owner) : UIView
     {

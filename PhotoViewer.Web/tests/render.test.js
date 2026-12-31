@@ -383,16 +383,14 @@ test("EDITION-03/05：featuresFor 分侧只生成该侧字段，字段值与 all
     const all = featuresFor(photo);
     const dino = featuresFor(photo, "dino");
     const cv = featuresFor(photo, "cv");
-    assert.deepEqual(Object.keys(dino), ["cls", "patches", "pca"]);
+    assert.deepEqual(Object.keys(dino), ["cls", "patches", "patchGrid", "pca"]);
     assert.deepEqual(Object.keys(cv), ["sharpness", "shake", "verdict"]);
     const same = (a, b) => a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
     assert.ok(same(all.cls, dino.cls));
     assert.ok(same(all.patches, dino.patches));
     assert.ok(same(all.pca, dino.pca));
     assert.ok(same(all.sharpness, cv.sharpness));
-    assert.ok(same(all.shake.dx, cv.shake.dx));
-    assert.ok(same(all.shake.dy, cv.shake.dy));
-    assert.ok(same(all.shake.mask, cv.shake.mask));
+    assert.ok(same(all.shake, cv.shake));
     assert.equal(cv.verdict, all.verdict);
 });
 

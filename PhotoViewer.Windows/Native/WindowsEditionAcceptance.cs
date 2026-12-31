@@ -705,8 +705,8 @@ internal sealed partial class WindowsMainWindow
             _main.IsAnalysisViewVisible = true;
             await WaitForSmokeAsync(() => _analysis.Visibility == Visibility.Visible, "开关检查:分析栏可见", 20);
 #if PHOTOVIEWER_DINO
-            // 先测 (true, false) 再测 (false, true)：全分辨率原图 CV 回退会写入 1 条 cv_grid 基线，
-            // 先跑纯 DINO 可验证 DINO 即时计算不触发 CV 且不写库，随后再跑纯 CV 验证关闭 DINO 归位并落库。
+            // 先测 (true, false) 再测 (false, true)：全分辨率原图模糊分析回退会写入 1 条 photo_blur 基线，
+            // 先跑纯 DINO 可验证 DINO 即时计算不触发模糊分析且不写库，随后再跑纯模糊分析验证关闭 DINO 归位并落库。
             (bool Dino, bool Cv)[] combinations = [(false, false), (true, false), (false, true), (true, true)];
 #else
             (bool Dino, bool Cv)[] combinations = [(false, false), (false, true)];
@@ -733,7 +733,7 @@ internal sealed partial class WindowsMainWindow
                 checks.Add($"PASS edition immediate switch: DINO={dino} CV={cv} computes only the enabled capability");
             }
 
-            // 全分辨率原图的 CV 回退写入基线；关闭现算后回到只读库路径，CV 继续出图，DINO 仍未提取。
+            // 全分辨率原图的模糊分析回退写入基线；关闭现算后回到只读库路径，诊断继续出图，DINO 仍未提取。
             _main.Settings.AnalysisImmediateCompute = false;
             _main.Settings.AnalysisImmediateCvCompute = false;
             AnalysisResultCache.InvalidateAll();
@@ -744,9 +744,9 @@ internal sealed partial class WindowsMainWindow
 #endif
             var after = await ComputeFeatureDigestAsync();
             var added = after.Rows.Except(before.Rows).ToArray();
-            RequireSmoke(after.Rows.Count == before.Rows.Count + 1 && added.Length == 1 && added[0].Kind == "cv",
+            RequireSmoke(after.Rows.Count == before.Rows.Count + 1 && added.Length == 1 && added[0].Kind == "blur",
                 $"即时计算的库写入边界不正确: {after.Summary}");
-            checks.Add("PASS edition compute boundary: full-resolution CV fallback persists one cv_grid row for the read-only path; other immediate results stay in memory");
+            checks.Add("PASS edition compute boundary: full-resolution blur fallback persists one photo_blur row for the read-only path; other immediate results stay in memory");
         }
         finally
         {
@@ -827,7 +827,7 @@ internal sealed partial class WindowsMainWindow
     }
 
     /// <summary>
-    /// 特征库逐行摘要:photo_features(CLS)、photo_patches(patch token)与 photos.cv_grid 三个 blob 列的
+    /// 特征库逐行摘要:photo_features(CLS)、photo_patches(patch token)与 photo_blur 三个 blob 表的
     /// 指纹与 SHA-256。标准版没有 DINO 类型,因此直接用 SQL 读表,不依赖任何 DINO 解析器。
     /// </summary>
     /// <returns>可比对的摘要。</returns>
@@ -841,7 +841,7 @@ internal sealed partial class WindowsMainWindow
             UNION ALL
             SELECT 'patch', fingerprint, model_id, patch_tokens, length(patch_tokens) FROM photo_patches
             UNION ALL
-            SELECT 'cv', fingerprint, coalesce(cv_grid_spec,''), cv_grid, length(cv_grid) FROM photos WHERE cv_grid IS NOT NULL
+            SELECT 'blur', fingerprint, engine_id, blob, length(blob) FROM photo_blur
             ORDER BY 1, 2
             """;
         await using var reader = await command.ExecuteReaderAsync();

@@ -166,8 +166,8 @@ internal static class NativeToolsAcceptance
 #endif
             if (tiles.Length != expectedTiles) throw new InvalidOperationException($"诊断瓦片数不是 {expectedTiles}");
             double bottom = tiles.Max(tile => (double)tile.Frame.Bottom);
-            if (diagnostic.RigidText.Frame.Y < bottom || !diagnostic.RigidText.Selectable || Math.Abs((double)diagnostic.RigidText.Frame.Width - ((double)diagnostic.RigidText.Superview!.Bounds.Width - 32)) > 1)
-                throw new InvalidOperationException("诊断刚体文本非网格下方整宽可复制原生文本");
+            if (diagnostic.BlurText.Frame.Y < bottom || !diagnostic.BlurText.Selectable || Math.Abs((double)diagnostic.BlurText.Frame.Width - ((double)diagnostic.BlurText.Superview!.Bounds.Width - 32)) > 1)
+                throw new InvalidOperationException("诊断模糊分析文本非网格下方整宽可复制原生文本");
             var firstRow = tiles.Take(3).ToArray();
             if (firstRow.Any(tile => Math.Abs((double)(tile.Frame.Y - firstRow[0].Frame.Y)) > .5))
                 throw new InvalidOperationException("诊断首行未保持三列上沿对齐");
@@ -179,7 +179,7 @@ internal static class NativeToolsAcceptance
 #else
             await SaveWindowAsync(host.Window, Path.Combine(output, "native-tools-cv.png"));
 #endif
-            checks.Add($"diagnostic: SwiftUI sidebar selection, shared presenter ready, {expectedTiles} tiles and full-width selectable rigid text");
+            checks.Add($"diagnostic: SwiftUI sidebar selection, shared presenter ready, {expectedTiles} tiles and full-width selectable blur analysis text");
             var sameWindow = host.Window;
             window.ShowTools();
             await Task.Delay(150);

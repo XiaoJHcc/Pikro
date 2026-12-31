@@ -82,11 +82,8 @@ export function featuresFor(photo, scope = "all") {
     const patches = wantDino ? new Float32Array(cells * PATCH_DIM) : null;
     const pca = wantDino ? new Float32Array(cells * 3) : null;
     const sharpness = wantCv ? new Float32Array(cells) : null;
-    const dx = wantCv ? new Float32Array(cells) : null;
-    const dy = wantCv ? new Float32Array(cells) : null;
-    const mask = wantCv ? new Uint8Array(cells) : null;
+    const shake = wantCv ? new Uint8Array(cells) : null;
     const shaky = photo.shake === true;
-    const shakeAngle = baseRand() * Math.PI;
     const focusX = photo.focus ? photo.focus.x : 0.5;
     const focusY = photo.focus ? photo.focus.y : 0.5;
 
@@ -112,10 +109,11 @@ export function featuresFor(photo, scope = "all") {
             if (sharpness) {
                 const df = Math.hypot(u - focusX, v - focusY);
                 sharpness[cell] = Math.max(0, Math.min(1, (shaky ? 0.45 : 0.95) * Math.exp(-df * df * 6) + 0.08 * varRand()));
-                const strength = shaky ? 0.6 + 0.4 * varRand() : 0.05 * varRand();
-                dx[cell] = Math.cos(shakeAngle) * strength;
-                dy[cell] = Math.sin(shakeAngle) * strength;
-                mask[cell] = sharpness[cell] > 0.15 ? 1 : 0;
+                const jitter = varRand();
+                // 四态模糊热力图：0 无效低纹理 / 1 清晰 / 2 失焦 / 3 运动抖动
+                if (sharpness[cell] <= 0.15) shake[cell] = 0;
+                else if (shaky) shake[cell] = jitter > 0.25 ? 3 : 2;
+                else shake[cell] = sharpness[cell] >= 0.45 ? 1 : 2;
             } else {
                 varRand();
                 varRand();
@@ -132,8 +130,8 @@ export function featuresFor(photo, scope = "all") {
     }
     if (wantCv) {
         out.sharpness = sharpness;
-        out.shake = { dx, dy, mask };
-        out.verdict = photo.shake === true ? "抖动" : photo.shake === false ? "稳定" : "未判定";
+        out.shake = shake;
+        out.verdict = photo.shake === true ? "抖动" : photo.shake === false ? "清晰" : "信息不足";
     }
     const features = Object.freeze(out);
     cache.set(key, features);

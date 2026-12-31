@@ -273,8 +273,8 @@ internal static class iOSNativeFaultCheck
                 && presenter.CosineTile.Placeholder == "分析失败", "DINO 分析失败占位");
             if (presenter.PcaTile.Source != null || presenter.CosineTile.Source != null)
                 throw new InvalidOperationException("DINO 分析失败后仍保留旧 DINO 诊断图");
-            await WaitAsync(() => presenter.SharpnessTile.Source != null && presenter.ShakeTile.ShakeField != null,
-                "DINO 失败不影响独立 CV 现算");
+            await WaitAsync(() => presenter.SharpnessTile.Source != null && presenter.ShakeTile.Source != null,
+                "DINO 失败不影响独立模糊分析现算");
             lines.Add("PASS analysis10：注入 DINO 失败仅清空 DINO 诊断图并显示失败文案，独立 CV 仍真实出图");
         }
         finally
@@ -316,15 +316,16 @@ internal static class iOSNativeFaultCheck
             await WaitAsync(() => !session.IsProxy && !session.IsSubstitute && session.Image != null, "CV 全分辨率原图");
             string fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(main.CurrentFile!, CancellationToken.None)
                 ?? throw new InvalidOperationException("CV 探针缺少指纹");
-            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadCvGridAsync(fingerprint) != null)
-                throw new InvalidOperationException("首次探测前已存在同指纹 CV");
-            await WaitAsync(() => diagnostics.All(tile => tile.Source == null && tile.ShakeField == null &&
+            string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
+            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null)
+                throw new InvalidOperationException("首次探测前已存在同指纹模糊分析");
+            await WaitAsync(() => diagnostics.All(tile => tile.Source == null &&
                 tile.Placeholder == Strings.Analysis.StateNotExtracted), "只读库未命中时显示未提取");
 
             await UiDispatcher.InvokeAsync(() => main.Settings.AnalysisImmediateCvCompute = true);
-            await WaitAsync(() => diagnostics.All(tile => tile.Source != null || tile.ShakeField != null), "CV 诊断出图");
-            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadCvGridAsync(fingerprint) == null)
-                throw new InvalidOperationException("全分辨率原图即时 CV 未写入特征库");
+            await WaitAsync(() => diagnostics.All(tile => tile.Source != null), "模糊分析诊断出图");
+            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) == null)
+                throw new InvalidOperationException("全分辨率原图即时模糊分析未写入特征库");
 
             // 关闭即时计算只切回读库。切走后重开，避免沿用切换前的当前瓦片造成假阳性。
             await UiDispatcher.InvokeAsync(() => main.Settings.AnalysisImmediateCvCompute = false);
@@ -332,7 +333,7 @@ internal static class iOSNativeFaultCheck
             await WaitAsync(() => main.CurrentFile?.Name == "fault-good.jpg" && session.IsDisplaying(main.CurrentFile.File), "切走 CV 探针");
             await main.FolderVM.OpenImageAsync(new LocalFileRef(path));
             await WaitAsync(() => main.CurrentFile?.Name == Path.GetFileName(path) && session.IsDisplaying(main.CurrentFile.File) &&
-                diagnostics.All(tile => tile.Source != null || tile.ShakeField != null), "关闭即时计算后重开读取已入库 CV");
+                diagnostics.All(tile => tile.Source != null), "关闭即时计算后重开读取已入库模糊分析");
             lines.Add("PASS standard CV：只读库缺失时未提取，全图即时 CV 写库，关闭后重开仍显示锐度与抖动，无 DINO 瓦片");
         }
         finally

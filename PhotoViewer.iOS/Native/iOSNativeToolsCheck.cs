@@ -330,12 +330,12 @@ internal static class iOSNativeToolsCheck
             var safe = diagnostic.View.SafeAreaInsets;
             double expectedLeft = (double)safe.Left + 16;
             double expectedWidth = Math.Max(1, pageWidth - (double)safe.Left - (double)safe.Right - 32);
-            // TOOLS-05：刚体拟合文本是网格下方的整宽块（安全区 + 左右 16 点页边距），不占瓦片格。
-            if (Math.Abs((double)diagnostic.RigidTitleFrame.X - expectedLeft) > 1
-                || Math.Abs((double)diagnostic.RigidTitleFrame.Width - expectedWidth) > 1
-                || (double)diagnostic.RigidTitleFrame.Y < diagnostic.SecondRowBottom)
-                throw new InvalidOperationException($"TOOLS-05：刚体拟合文本未以整宽块位于网格下方：{diagnostic.RigidTitleFrame}（期望 X={expectedLeft}, W={expectedWidth}, 瓦片底={diagnostic.SecondRowBottom}）");
-            lines.Add($"PASS {iOSAppCapabilities.DiagnosticName}：{diagnostic.Tiles.Count} 张瓦片，状态 = {DiagnosticStatus(mainVm)}；刚体拟合文本为网格下方整宽块");
+            // TOOLS-05：模糊分析文本是网格下方的整宽块（安全区 + 左右 16 点页边距），不占瓦片格。
+            if (Math.Abs((double)diagnostic.BlurTitleFrame.X - expectedLeft) > 1
+                || Math.Abs((double)diagnostic.BlurTitleFrame.Width - expectedWidth) > 1
+                || (double)diagnostic.BlurTitleFrame.Y < diagnostic.SecondRowBottom)
+                throw new InvalidOperationException($"TOOLS-05：模糊分析文本未以整宽块位于网格下方：{diagnostic.BlurTitleFrame}（期望 X={expectedLeft}, W={expectedWidth}, 瓦片底={diagnostic.SecondRowBottom}）");
+            lines.Add($"PASS {iOSAppCapabilities.DiagnosticName}：{diagnostic.Tiles.Count} 张瓦片，状态 = {DiagnosticStatus(mainVm)}；模糊分析文本为网格下方整宽块");
             await iOSNativeSettingsCheck.SnapshotStageAsync(iOSAppCapabilities.HasDino ? "tools-dino" : "tools-cv");
 
             // TOOLBAR-06：已展示诊断页时控制栏 EXIF 入口仍明确切到 EXIF 详情，并取消在途诊断计算。

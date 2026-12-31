@@ -162,9 +162,7 @@ internal static class iOSNativeAnalysisCheck
                 var diagnostics = root.AnalysisPane.TileViews.OfType<iOSDiagnosticTile>().ToArray();
                 if (diagnostics.Length == 0 || diagnostics.Any(tile => !tile.UsesNearestNeighbour))
                     throw new InvalidOperationException("诊断瓦片主图未使用最近邻放大（热力图会糊）");
-                if (diagnostics.Any(tile => !tile.BackgroundDimmed))
-                    throw new InvalidOperationException("诊断瓦片背景层未压暗到 alpha 0.30");
-                lines.Add($"PASS 诊断瓦片：{diagnostics.Length} 张诊断瓦片最近邻放大 + 背景 alpha 0.30");
+                lines.Add($"PASS 诊断瓦片：{diagnostics.Length} 张诊断瓦片最近邻放大呈现热力图");
 
                 // 三、两向几何（显式布局模式；手机形态的轴向由屏幕方向决定，布局模式不参与）。
                 if (root.Form == ScreenForm.Wide)
@@ -653,7 +651,7 @@ internal static class iOSNativeAnalysisCheck
             await indexer.RunAsync([main.CurrentFile!]);
             stopwatch.Stop();
             await WaitAsync(() => presenter.PcaTile.Source != null && presenter.SharpnessTile.Source != null
-                && presenter.CosineTile.Source != null && presenter.ShakeTile.ShakeField != null, "入库后诊断瓦片自行出图");
+                && presenter.CosineTile.Source != null && presenter.ShakeTile.Source != null, "入库后诊断瓦片自行出图");
             if (main.CurrentFile?.Name != Path.GetFileName(probe))
                 throw new InvalidOperationException("回归期间当前照片被切换，无法证明是入库信号触发的刷新");
             string? error = indexer.LastError;
@@ -699,20 +697,21 @@ internal static class iOSNativeAnalysisCheck
                 && session.IsDisplaying(main.CurrentFile.File) && !session.IsProxy && !session.IsSubstitute, "探针图原图上屏");
             string fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(main.CurrentFile!, CancellationToken.None)
                 ?? throw new InvalidOperationException("CV 探针缺少指纹");
-            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadCvGridAsync(fingerprint) != null)
-                throw new InvalidOperationException("开启增强前已存在同指纹 CV");
+            string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
+            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null)
+                throw new InvalidOperationException("开启增强前已存在同指纹模糊分析");
             await UiDispatcher.InvokeAsync(() => { if (!session.IsEnhanced) session.ToggleEnhanced(); });
             await WaitAsync(() => session.EnhancedDisplay, "CV 探针增强图上屏");
             await UiDispatcher.InvokeAsync(() => main.Settings.AnalysisImmediateCvCompute = true);
             var presenter = root.AnalysisPane.Presenter;
             if (presenter.Tiles.Any(tile => tile.ShortLabel is "DINO PCA" or "Cosine 16,16"))
                 throw new InvalidOperationException("标准版分析栏出现了 DINO 瓦片");
-            await WaitAsync(() => presenter.SharpnessTile.Source != null && presenter.ShakeTile.ShakeField != null,
-                "即时 CV 出图");
+            await WaitAsync(() => presenter.SharpnessTile.Source != null && presenter.ShakeTile.Source != null,
+                "即时模糊分析出图");
             stopwatch.Stop();
             if (!session.EnhancedDisplay) throw new InvalidOperationException("CV 探针应保持增强展示");
-            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadCvGridAsync(fingerprint) != null)
-                throw new InvalidOperationException("增强图即时 CV 写入了特征库");
+            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null)
+                throw new InvalidOperationException("增强图即时模糊分析写入了特征库");
             if (main.CurrentFile?.Name != Path.GetFileName(probe))
                 throw new InvalidOperationException("回归期间当前照片被切换");
             lines.Add("PASS 即时 CV：增强图只现算当前照片（锐度/抖动出图），未写特征库");

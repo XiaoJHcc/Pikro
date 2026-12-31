@@ -27,7 +27,7 @@ Windows 头工程属 **B4 层**原生壳，用 WinUI 3、D3D11 与 DXGI 构建�
 |---|---|
 | [WindowsFilterBar.cs](Native/WindowsFilterBar.cs)、[WindowsFilmstripView.cs](Native/WindowsFilmstripView.cs)、[WindowsThumbnailCard.cs](Native/WindowsThumbnailCard.cs)、[WindowsControlBar.cs](Native/WindowsControlBar.cs)、[WindowsControlStyles.cs](Native/WindowsControlStyles.cs) | 筛选、胶片栏、卡片、控制栏与自绘控件状态。 |
 | [WindowsAnalysisPanel.cs](Native/WindowsAnalysisPanel.cs)、[WindowsAnalysisTilePanel.cs](Native/WindowsAnalysisTilePanel.cs)、[WindowsSimilarityPanel.cs](Native/WindowsSimilarityPanel.cs) | 分析栏、等边瓦片布局与相似面板。 |
-| [WindowsDiagnosticTile.cs](Native/WindowsDiagnosticTile.cs)、[WindowsDiagnosticBitmap.cs](Native/WindowsDiagnosticBitmap.cs)、[WindowsShakeFieldView.cs](Native/WindowsShakeFieldView.cs) | 诊断瓦片、诊断位图与抖动场。 |
+| [WindowsDiagnosticTile.cs](Native/WindowsDiagnosticTile.cs)、[WindowsDiagnosticBitmap.cs](Native/WindowsDiagnosticBitmap.cs) | 诊断瓦片与诊断位图。 |
 | [WindowsRatingSourcesFlyout.cs](Native/WindowsRatingSourcesFlyout.cs)、[WindowsNavigator.cs](Native/WindowsNavigator.cs) | 评分来源浮窗与导航图。 |
 | [WindowsIcons.cs](Native/WindowsIcons.cs)、[WindowsIconMetrics.cs](Native/WindowsIconMetrics.cs) | 图标入口与图标槽墨迹测量。 |
 

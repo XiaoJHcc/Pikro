@@ -9,7 +9,7 @@ namespace PhotoViewer.Mac.Native;
 
 /// <summary>
 /// FILM-05：macOS 轻量抖动判定浮层，采用窗口内无箭头 Liquid Glass 胶囊（<see cref="NSGlassEffectView"/>），
-/// 紧邻抖动图标朝主图内侧展示 <c>film.shake</c> 橙黄图标与判定标签（强旋转抖动 / 旋转抖动 / 平移抖动），
+/// 紧邻抖动图标朝主图内侧展示 <c>film.shake</c> 橙黄图标与判定标签（抖动 / 失焦），
 /// 不切换主图。
 /// </summary>
 internal sealed class MacShakePopover : IDisposable

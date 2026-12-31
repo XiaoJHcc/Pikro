@@ -108,7 +108,7 @@ internal static class AnalysisEditionChecks
         c.True("清库后旧代际分析缓存不回填（即时）", AnalysisResultCache.TryGetImmediate("epoch-ghost-immediate") == null);
 
         c.True("清库后旧代际抖动判定不回填",
-            !ShakeFlagService.TryPutCache("epoch-ghost", ShakeVerdict.Stationary, shakeEpoch));
+            !ShakeFlagService.TryPutCache("epoch-ghost", BlurVerdict.Sharp, shakeEpoch));
         c.True("清库后抖动判定缓存仍为空", !ShakeFlagService.ContainsCacheForTest("epoch-ghost"));
 
 #if PHOTOVIEWER_DINO
@@ -238,32 +238,31 @@ internal static class AnalysisEditionChecks
         {
             using var display = decoder.CreateFullImage();
             using var analysis = ColorEngine.ToAnalysisSrgb8(display);
-            var grid = await CvGridExtractor.ExtractAsync(analysis);
-            using var expected = HeatmapBitmapBuilder.BuildViridis(
-                CvHeatmap.BuildSharpness(grid), CvDiagnosticPresenter.CvGridPixels, CvDiagnosticPresenter.CvGridPixels);
+            var blur = await AnalyzeImageAsync(analysis);
+            using var expected = BlurHeatmap.BuildSharpnessMap(blur);
             c.True("CV 诊断：锐度图与 ToAnalysisSrgb8 真实运算逐字节一致", SamePixels(tile, expected),
                 $"{tile.Width}×{tile.Height} vs {expected.Width}×{expected.Height}");
 
-            float diagonal = MathF.Sqrt((float)analysis.Width * analysis.Width + (float)analysis.Height * analysis.Height);
-            var field = CvHeatmap.BuildShakeField(grid, diagonal);
-            c.True("CV 诊断：抖动矢量场与参考一致", SameField(presenter.ShakeTile.ShakeField, field),
-                "方向/宽度/掩膜/一致性/对比度存在差异");
+            using var expectedBlur = BlurHeatmap.BuildBlurMap(blur);
+            c.True("CV 诊断：四态模糊热力图与参考逐字节一致",
+                presenter.ShakeTile.Source is { } blurTile && SamePixels(blurTile, expectedBlur),
+                presenter.ShakeTile.Source == null ? "null" : $"{presenter.ShakeTile.Source.Width}×{presenter.ShakeTile.Source.Height}");
 
             double expectedRatio = (double)analysis.Width / analysis.Height;
             c.True("CV 诊断：宽高比取展示图显示朝向尺寸（方向 6 → 0.667）",
                 Math.Abs(presenter.AspectRatio - expectedRatio) < 1e-6,
                 $"实际 {presenter.AspectRatio:0.####}，期望 {expectedRatio:0.####}");
 
-            string[] rigidLines = presenter.RigidMotionText.Split('\n');
-            c.True("CV 诊断：抖动分析文本按「标签：数值」逐行输出",
-                rigidLines.Length == 8
-                    && rigidLines.All(line => line.Contains('：') && !line.Contains('=') && !line.Contains('Σ')),
-                presenter.RigidMotionText.Replace('\n', '/'));
+            string[] blurLines = presenter.BlurAnalysisText.Split('\n');
+            c.True("CV 诊断：模糊分析文本按「标签：数值」逐行输出",
+                blurLines.Length == 8
+                    && blurLines.All(line => line.Contains('：') && !line.Contains('=') && !line.Contains('Σ')),
+                presenter.BlurAnalysisText.Replace('\n', '/'));
         }
 
         string? fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(file, CancellationToken.None);
         c.True("CV 诊断：现算只进内存，不写特征库",
-            fingerprint != null && await CountCvRowsAsync(fingerprint) == 0, "检测到 cv_grid 写入");
+            fingerprint != null && await CountBlurRowsAsync(fingerprint) == 0, "检测到 photo_blur 写入");
         presenter.Dispose();
     }
 
@@ -284,9 +283,9 @@ internal static class AnalysisEditionChecks
             await file.LoadBasicPropertiesAsync();
             using (var baselineImage = CreatePattern(400, 300, invert: true))
             {
-                var baselineGrid = await CvGridExtractor.ExtractAsync(baselineImage);
-                string fingerprint = await SeedAsync(file, CreatePatchBlob(7), baselineGrid, 400, 300);
-                seeded[fingerprint] = baselineGrid.Encode();
+                var baselineBlur = await AnalyzeImageAsync(baselineImage);
+                string fingerprint = await SeedAsync(file, CreatePatchBlob(7), baselineBlur, 400, 300);
+                seeded[fingerprint] = baselineBlur.Encode();
             }
 
             AnalysisResultCache.InvalidateAll();
@@ -310,14 +309,14 @@ internal static class AnalysisEditionChecks
                 using var expected = await ExpectedHeatmapAsync(display);
                 c.True("增强 + 仅 CV：CV 结果来自当前展示图（非库内基线）", SamePixels(cached, expected),
                     "与展示图参考运算不一致");
-                c.True("增强 + 仅 CV：抖动矢量场非空", presenter.ShakeTile.ShakeField is not null);
+                c.True("增强 + 仅 CV：四态模糊热力图非空", presenter.ShakeTile.Source is not null);
             }
 #if PHOTOVIEWER_DINO
             c.True("增强 + 仅 CV：库内 DINO 基线在禁算侧继续显示", presenter.PcaTile.Source != null,
                 "PcaTile 未保留只读库基线");
 #endif
             c.True("增强 + 仅 CV：未把结果写回特征库",
-                await CountCvRowsAsync(await FingerprintOfAsync(path)) == 1, "库内基线行被覆盖或新增");
+                await CountBlurRowsAsync(await FingerprintOfAsync(path)) == 1, "库内基线行被覆盖或新增");
         }
 
         // --- 3.2 未增强：只补缺失侧，成功侧刷新复用 ---
@@ -365,22 +364,22 @@ internal static class AnalysisEditionChecks
 #endif
 
                     using var expectedAnalysis = ColorEngine.ToAnalysisSrgb8(display);
-                    var expectedGrid = await CvGridExtractor.ExtractAsync(expectedAnalysis);
-                    var stored = await ReadCvRecordAsync(fingerprint);
-                    c.True("单图原图回退：CV 网格写入特征库",
+                    var expectedBlur = await AnalyzeImageAsync(expectedAnalysis);
+                    var stored = await ReadBlurRecordAsync(fingerprint);
+                    c.True("单图原图回退：模糊载荷写入 photo_blur",
                         stored is { } record
-                        && record.Spec == CvGridResult.CurrentVersion
-                        && record.Blob.AsSpan().SequenceEqual(expectedGrid.Encode()),
-                        "cv_grid 缺失或与展示图运算不一致");
+                        && record.EngineId == BlurAnalyzerRegistry.ActiveDescriptor.EngineId
+                        && record.Blob.AsSpan().SequenceEqual(expectedBlur.Encode()),
+                        "photo_blur 缺失或与展示图运算不一致");
                     c.Equal("单图原图回退：写入显示朝向宽高", (288, 192),
-                        stored is { } sizes ? (sizes.Width, sizes.Height) : (0, 0));
+                        stored is { } sizes ? (sizes.ImageWidth, sizes.ImageHeight) : (0, 0));
                     c.Equal("单图 CV 回写保留已有 rating 快照", 4,
                         (await PhotoDatabase.GetAsync(fingerprint))?.Rating);
 
                     lock (rechecked)
                         c.True("单图原图回退：发布共有特征写入通知", rechecked.Contains(fingerprint), string.Join(",", rechecked));
                     await ShakeFlagService.EvaluateAsync([file]);
-                    c.True("单图原图回退：抖动徽标由新 cv_grid 重判", file.IsShake.HasValue);
+                    c.True("单图原图回退：抖动徽标由新 photo_blur 重判", file.IsShake.HasValue);
 
                     await Task.Delay(500);
                     c.Equal("单图回写：同一触发帧不二次重载", appliedChanges, Volatile.Read(ref tileChanges));
@@ -431,10 +430,10 @@ internal static class AnalysisEditionChecks
                 string key = AnalysisResultCache.ImmediateKey(file.File.StorageId.Value, false, false, true);
                 var entry = await WaitForImmediateAsync(key, 20000);
                 c.True("单图 CV 落库失败：即时缓存仍保留已算结果",
-                    entry is { SharpnessBmp: not null, ShakeField: not null }, "即时缓存缺失");
+                    entry is { SharpnessBmp: not null, BlurBmp: not null }, "即时缓存缺失");
                 c.True("单图 CV 落库失败：锐度/抖动瓦片仍正常展示",
                     await WaitAsync(
-                        () => presenter.SharpnessTile.Source is not null && presenter.ShakeTile.ShakeField is not null,
+                        () => presenter.SharpnessTile.Source is not null && presenter.ShakeTile.Source is not null,
                         20000),
                     $"锐度占位={presenter.SharpnessTile.Placeholder}");
             }
@@ -445,7 +444,7 @@ internal static class AnalysisEditionChecks
             }
         }
 
-        // --- 3.2b 代理/顶替预览即使尺寸恰好等于源尺寸也不写库 ---
+        // --- 3.2b ANALYSIS-09 全分辨率门控：代理/顶替预览不抢跑模糊计算也不写库 ---
         foreach (bool substitute in new[] { false, true })
         {
             string path = CopyFixture(directory, fixture,
@@ -468,13 +467,15 @@ internal static class AnalysisEditionChecks
             using var presenter = new AnalysisPresenter(host);
             presenter.Refresh();
             string key = AnalysisResultCache.ImmediateKey(file.File.StorageId.Value, false, false, true);
-            var entry = await WaitForImmediateAsync(key, 20000);
-            c.True((substitute ? "顶替预览" : "代理图") + "：即时 CV 仍正常现算",
-                entry is { SharpnessBmp: not null }
-                && await WaitAsync(() => presenter.SharpnessTile.Source is not null),
-                "即时计算未发生或被禁止");
-            c.True((substitute ? "顶替预览" : "代理图") + "：即使尺寸相同也不写特征库",
-                await CountCvRowsAsync(fingerprint) == 0, "检测到 cv_grid 写入");
+            await Task.Delay(900);
+            c.True((substitute ? "顶替预览" : "代理图") + "：未达到全分辨率时不抢跑模糊现算",
+                AnalysisResultCache.TryGetImmediate(key) == null
+                && presenter.SharpnessTile.Source == null
+                && presenter.ShakeTile.Source == null
+                && presenter.SharpnessTile.Placeholder == Strings.Analysis.StateNotExtracted,
+                $"占位={presenter.SharpnessTile.Placeholder}");
+            c.True((substitute ? "顶替预览" : "代理图") + "：不写 photo_blur",
+                await CountBlurRowsAsync(fingerprint) == 0, "检测到 photo_blur 写入");
         }
 
 #if PHOTOVIEWER_DINO
@@ -486,9 +487,9 @@ internal static class AnalysisEditionChecks
             await file.LoadBasicPropertiesAsync();
             using (var baselineImage = CreatePattern(360, 240, invert: true))
             {
-                var baselineGrid = await CvGridExtractor.ExtractAsync(baselineImage);
-                string fingerprint = await SeedAsync(file, CreatePatchBlob(13), baselineGrid, 360, 240);
-                seeded[fingerprint] = baselineGrid.Encode();
+                var baselineBlur = await AnalyzeImageAsync(baselineImage);
+                string fingerprint = await SeedAsync(file, CreatePatchBlob(13), baselineBlur, 360, 240);
+                seeded[fingerprint] = baselineBlur.Encode();
             }
 
             AnalysisResultCache.InvalidateAll();
@@ -536,9 +537,9 @@ internal static class AnalysisEditionChecks
             await file.LoadBasicPropertiesAsync();
             using (var baselineImage = CreatePattern(400, 300, invert: true))
             {
-                var baselineGrid = await CvGridExtractor.ExtractAsync(baselineImage);
-                string fingerprint = await SeedAsync(file, CreatePatchBlob(17), baselineGrid, 400, 300);
-                seeded[fingerprint] = baselineGrid.Encode();
+                var baselineBlur = await AnalyzeImageAsync(baselineImage);
+                string fingerprint = await SeedAsync(file, CreatePatchBlob(17), baselineBlur, 400, 300);
+                seeded[fingerprint] = baselineBlur.Encode();
             }
 
             AnalysisResultCache.InvalidateAll();
@@ -578,16 +579,16 @@ internal static class AnalysisEditionChecks
             await fileB.LoadBasicPropertiesAsync();
             using var imageA = CreatePattern(320, 200, invert: false);
             using var imageB = CreatePattern(200, 320, invert: true);
-            var gridA = await CvGridExtractor.ExtractAsync(imageA);
-            var gridB = await CvGridExtractor.ExtractAsync(imageB);
-            string fpA = await SeedAsync(fileA, CreatePatchBlob(19), gridA, 320, 200);
-            string fpB = await SeedAsync(fileB, CreatePatchBlob(23), gridB, 200, 320);
-            seeded[fpA] = gridA.Encode();
-            seeded[fpB] = gridB.Encode();
+            var blurA = await AnalyzeImageAsync(imageA);
+            var blurB = await AnalyzeImageAsync(imageB);
+            string fpA = await SeedAsync(fileA, CreatePatchBlob(19), blurA, 320, 200);
+            string fpB = await SeedAsync(fileB, CreatePatchBlob(23), blurB, 200, 320);
+            seeded[fpA] = blurA.Encode();
+            seeded[fpB] = blurB.Encode();
 
             AnalysisResultCache.InvalidateAll();
-            using var expectedA = HeatmapBitmapBuilder.BuildViridis(CvHeatmap.BuildSharpness(gridA), 32, 32);
-            using var expectedB = HeatmapBitmapBuilder.BuildViridis(CvHeatmap.BuildSharpness(gridB), 32, 32);
+            using var expectedA = BlurHeatmap.BuildSharpnessMap(blurA);
+            using var expectedB = BlurHeatmap.BuildSharpnessMap(blurB);
             var host = new FakeHost { CurrentFile = fileA };
             using var presenter = new AnalysisPresenter(host);
             presenter.Refresh();
@@ -649,14 +650,14 @@ internal static class AnalysisEditionChecks
                 presenter.SharpnessTile.Source == null && presenter.SharpnessTile.Placeholder == "未提取",
                 $"锐度瓦片仍有内容：{presenter.SharpnessTile.Placeholder}");
             string fingerprint = await FingerprintOfAsync(path);
-            c.True("开关切换：未把旧代际结果写回特征库", await CountCvRowsAsync(fingerprint) == 0);
+            c.True("开关切换：未把旧代际结果写回特征库", await CountBlurRowsAsync(fingerprint) == 0);
         }
 
         foreach (var (fingerprint, expectedBytes) in seeded)
         {
-            byte[]? stored = await ReadCvBlobAsync(fingerprint);
-            c.True($"只读库保留：{fingerprint[..8]} cv_grid 字节未变",
-                stored != null && stored.AsSpan().SequenceEqual(expectedBytes), "cv_grid 被改写或丢失");
+            byte[]? stored = await ReadBlurBlobAsync(fingerprint);
+            c.True($"只读库保留：{fingerprint[..8]} photo_blur 字节未变",
+                stored != null && stored.AsSpan().SequenceEqual(expectedBytes), "photo_blur 被改写或丢失");
         }
 
 #if PHOTOVIEWER_DINO
@@ -735,7 +736,7 @@ internal static class AnalysisEditionChecks
         long staleGeneration = PhotoDatabase.CaptureWriteGeneration();
         AnalysisResultCache.PutImmediate("live-reader-reset-cache", new AnalysisResultCache.Entry());
         ShakeFlagService.TryPutCache(
-            "live-reader-reset-cache", ShakeVerdict.Stationary, ShakeFlagService.CaptureCacheEpoch());
+            "live-reader-reset-cache", BlurVerdict.Sharp, ShakeFlagService.CaptureCacheEpoch());
         DinoFeatureCache.TryPutMemoryCache(
             "live-reader-reset-cache", [0.5f],
             staleGeneration, DinoFeatureCache.CaptureCacheEpoch());
@@ -863,25 +864,27 @@ internal static class AnalysisEditionChecks
         {
             string path = CopyFixture(directory, "Fixtures/jpeg/color-srgb.jpg", "shake.jpg");
             var probe = new ImageFile(new LocalFileRef(path));
-            var emptyGrid = new CvGridResult { Data = new float[CvGridResult.DataLength] };
-            string fingerprint = await SeedAsync(probe, null, emptyGrid, 400, 300);
-            c.True("语言切换用例预置抖动判定缓存",
+            var emptyBlur = new BlurAnalysisResult(4, 3, 256, 1f, new float[4 * 3 * BlurAnalysisResult.ChannelsPerCell]);
+            string fingerprint = await SeedAsync(probe, null, emptyBlur, 400, 300);
+            c.True("语言切换用例预置模糊判定缓存",
                 ShakeFlagService.TryPutCache(
-                    fingerprint, ShakeVerdict.StrongRotation, ShakeFlagService.CaptureCacheEpoch()));
+                    fingerprint, BlurVerdict.MotionBlur, ShakeFlagService.CaptureCacheEpoch()));
 
             using (var main = TestPlatform.CreateMainViewModel())
             {
                 main.Settings.ApplySnapshot(main.Settings.CreateSnapshot() with { Language = "en-US" });
                 await main.FolderVM.OpenFolderAsync(new LocalFolderRef(directory));
                 var file = main.FolderVM.AllFiles.Single();
-                c.True("抖动标签首次按英文生成",
-                    await WaitAsync(() => file.ShakeLabel == "Strong Rotational Shake", 5000),
+                c.True("模糊标签首次按英文生成",
+                    await WaitAsync(() => file.ShakeLabel == "Motion Blur", 5000),
                     $"实际为 {file.ShakeLabel ?? "null"}");
+                c.Equal("英文失焦标签", "Defocus", BlurVerdictEvaluator.FormatVerdictLabel(BlurVerdict.Defocus));
 
                 main.Settings.ApplySnapshot(main.Settings.CreateSnapshot() with { Language = "zh-CN" });
-                c.True("英文切中文后抖动标签即时重刷",
-                    await WaitAsync(() => file.ShakeLabel == "强旋转抖动", 5000),
+                c.True("英文切中文后模糊标签即时重刷",
+                    await WaitAsync(() => file.ShakeLabel == "运动抖动", 5000),
                     $"实际为 {file.ShakeLabel ?? "null"}");
+                c.Equal("中文失焦标签", "失焦", BlurVerdictEvaluator.FormatVerdictLabel(BlurVerdict.Defocus));
             }
         }
         finally
@@ -902,15 +905,18 @@ internal static class AnalysisEditionChecks
         return entry;
     }
 
+    private static Task<BlurAnalysisResult> AnalyzeImageAsync(DecodedImage analysis)
+        => BlurAnalyzerRegistry.ActiveAnalyzer.AnalyzeAsync(BlurPatchSampler.Sample(analysis));
+
     private static async Task<DecodedImage> ExpectedHeatmapAsync(DecodedImage display)
     {
         using var analysis = ColorEngine.ToAnalysisSrgb8(display);
-        var grid = await CvGridExtractor.ExtractAsync(analysis);
-        return HeatmapBitmapBuilder.BuildViridis(CvHeatmap.BuildSharpness(grid), 32, 32);
+        var blur = await AnalyzeImageAsync(analysis);
+        return BlurHeatmap.BuildSharpnessMap(blur);
     }
 
     private static async Task<string> SeedAsync(
-        ImageFile file, byte[]? patchBlob, CvGridResult? cv, int cvWidth, int cvHeight,
+        ImageFile file, byte[]? patchBlob, BlurAnalysisResult? blur, int blurWidth, int blurHeight,
         ExifSnapshot? exif = null)
     {
         var exifData = await file.LoadExifDataAsync();
@@ -918,8 +924,14 @@ internal static class AnalysisEditionChecks
         var input = ExifFingerprintFactory.BuildInput(file.Name, exifData, file.ModifiedDate?.UtcDateTime)
             ?? throw new InvalidOperationException("夹具缺少可计算指纹的时间戳");
         string fingerprint = PhotoFingerprint.Compute(input);
-        await PhotoDatabase.WriteIndexedAsync(input, fingerprint, ModelId, null, patchBlob,
-            cv?.Encode(), cv == null ? null : CvGridResult.CurrentVersion, cvWidth, cvHeight, exif);
+        await PhotoDatabase.WriteIndexedAsync(
+            input, fingerprint, ModelId, null, patchBlob,
+            cvGridBlob: null, cvSpec: null, cvImageWidth: 0, cvImageHeight: 0,
+            exif: exif,
+            blurBlob: blur?.Encode(),
+            blurEngineId: blur == null ? null : BlurAnalyzerRegistry.ActiveDescriptor.EngineId,
+            blurImageWidth: blurWidth,
+            blurImageHeight: blurHeight);
         return fingerprint;
     }
 
@@ -949,42 +961,23 @@ internal static class AnalysisEditionChecks
     private static byte[]? CreatePatchBlob(int seed) => null;
 #endif
 
-    private static async Task<int> CountCvRowsAsync(string fingerprint)
+    private static async Task<int> CountBlurRowsAsync(string fingerprint)
     {
         await using var connection = PhotoDatabase.OpenConnection();
         await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT count(*) FROM photos WHERE fingerprint = $fp AND cv_grid IS NOT NULL;";
+        command.CommandText = "SELECT count(*) FROM photo_blur WHERE fingerprint = $fp;";
         command.Parameters.AddWithValue("$fp", fingerprint);
         return Convert.ToInt32(await command.ExecuteScalarAsync());
     }
 
-    private static async Task<byte[]?> ReadCvBlobAsync(string fingerprint)
+    private static async Task<byte[]?> ReadBlurBlobAsync(string fingerprint)
     {
-        await using var connection = PhotoDatabase.OpenConnection();
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT cv_grid FROM photos WHERE fingerprint = $fp;";
-        command.Parameters.AddWithValue("$fp", fingerprint);
-        object? value = await command.ExecuteScalarAsync();
-        return value is byte[] blob ? blob : null;
+        var record = await PhotoDatabase.ReadBlurAsync(fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
+        return record?.Blob;
     }
 
-    private static async Task<CvRow?> ReadCvRecordAsync(string fingerprint)
-    {
-        await using var connection = PhotoDatabase.OpenConnection();
-        await using var command = connection.CreateCommand();
-        command.CommandText = @"
-            SELECT cv_grid, cv_grid_spec, cv_image_width, cv_image_height
-            FROM photos WHERE fingerprint = $fp LIMIT 1;";
-        command.Parameters.AddWithValue("$fp", fingerprint);
-        await using var reader = await command.ExecuteReaderAsync();
-        if (!await reader.ReadAsync() || reader.IsDBNull(0) || reader.IsDBNull(1)) return null;
-        return new CvRow(
-            (byte[])reader.GetValue(0), reader.GetString(1),
-            reader.IsDBNull(2) ? 0 : reader.GetInt32(2),
-            reader.IsDBNull(3) ? 0 : reader.GetInt32(3));
-    }
-
-    private readonly record struct CvRow(byte[] Blob, string Spec, int Width, int Height);
+    private static Task<BlurAnalysisRecord?> ReadBlurRecordAsync(string fingerprint)
+        => PhotoDatabase.ReadBlurAsync(fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
 
     private static string CopyFixture(string directory, string fixture, string name)
     {
@@ -1070,25 +1063,6 @@ internal static class AnalysisEditionChecks
 
     private static bool SamePixels(DecodedImage a, DecodedImage b)
         => a.Width == b.Width && a.Height == b.Height && a.Pixels.AsSpan().SequenceEqual(b.Pixels);
-
-    private static bool SameField(ShakeField? actual, ShakeField expected)
-    {
-        if (actual == null) return false;
-        return SameFloats(actual.Direction, expected.Direction)
-            && SameFloats(actual.Width, expected.Width)
-            && actual.Mask.AsSpan().SequenceEqual(expected.Mask)
-            && SameFloats(actual.LocalConsistency, expected.LocalConsistency)
-            && SameFloats(actual.Contrast, expected.Contrast)
-            && BitConverter.SingleToInt32Bits(actual.Diagonal) == BitConverter.SingleToInt32Bits(expected.Diagonal);
-    }
-
-    private static bool SameFloats(float[] a, float[] b)
-    {
-        if (a.Length != b.Length) return false;
-        for (int i = 0; i < a.Length; i++)
-            if (BitConverter.SingleToInt32Bits(a[i]) != BitConverter.SingleToInt32Bits(b[i])) return false;
-        return true;
-    }
 
     private static async Task<bool> WaitAsync(Func<bool> condition, int timeoutMs = 15000)
     {

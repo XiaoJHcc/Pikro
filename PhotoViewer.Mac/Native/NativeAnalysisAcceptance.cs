@@ -313,8 +313,7 @@ internal static class NativeAnalysisAcceptance
 #endif
         if (!labels.Take(expected.Length).SequenceEqual(expected))
             throw new InvalidOperationException($"分析栏瓦片顺序/角标不符：{string.Join(" | ", labels)}");
-        string[] verdicts = ["抖动拖影", "信息不足", "静止纹理", "强旋转抖动", "旋转抖动", "平移抖动",
-            "混乱场景（车流 / 树叶 / 各向异性纹理）", "弱信号 / 难判"];
+        string[] verdicts = ["抖动拖影", "信息不足", "清晰", "抖动", "失焦", "不确定"];
         if (!verdicts.Contains(labels[shakeIndex], StringComparer.Ordinal))
             throw new InvalidOperationException($"抖动瓦片角标既不是占位也不是判定文字：{labels[shakeIndex]}");
         if (panel.Presenter.Tiles.Any(tile => tile.Kind == AnalysisTileKind.Detail) is false)
@@ -378,7 +377,7 @@ internal static class NativeAnalysisAcceptance
             var indexer = new FolderFeatureIndexer();
             await indexer.RunAsync([main.CurrentFile!]);
             await WaitAsync(() => presenter.PcaTile.Source != null && presenter.SharpnessTile.Source != null
-                && presenter.CosineTile.Source != null && presenter.ShakeTile.ShakeField != null, "入库后诊断瓦片自行出图");
+                && presenter.CosineTile.Source != null && presenter.ShakeTile.Source != null, "入库后诊断瓦片自行出图");
             if (main.CurrentFile?.Name != Path.GetFileName(probe))
                 throw new InvalidOperationException("回归期间当前照片被切换，无法证明是入库信号触发的刷新");
             checks.Add("index refresh: diagnostic tiles populate right after features are written, without switching photo");
@@ -407,8 +406,9 @@ internal static class NativeAnalysisAcceptance
                 "即时计算探针原图上屏");
             string fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(main.CurrentFile!, CancellationToken.None)
                 ?? throw new InvalidOperationException("即时计算探针缺少指纹");
-            if (await PhotoDatabase.ReadCvGridAsync(fingerprint) != null)
-                throw new InvalidOperationException("即时计算前探针已有 CV 基线");
+            string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
+            if (await PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null)
+                throw new InvalidOperationException("即时计算前探针已有模糊分析基线");
 
             // AI-03：增强图不写库，逐项切换时可独立判断两种能力，不受上一次原图 CV 回写影响。
             window.Execute("ToggleEnhance");
@@ -430,9 +430,9 @@ internal static class NativeAnalysisAcceptance
                 {
                     var presenter = window.Analysis.Presenter;
                     bool cvReady = cv
-                        ? presenter.SharpnessTile.Source != null && presenter.ShakeTile.ShakeField != null
+                        ? presenter.SharpnessTile.Source != null && presenter.ShakeTile.Source != null
                         : presenter.SharpnessTile.Source == null && presenter.SharpnessTile.Placeholder == "未提取"
-                            && presenter.ShakeTile.ShakeField == null && presenter.ShakeTile.Placeholder == "未提取";
+                            && presenter.ShakeTile.Source == null && presenter.ShakeTile.Placeholder == "未提取";
 #if PHOTOVIEWER_DINO
                     bool dinoReady = dino
                         ? presenter.PcaTile.Source != null && presenter.CosineTile.Source != null
@@ -456,32 +456,33 @@ internal static class NativeAnalysisAcceptance
                 checks.Add($"immediate: DINO={dino}, CV={cv} computes only the enabled capability");
             }
 
-            if (!session.EnhancedDisplay || await PhotoDatabase.ReadCvGridAsync(fingerprint) != null)
-                throw new InvalidOperationException("增强图即时 CV 未保持内存隔离");
-            checks.Add("immediate: enhanced CV stays in memory");
+            if (!session.EnhancedDisplay || await PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null)
+                throw new InvalidOperationException("增强图即时模糊分析未保持内存隔离");
+            checks.Add("immediate: enhanced blur analysis stays in memory");
 
             settings.AnalysisImmediateCvCompute = false;
             settings.AnalysisImmediateCompute = false;
             window.Execute("ToggleEnhance");
             var tiles = window.Analysis.Presenter;
-            bool HasCv() => tiles.SharpnessTile.Source != null && tiles.ShakeTile.ShakeField != null;
+            bool HasCv() => tiles.SharpnessTile.Source != null && tiles.ShakeTile.Source != null;
             await WaitAsync(() => !session.EnhancedDisplay && !session.IsProxy && !session.IsSubstitute
-                && tiles.SharpnessTile.Source == null && tiles.ShakeTile.ShakeField == null, "原图 CV 尚未提取");
+                && tiles.SharpnessTile.Source == null && tiles.ShakeTile.Source == null, "原图模糊分析尚未提取");
             settings.AnalysisImmediateCvCompute = true;
             await WaitAsync(HasCv, "全分辨率原图即时 CV 出图");
-            var record = await PhotoDatabase.ReadCvGridAsync(fingerprint);
-            if (record is not { } cvGrid || cvGrid.Spec != CvGridResult.CurrentVersion
-                || cvGrid.ImageWidth != session.Image!.Width || cvGrid.ImageHeight != session.Image.Height)
-                throw new InvalidOperationException("原图 CV 未按当前规格和原图尺寸入库");
+            var record = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId);
+            if (record is not { } blurRecord || blurRecord.EngineId != engineId
+                || BlurAnalysisResult.Decode(blurRecord.Blob) is null
+                || blurRecord.ImageWidth != session.Image!.Width || blurRecord.ImageHeight != session.Image.Height)
+                throw new InvalidOperationException("原图模糊分析未按当前引擎和原图尺寸入库");
 
             // 先清空可见结果和内存缓存，再关闭现算复查，只允许从库中恢复。
             main.IsAnalysisViewVisible = false;
-            await WaitAsync(() => tiles.SharpnessTile.Source == null && tiles.ShakeTile.ShakeField == null, "收起清空 CV 瓦片");
+            await WaitAsync(() => tiles.SharpnessTile.Source == null && tiles.ShakeTile.Source == null, "收起清空诊断瓦片");
             settings.AnalysisImmediateCvCompute = false;
             AnalysisResultCache.InvalidateAll();
             main.IsAnalysisViewVisible = true;
-            await WaitAsync(HasCv, "关闭即时计算后从库恢复原图 CV");
-            checks.Add("immediate: full-resolution CV persists and reloads with computation disabled");
+            await WaitAsync(HasCv, "关闭即时计算后从库恢复原图模糊分析");
+            checks.Add("immediate: full-resolution blur analysis persists and reloads with computation disabled");
         }
         finally
         {

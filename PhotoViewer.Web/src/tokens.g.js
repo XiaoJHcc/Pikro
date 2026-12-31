@@ -2,7 +2,6 @@
 // 由 Tools/generate-design-tokens.py 从 Design/tokens.json 生成，请勿手改；改值先改 tokens.json 再重新生成。
 // </auto-generated>
 const tokens = Object.freeze({
-    "analysis.background.alpha": 0.3,
     "analysis.badge.compact.fontSize": 9,
     "analysis.badge.compact.height": 16,
     "analysis.badge.compact.inset": 2,
@@ -584,7 +583,6 @@ export const platformTokens = Object.freeze({
     }),
 });
 export const tokenUnits = Object.freeze({
-    "analysis.background.alpha": "ratio",
     "analysis.badge.compact.fontSize": "pt",
     "analysis.badge.compact.height": "pt",
     "analysis.badge.compact.inset": "pt",

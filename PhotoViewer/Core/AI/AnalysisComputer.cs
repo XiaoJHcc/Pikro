@@ -1,22 +1,16 @@
 using System;
-using PhotoViewer.Core.Image;
 using PhotoViewer.Core.Imaging;
 
 namespace PhotoViewer.Core.AI;
 
 /// <summary>
-/// 派生层现算器:把 <see cref="AnalysisDataReader.Result"/> 转成 <see cref="AnalysisResultCache.Entry"/> —
-/// 执行 PCA-RGB / 默认中心 cosine / 锐度图 / 抖动矢量场 / 抖动判定文字。线程安全(纯函数 + 内部不持有状态)。
-///
-/// 抽出来给两条调用路径共享:
-/// 1. 分析栏宿主切图 cache miss 后落 cache。
-/// 2. <see cref="PhotoViewer.Core.Image.BitmapPrefetcher"/> 后台预热邻居指纹。
-///
-/// PCA SVD 是切图卡顿的主因(几十 ms),全部塞进 cache 后切图变成纯 UI 线程 swap。
+/// 派生层现算器：把 <see cref="AnalysisDataReader.Result"/> 转成 <see cref="AnalysisResultCache.Entry"/> —
+/// 执行 PCA-RGB / 默认中心 cosine / 锐度概率热力图 / 抖动与失焦四态热力图 / 综合模糊判定。
+/// 纯函数、无状态、线程安全（AI-01）。
 /// </summary>
 public static class AnalysisComputer
 {
-    /// <summary>DINO patch 网格边长(32)。</summary>
+    /// <summary>默认 patch 网格边长（仅兼容无动态尺寸的旧引用；实际网格随特征条目携带）。</summary>
 #if PHOTOVIEWER_DINO
     public const int PatchGridPixels = PatchHeatmap.Grid;
 #else
@@ -24,30 +18,27 @@ public static class AnalysisComputer
 #endif
 
     /// <summary>
-    /// 把读库结果转成可缓存的派生数据。包含 4 张诊断位图 + ShakeField + 判定文字 + patch tokens。
-    /// 缺数据的部分对应字段留 null,UI 端以"未提取"占位。
+    /// 把读库结果或即时原始结果转成可缓存的派生数据（4 张诊断位图 + 模糊综合评估 + patch tokens）。
+    /// 缺数据的部分对应字段留 null，UI 端以「未提取」占位。
     /// </summary>
-    /// <param name="data">读库返回的原始 patch / cv 数据。</param>
-    /// <returns>派生数据快照;位图所有权随返回项移交给调用方(通常立刻塞进 cache)。</returns>
     public static AnalysisResultCache.Entry Compute(AnalysisDataReader.Result data)
     {
         ArgumentNullException.ThrowIfNull(data);
 
-        // CV 派生层(锐度图 / ShakeField / 刚体拟合 + 判定文字)
         DecodedImage? sharpnessBmp = null;
-        ShakeField? shakeField = null;
-        ShakeVerdict? shakeVerdict = null;
-        int cvW = data.CvImageWidth;
-        int cvH = data.CvImageHeight;
-        double aspect = cvW > 0 && cvH > 0 ? (double)cvW / cvH : 1.0;
-        if (data.Cv != null && cvW > 0 && cvH > 0)
+        DecodedImage? blurBmp = null;
+        BlurEvaluation? blurEval = null;
+        int imgW = data.ImageWidth;
+        int imgH = data.ImageHeight;
+        double aspect = imgW > 0 && imgH > 0 ? (double)imgW / imgH : 1.0;
+
+        if (data.Blur != null)
         {
-            float diagonal = MathF.Sqrt((float)cvW * cvW + (float)cvH * cvH);
-            var sharpness = CvHeatmap.BuildSharpness(data.Cv);
-            sharpnessBmp = HeatmapBitmapBuilder.BuildViridis(sharpness, CvGridResult.GridSize, CvGridResult.GridSize);
-            shakeField = CvHeatmap.BuildShakeField(data.Cv, diagonal);
-            var rigid = CvHeatmap.FitRigidMotion(shakeField);
-            shakeVerdict = ShakeClassifier.Classify(rigid, diagonal);
+            sharpnessBmp = BlurHeatmap.BuildSharpnessMap(data.Blur);
+            blurBmp = BlurHeatmap.BuildBlurMap(data.Blur);
+            blurEval = BlurVerdictEvaluator.Evaluate(data.Blur, data.FocusHint);
+            if (imgW <= 0 || imgH <= 0)
+                aspect = data.Blur.GridHeight > 0 ? (double)data.Blur.GridWidth / data.Blur.GridHeight : 1.0;
         }
 
         DecodedImage? pcaBmp = null;
@@ -104,8 +95,10 @@ public static class AnalysisComputer
             PcaBmp = pcaBmp,
             CenterCosineBmp = cosineBmp,
             SharpnessBmp = sharpnessBmp,
-            ShakeField = shakeField,
-            ShakeVerdict = shakeVerdict,
+            BlurBmp = blurBmp,
+            Blur = data.Blur,
+            BlurEvaluation = blurEval,
+            BlurEngineId = data.BlurEngineId,
             Patches = patchW > 0 ? data.Patches : null,
             PatchGridWidth = patchW,
             PatchGridHeight = patchH,

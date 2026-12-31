@@ -3,7 +3,6 @@ using CommunityToolkit.WinUI.Controls;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml;
-using PhotoViewer.Core.AI;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Imaging;
 using PhotoViewer.ViewModels.Analysis;
@@ -11,8 +10,8 @@ using PhotoViewer.ViewModels.Analysis;
 namespace PhotoViewer.Windows.Native;
 
 /// <summary>
-/// 工具窗口的诊断页。AI 版是原图缩略图 / PCA-RGB / Cosine 三张 DINO patch 瓦片加锐度 / 抖动拖影矢量两张 CV 瓦片,
-/// 标准版是原图缩略图 / 锐度 / 抖动拖影三张 CV 瓦片(同排三列),两版都带抖动分析整宽文本(EDITION-04)。
+/// 工具窗口的诊断页。AI 版是原图缩略图 / PCA-RGB / Cosine 三张 DINO patch 瓦片加锐度 / 抖动与失焦四态热力图两张 CV 瓦片,
+/// 标准版是原图缩略图 / 锐度 / 抖动与失焦热力图三张 CV 瓦片(同排三列),两版都带模糊分析整宽文本(EDITION-04)。
 /// 数据全部来自共享 presenter(AI 版 <see cref="DinoDiagnosticPresenter"/>,标准版 <see cref="CvDiagnosticPresenter"/>;
 /// 读库与现算都在那里完成),本页只做位图适配、瓦片布局与点击回传,绝不自行驱动推理。
 /// </summary>
@@ -24,16 +23,15 @@ internal sealed class WindowsDinoToolPage : Grid
     /// <summary>DINO 诊断瓦片数量。</summary>
     private const int TileCountValue = 5;
 #else
-    /// <summary>CV 诊断瓦片数量(原图缩略图 / 锐度 / 抖动拖影)。</summary>
+    /// <summary>CV 诊断瓦片数量(原图缩略图 / 锐度 / 抖动与失焦热力图)。</summary>
     private const int TileCountValue = 3;
 #endif
 
     private readonly TextBlock _status;
-    private readonly TextBlock _rigidText;
+    private readonly TextBlock _blurText;
     private readonly WindowsDiagnosticTile _thumbnailTile;
     private readonly WindowsDiagnosticTile _sharpnessTile;
     private readonly WindowsDiagnosticTile _shakeTile;
-    private readonly WindowsShakeFieldView _shakeOverlay = new();
 #if PHOTOVIEWER_DINO
     private readonly DinoDiagnosticPresenter _presenter;
     private readonly WindowsDiagnosticTile _pcaTile;
@@ -48,7 +46,7 @@ internal sealed class WindowsDinoToolPage : Grid
     private DecodedImage? _sharpnessSource;
     private DecodedImage? _shakeSource;
     private double _lastAspect = double.NaN;
-    private string _rigidTextValue = string.Empty;
+    private string _blurTextValue = string.Empty;
     private bool _disposed;
 
 #if PHOTOVIEWER_DINO
@@ -74,9 +72,8 @@ internal sealed class WindowsDinoToolPage : Grid
         _thumbnailTile = CreateTile(Strings.Tools.DiagTileThumbnail);
         _sharpnessTile = CreateTile(Strings.Tools.DiagTileSharpness);
         _shakeTile = CreateTile(Strings.Tools.DiagTileShake);
-        _shakeTile.SetOverlay(_shakeOverlay);
 
-        _rigidText = new TextBlock
+        _blurText = new TextBlock
         {
             FontFamily = MonoFont,
             FontSize = 12,
@@ -85,15 +82,15 @@ internal sealed class WindowsDinoToolPage : Grid
             TextWrapping = TextWrapping.Wrap,
             IsTextSelectionEnabled = true,
         };
-        var rigidCard = new SettingsCard
+        var blurCard = new SettingsCard
         {
             Header = Strings.Tools.DiagShakeHeader,
             ContentAlignment = ContentAlignment.Vertical,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Top,
-            Content = _rigidText,
+            Content = _blurText,
         };
-        rigidCard.Margin = new Thickness(0, AnalysisPanelGeometry.Spacing, 0, 0);
+        blurCard.Margin = new Thickness(0, AnalysisPanelGeometry.Spacing, 0, 0);
 
         var body = new StackPanel();
         body.Children.Add(_status);
@@ -139,7 +136,7 @@ internal sealed class WindowsDinoToolPage : Grid
         body.Children.Add(WindowsSettingsCard.SectionHeader(Strings.Tools.DiagCvGridHeader));
         body.Children.Add(cvRow);
 #endif
-        body.Children.Add(rigidCard);
+        body.Children.Add(blurCard);
 
         Children.Add(WindowsSettingsCard.Page(WindowsProductInfo.DiagnosticName, body));
         _presenter.Changed += OnPresenterChanged;
@@ -155,7 +152,7 @@ internal sealed class WindowsDinoToolPage : Grid
     internal WindowsDiagnosticTile[] Tiles =>
         [_thumbnailTile, _pcaTile, _cosineTile, _sharpnessTile, _shakeTile];
 #else
-    /// <summary>三张 CV 瓦片,顺序为原图缩略图 + 锐度 + 抖动拖影(验收读几何用)。</summary>
+    /// <summary>三张 CV 瓦片,顺序为原图缩略图 + 锐度 + 抖动与失焦热力图(验收读几何用)。</summary>
     internal WindowsDiagnosticTile[] Tiles => [_thumbnailTile, _sharpnessTile, _shakeTile];
 #endif
 
@@ -202,10 +199,10 @@ internal sealed class WindowsDinoToolPage : Grid
         }
 
         _status.Text = _presenter.Status;
-        if (!string.Equals(_rigidTextValue, _presenter.RigidMotionText, StringComparison.Ordinal))
+        if (!string.Equals(_blurTextValue, _presenter.BlurAnalysisText, StringComparison.Ordinal))
         {
-            _rigidTextValue = _presenter.RigidMotionText;
-            _rigidText.Text = _rigidTextValue;
+            _blurTextValue = _presenter.BlurAnalysisText;
+            _blurText.Text = _blurTextValue;
         }
 
         double aspect = _presenter.AspectRatio;
@@ -226,29 +223,7 @@ internal sealed class WindowsDinoToolPage : Grid
         SyncBitmap(_cosineTile, _presenter.CosineTile, ref _cosineSource, aspect, upscale: true);
 #endif
         SyncBitmap(_sharpnessTile, _presenter.SharpnessTile, ref _sharpnessSource, aspect, upscale: true);
-
-        _shakeTile.SetAspect(aspect);
-        _shakeTile.SetLabel(null);
-        _shakeTile.SetCaption(_presenter.ShakeTile.Caption);
-        var background = _presenter.ShakeTile.Background;
-        var shakeField = _presenter.ShakeTile.ShakeField;
-        if (background == null && shakeField == null)
-        {
-            // 未提取/失败/换图代际:压暗背景、矢量场与旧主图一起清掉,只留占位文字。
-            _shakeSource = null;
-            _shakeTile.ClearContent(_presenter.ShakeTile.Placeholder);
-        }
-        else
-        {
-            _shakeTile.SetPlaceholder(_presenter.ShakeTile.Placeholder);
-            if (!ReferenceEquals(background, _shakeSource))
-            {
-                _shakeSource = background;
-                _shakeTile.SetBackground(background == null ? null : WindowsImageAdapter.ToSource(background));
-            }
-        }
-
-        _shakeOverlay.ShakeField = shakeField;
+        SyncBitmap(_shakeTile, _presenter.ShakeTile, ref _shakeSource, aspect, upscale: true);
         SyncCrosshair();
     }
 

@@ -382,7 +382,7 @@ test("ANALYSIS-10：切图保留上一张瓦片直到新数据到达，过期结
 
     clock.advance(50);
     await flush();
-    assert.equal(tile(presenter, "shake").label, "稳定");
+    assert.equal(tile(presenter, "shake").label, "清晰");
 
     const slow = makeStore(clock, {
         features: new Map([[a.id, featuresFor(a)], [b.id, featuresFor(b)]]),
@@ -395,10 +395,10 @@ test("ANALYSIS-10：切图保留上一张瓦片直到新数据到达，过期结
     stale.setPhoto(a);
     stale.setPhoto(b);
     await flush();
-    assert.equal(tile(stale, "shake").label, "稳定");
+    assert.equal(tile(stale, "shake").label, "清晰");
     clock.advance(200);
     await flush();
-    assert.equal(tile(stale, "shake").label, "稳定");
+    assert.equal(tile(stale, "shake").label, "清晰");
 });
 
 test("ANALYSIS-10：只读库按指纹缓存，切回已缓存照片直接出图", async () => {

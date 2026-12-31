@@ -400,10 +400,10 @@ internal sealed class AndroidToolsSheetView : FrameLayout
         if (presenter.IsBusy) Add(Text(Strings.Hint.Computing, 12, AndroidUiTheme.TextSecondary));
         var grid = new AndroidDiagnosticGridView(_activity, presenter);
         Add(grid);
-        var rigid = Text(presenter.RigidMotionText, 12, AndroidUiTheme.TextPrimary);
-        rigid.SetPadding(0, (int)AndroidUiTheme.Dp(_activity, 12), 0, 0);
-        rigid.SetTextIsSelectable(true);
-        Add(rigid);
+        var blurText = Text(presenter.BlurAnalysisText, 12, AndroidUiTheme.TextPrimary);
+        blurText.SetPadding(0, (int)AndroidUiTheme.Dp(_activity, 12), 0, 0);
+        blurText.SetTextIsSelectable(true);
+        Add(blurText);
         presenter.Changed -= OnDiagnosticChanged;
         presenter.Changed += OnDiagnosticChanged;
         presenter.CrosshairChanged -= OnDiagnosticChanged;
@@ -665,22 +665,18 @@ internal sealed class AndroidDiagnosticGridView : View
             using var clip = new Path();
             clip.AddRoundRect(content, innerRadius, innerRadius, Path.Direction.Cw!);
             canvas.ClipPath(clip);
-            var background = BitmapFor(tile.Background);
-            if (background != null)
-                DrawImage(canvas, background, diagRect, (float)DesignTokens.AnalysisBackgroundAlpha, true);
             var source = BitmapFor(tile.Source);
             if (source != null)
             {
                 bool smooth = ReferenceEquals(tile, _presenter.ThumbnailTile);
                 DrawImage(canvas, source, diagRect, 1f, smooth);
             }
-            else if (tile.ShakeField == null && !string.IsNullOrEmpty(tile.Placeholder))
+            else if (!string.IsNullOrEmpty(tile.Placeholder))
             {
                 float maxWidth = Math.Max(0f, content.Width() - (float)(PlaceholderInset * 2 * density));
                 AndroidUiTheme.DrawCentered(canvas, tile.Placeholder, _placeholder, content.CenterX(),
                     AndroidUiTheme.GlyphBaseline(_placeholder, content.CenterY()), maxWidth);
             }
-            AndroidAnalysisPanel.DrawShakeField(canvas, tile.ShakeField, diagRect, density);
             if (_presenter.CrosshairU is { } u && _presenter.CrosshairV is { } v)
                 AndroidAnalysisPanel.DrawCrosshair(canvas, diagRect, u, v, density, _crosshair);
             canvas.Restore();

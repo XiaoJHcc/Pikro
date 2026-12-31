@@ -1,10 +1,9 @@
-using Microsoft.Extensions.Logging;
-using PhotoViewer.Core.Diagnostics;
 using System;
-using System.Buffers.Binary;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
 using PhotoViewer.Core.Database;
+using PhotoViewer.Core.Diagnostics;
 using PhotoViewer.Core.Exif;
 using PhotoViewer.Core.Identity;
 using PhotoViewer.Core.Library;
@@ -12,21 +11,16 @@ using PhotoViewer.Core.Library;
 namespace PhotoViewer.Core.AI;
 
 /// <summary>
-/// 分析栏只读门面:从 <see cref="ImageFile"/> 出发计算指纹,AI 版并行读 photo_patches + photos.cv_grid,
-/// 标准版只读 photos.cv_grid;返回反序列化后的 patch token（AI）与 <see cref="CvGridResult"/>(含 CV 实际解码尺寸)。
-///
-/// 抽自诊断页的只读缓存读取路径,差别在于:
-/// 仅做读库,不触发任何解码 / ONNX 推理 / CV 重算 — 缺失即为缺失,由调用方决定如何呈现(显示"未提取"占位)。
-///
-/// 切分两步:<see cref="ComputeFingerprintAsync"/> 同步算指纹给 <see cref="AnalysisResultCache"/> 命中检查用,
-/// <see cref="ReadByFingerprintAsync"/> 给 cache miss 时的实际读库路径用。
+/// 分析栏只读门面：从 <see cref="ImageFile"/> 出发计算指纹，AI 版并行读 <c>photo_patches</c> + <c>photo_blur</c>，
+/// 标准版只读 <c>photo_blur</c>；返回反序列化后的视觉 patch token（AI）与 <see cref="BlurAnalysisResult"/>。
+/// 仅做读库，不触发任何解码、推理或模糊计算——缺失即为缺失，由调用方呈现「未提取」占位。
 /// </summary>
 public static class AnalysisDataReader
 {
     private static readonly ILogger Log = AppLog.For(typeof(AnalysisDataReader));
 
     /// <summary>
-    /// 已成功读到的部分缓存。任一字段可能为 null,代表对应数据不在库或 schema 不匹配。
+    /// 已成功读到的部分缓存。任一字段可能为 null，代表对应数据不在库或引擎/模型不匹配。
     /// </summary>
     public sealed class Result
     {
@@ -42,22 +36,38 @@ public static class AnalysisDataReader
         /// <summary>每个 patch token 的特征维度；无 patch 时为 0。</summary>
         public int PatchFeatureDim { get; init; }
 
-        /// <summary>CV v5 七标量结果,null 表示未入库或版本不匹配。</summary>
-        public CvGridResult? Cv { get; init; }
+        /// <summary>版本化 BLR1 模糊/抖动原始分析结果，null 表示未入库或引擎不匹配。</summary>
+        public BlurAnalysisResult? Blur { get; init; }
 
-        /// <summary>显示方向的分析图宽度(像素)；读库取已存 CV 尺寸，现算无 CV 时仍可用于诊断比例。</summary>
-        public int CvImageWidth { get; init; }
+        /// <summary>产出 <see cref="Blur"/> 的引擎标识。</summary>
+        public string? BlurEngineId { get; init; }
 
-        /// <summary>显示方向的分析图高度(像素)；读库取已存 CV 尺寸，现算无 CV 时仍可用于诊断比例。</summary>
-        public int CvImageHeight { get; init; }
+        /// <summary>提取时源图显示朝向宽度（像素）；用于热力图 letterbox 长宽比。</summary>
+        public int ImageWidth { get; init; }
+
+        /// <summary>提取时源图显示朝向高度（像素）；用于热力图 letterbox 长宽比。</summary>
+        public int ImageHeight { get; init; }
+
+        /// <summary>可选 Sony 对焦点归一化提示（现算派生判定时加权主体区域，不入库）。</summary>
+        public BlurFocusHint? FocusHint { get; init; }
 
         /// <summary>所有数据都缺失。</summary>
-        public bool IsEmpty => Patches == null && Cv == null;
+        public bool IsEmpty => Patches == null && Blur == null;
+    }
+
+    /// <summary>从已加载的 <see cref="ExifData"/> 提取归一化 Sony 对焦点提示（无效或缺失返回 null）。</summary>
+    public static BlurFocusHint? ExtractFocusHint(ExifData? exif)
+    {
+        if (exif?.SonyFocusPosition is not { } pos || pos.ImageWidth <= 0 || pos.ImageHeight <= 0)
+            return null;
+        return new BlurFocusHint(
+            Math.Clamp(pos.FocusX / (double)pos.ImageWidth, 0.0, 1.0),
+            Math.Clamp(pos.FocusY / (double)pos.ImageHeight, 0.0, 1.0));
     }
 
     /// <summary>
-    /// 计算指纹:依赖 EXIF + 修改时间;无法取到稳定时间戳时返回 null。
-    /// 与 <see cref="DinoFeatureCache"/> 内部使用的指纹算法一致(同次曝光的 RAW/HEIF/JPG 共享指纹)。
+    /// 计算指纹：依赖 EXIF + 修改时间；无法取到稳定时间戳时返回 null。
+    /// 与 <see cref="DinoFeatureCache"/> 内部使用的指纹算法一致（同次曝光的 RAW/HEIF/JPG 共享指纹）。
     /// </summary>
     public static async Task<string?> ComputeFingerprintAsync(ImageFile file, CancellationToken ct)
     {
@@ -71,24 +81,28 @@ public static class AnalysisDataReader
     }
 
     /// <summary>
-    /// 给定指纹,并行读 photo_patches + photos.cv_grid 并反序列化。
+    /// 给定指纹，按当前活跃模型与活跃模糊引擎并行读 <c>photo_patches</c> + <c>photo_blur</c> 并反序列化。
     /// </summary>
-    public static async Task<Result> ReadByFingerprintAsync(string fingerprint, CancellationToken ct)
+    public static async Task<Result> ReadByFingerprintAsync(
+        string fingerprint,
+        CancellationToken ct,
+        BlurFocusHint? focusHint = null)
     {
         try
         {
             ct.ThrowIfCancellationRequested();
+            string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
             float[]? patches = null;
             int patchW = 0;
             int patchH = 0;
             int patchDim = 0;
 #if PHOTOVIEWER_DINO
             var spec = VisionModelRegistry.ActiveSpec;
-            var cvTask = PhotoDatabase.ReadCvGridAsync(fingerprint);
+            var blurTask = PhotoDatabase.ReadBlurAsync(fingerprint, engineId);
             if (spec.HasPatches)
             {
                 var patchTask = PhotoDatabase.ReadPatchesAsync(fingerprint, spec.ModelId);
-                await Task.WhenAll(patchTask, cvTask).ConfigureAwait(false);
+                await Task.WhenAll(patchTask, blurTask).ConfigureAwait(false);
                 if (patchTask.Result is byte[] pBlob)
                 {
                     patches = spec.DecodePatches(pBlob);
@@ -102,22 +116,25 @@ public static class AnalysisDataReader
             }
             else
             {
-                await cvTask.ConfigureAwait(false);
+                await blurTask.ConfigureAwait(false);
             }
-            var cvRecord = cvTask.Result;
+            var blurRecord = blurTask.Result;
 #else
-            var cvRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint).ConfigureAwait(false);
+            var blurRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId).ConfigureAwait(false);
 #endif
-            CvGridResult? cv = null;
-            int cvW = 0, cvH = 0;
-            if (cvRecord is { Blob: var cvBlob, Spec: var cvSpec, ImageWidth: var w, ImageHeight: var h }
-                && cvSpec == CvGridResult.CurrentVersion)
+            BlurAnalysisResult? blur = null;
+            int imgW = 0;
+            int imgH = 0;
+            string? resolvedEngine = null;
+            if (blurRecord is { Blob: var blurBlob, EngineId: var recEngine, ImageWidth: var w, ImageHeight: var h }
+                && string.Equals(recEngine, engineId, StringComparison.Ordinal))
             {
-                cv = CvGridResult.Decode(cvBlob, cvSpec);
-                if (cv != null)
+                blur = BlurAnalysisResult.Decode(blurBlob);
+                if (blur != null)
                 {
-                    cvW = w;
-                    cvH = h;
+                    imgW = w;
+                    imgH = h;
+                    resolvedEngine = recEngine;
                 }
             }
 
@@ -127,9 +144,11 @@ public static class AnalysisDataReader
                 PatchGridWidth = patchW,
                 PatchGridHeight = patchH,
                 PatchFeatureDim = patchDim,
-                Cv = cv,
-                CvImageWidth = cvW,
-                CvImageHeight = cvH,
+                Blur = blur,
+                BlurEngineId = resolvedEngine,
+                ImageWidth = imgW,
+                ImageHeight = imgH,
+                FocusHint = focusHint,
             };
         }
         catch (OperationCanceledException)
@@ -143,13 +162,11 @@ public static class AnalysisDataReader
         }
     }
 
-    /// <summary>
-    /// 两步合一:计算指纹 → 读库。指纹失败时返回空 <see cref="Result"/>。供仅需读一次的旧路径使用。
-    /// </summary>
+    /// <summary>两步合一：计算指纹 → 读库。指纹失败时返回空 <see cref="Result"/>。</summary>
     public static async Task<Result> TryReadAsync(ImageFile file, CancellationToken ct)
     {
         var fp = await ComputeFingerprintAsync(file, ct).ConfigureAwait(false);
         if (fp == null) return new Result();
-        return await ReadByFingerprintAsync(fp, ct).ConfigureAwait(false);
+        return await ReadByFingerprintAsync(fp, ct, ExtractFocusHint(file.ExifData)).ConfigureAwait(false);
     }
 }

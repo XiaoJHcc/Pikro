@@ -31,12 +31,22 @@ internal static class AnalysisPanelGeometryChecks
         uint borderColor = DesignTokens.ColorAnalysisTileBorder;
         uint backgroundColor = DesignTokens.ColorAnalysisTileBackground;
         double backgroundAlpha = (backgroundColor >> 24) / 255.0;
-        c.True("外描边常态全透明占位、底色为纯黑且透明度取分析背景透明度令牌",
+        c.True("外描边常态全透明占位、底色为纯黑且半透明",
             Near(AnalysisPanelGeometry.TileBorderWidth, DesignTokens.AnalysisTileBorderWidth)
             && (borderColor >> 24) == 0 && (borderColor & 0xFFFFFFu) == 0
             && (backgroundColor & 0xFFFFFFu) == 0
-            && Math.Abs(backgroundAlpha - DesignTokens.AnalysisBackgroundAlpha) <= 0.01,
+            && Math.Abs(backgroundAlpha - 0.30) <= 0.01,
             $"border={AnalysisPanelGeometry.TileBorderWidth}, borderColor=0x{borderColor:X8}, bg=0x{backgroundColor:X8}");
+
+        uint blurSharp = DesignTokens.ColorAnalysisBlurSharp;
+        uint blurDefocus = DesignTokens.ColorAnalysisBlurDefocus;
+        uint blurMotion = DesignTokens.ColorAnalysisBlurMotion;
+        uint blurInvalid = DesignTokens.ColorAnalysisBlurInvalid;
+        c.True("四态模糊热力图配色令牌全部不透明且互不相同",
+            (blurSharp >> 24) == 0xFF && (blurDefocus >> 24) == 0xFF
+            && (blurMotion >> 24) == 0xFF && (blurInvalid >> 24) == 0xFF
+            && new HashSet<uint> { blurSharp, blurDefocus, blurMotion, blurInvalid }.Count == 4,
+            $"sharp=0x{blurSharp:X8}, defocus=0x{blurDefocus:X8}, motion=0x{blurMotion:X8}, invalid=0x{blurInvalid:X8}");
 
         var wideTile = AnalysisPanelGeometry.TileStyle(compact: false);
         var compactTile = AnalysisPanelGeometry.TileStyle(compact: true);

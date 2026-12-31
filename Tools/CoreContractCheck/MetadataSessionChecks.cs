@@ -61,14 +61,15 @@ internal static class MetadataSessionChecks
     private static async Task VerifyEmptyDbShakeShortCircuitAsync(Checks c, string root)
     {
         c.Section("空库抖动判定短路");
-        c.True("隔离库内没有任何 cv_grid", !await PhotoDatabase.HasAnyCvGridAsync());
+        string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
+        c.True("隔离库内没有任何 photo_blur 记录", !await PhotoDatabase.HasAnyBlurAsync(engineId));
 
         var counting = new CountingFileRef(new LocalFileRef(Path.Combine("Fixtures", "jpeg", "color-srgb.jpg")));
         var image = new ImageFile(counting) { IsShake = true };
 
         await ShakeFlagService.EvaluateAsync([image]);
 
-        c.True("空库判定后 cv_grid 仍为空", !await PhotoDatabase.HasAnyCvGridAsync());
+        c.True("空库判定后 photo_blur 仍为空", !await PhotoDatabase.HasAnyBlurAsync(engineId));
         c.Equal("空库短路完全不打开照片", 0, counting.OpenCount);
         c.True("空库时仍清理旧抖动徽标", image.IsShake == null);
     }

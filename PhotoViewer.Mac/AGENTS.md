@@ -44,7 +44,7 @@ macOS 头工程属 **B4 层** AppKit + Metal 原生壳，双版本 `PhotoViewerE
 | [Native/MacSymbols.cs](Native/MacSymbols.cs) / [Native/MacInput.cs](Native/MacInput.cs) | SF Symbol 生命周期/着色；`NSEvent` → 共享手势映射的宿主入口。 |
 | [Native/MacAnalysisHost.cs](Native/MacAnalysisHost.cs) | 把分析栏可见性、即时计算与展示位图上报共享 `ViewModels/Analysis/AnalysisPresenter`。 |
 | [Native/MacAnalysisPanel.cs](Native/MacAnalysisPanel.cs) / [Native/MacDetailPreview.cs](Native/MacDetailPreview.cs) | 分析栏瓦片排布与细节预览：共享几何、物理倍率裁剪、hover 绿框。 |
-| [Native/MacDiagnosticTile.cs](Native/MacDiagnosticTile.cs) / [Native/MacShakeFieldView.cs](Native/MacShakeFieldView.cs) | 诊断瓦片外观与准星命中；抖动矢量场定长线段绘制。 |
+| [Native/MacDiagnosticTile.cs](Native/MacDiagnosticTile.cs) | 诊断瓦片外观与准星命中（全部诊断图经主图最近邻呈现）。 |
 
 ### 工具、设置与工程
 

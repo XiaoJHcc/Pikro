@@ -136,9 +136,31 @@ export function mountAnalysis(host, ctx) {
         return context;
     }
 
+    function unpackTokenRgb(tokenName) {
+        const value = t(tokenName);
+        if (typeof value === "string" && value.startsWith("#")) {
+            const hex = value.slice(1);
+            if (hex.length === 8) {
+                return [parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16), parseInt(hex.slice(6, 8), 16)];
+            }
+            if (hex.length === 6) {
+                return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+            }
+        }
+        return [68, 68, 72];
+    }
+
     function drawGrid(context, rect, size, values, mode) {
         const image = ensureGridImage(size);
         const data = image.data;
+        const blurPalette = mode === "blur"
+            ? [
+                unpackTokenRgb("color.analysis.blur.invalid"),
+                unpackTokenRgb("color.analysis.blur.sharp"),
+                unpackTokenRgb("color.analysis.blur.defocus"),
+                unpackTokenRgb("color.analysis.blur.motion"),
+            ]
+            : null;
         for (let cell = 0; cell < size * size; cell++) {
             if (mode === "pca") {
                 const offset = cell * 3;
@@ -147,6 +169,11 @@ export function mountAnalysis(host, ctx) {
                 rgb[2] = clamp(values[offset + 2] ?? 0, 0, 1) * 255;
             } else if (mode === "sharpness") {
                 sampleStops(HEAT_STOPS, values[cell] ?? 0, rgb);
+            } else if (mode === "blur") {
+                const color = blurPalette[values[cell] ?? 0] ?? blurPalette[0];
+                rgb[0] = color[0];
+                rgb[1] = color[1];
+                rgb[2] = color[2];
             } else {
                 sampleStops(COSINE_STOPS, ((values[cell] ?? 0) + 1) / 2, rgb);
             }
@@ -161,58 +188,6 @@ export function mountAnalysis(host, ctx) {
         context.imageSmoothingEnabled = false;
         context.drawImage(gridCanvas, rect.x, rect.y, rect.w, rect.h);
         context.imageSmoothingEnabled = true;
-    }
-
-    function drawThumbnail(context, rect, surface, photo, alpha) {
-        if (!surface || !photo) return;
-        const width = Math.max(1, surface.width);
-        const height = Math.max(1, surface.height);
-        const code = orientationCode(photo.orientation);
-        const displayW = code >= 5 ? height : width;
-        const displayH = code >= 5 ? width : height;
-        const m = ORIENTATION_MATRIX[code - 1];
-        context.save();
-        context.globalAlpha = alpha;
-        context.translate(rect.x, rect.y);
-        context.scale(rect.w / displayW, rect.h / displayH);
-        context.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
-        context.drawImage(surface, 0, 0);
-        context.restore();
-    }
-
-    function drawShake(context, rect, features, surface, photo) {
-        const size = Math.max(1, Math.round(features.patchGrid ?? GRID));
-        // ANALYSIS-02：原图缩略图按 analysis.background.alpha 压暗作底，矢量线画在其上。
-        drawThumbnail(context, rect, surface, photo, t("analysis.background.alpha"));
-        const shake = features.shake;
-        if (!shake || !shake.dx || !shake.dy) return;
-        const cellW = rect.w / size;
-        const cellH = rect.h / size;
-        const arm = Math.min(cellW, cellH) * 0.9;
-        context.save();
-        context.beginPath();
-        context.rect(rect.x, rect.y, rect.w, rect.h);
-        context.clip();
-        context.lineWidth = Math.max(1, Math.min(cellW, cellH) * 0.12);
-        context.lineCap = "round";
-        for (let gy = 0; gy < size; gy++) {
-            for (let gx = 0; gx < size; gx++) {
-                const cell = gy * size + gx;
-                if (shake.mask && !shake.mask[cell]) continue;
-                const dx = shake.dx[cell] ?? 0;
-                const dy = shake.dy[cell] ?? 0;
-                const length = Math.hypot(dx, dy);
-                if (!(length > 0.001)) continue;
-                const x = rect.x + (gx + 0.5) * cellW;
-                const y = rect.y + (gy + 0.5) * cellH;
-                context.strokeStyle = `hsl(${Math.round(120 * (1 - Math.min(1, length)))}, 90%, 55%)`;
-                context.beginPath();
-                context.moveTo(x, y);
-                context.lineTo(x + dx * arm, y + dy * arm);
-                context.stroke();
-            }
-        }
-        context.restore();
     }
 
     function drawCrosshair(context, rect, cross) {
@@ -341,7 +316,7 @@ export function mountAnalysis(host, ctx) {
         else if (tile.kind === "sharpness") drawGrid(context, rect, size, features.sharpness, "sharpness");
         else if (tile.kind === "cosine") {
             if (analysis.cosine) drawGrid(context, rect, size, analysis.cosine, "cosine");
-        } else drawShake(context, rect, features, session.photoId === photo.id ? session.surface : null, photo);
+        } else if (features.shake) drawGrid(context, rect, size, features.shake, "blur");
         if (cross) drawCrosshair(context, rect, cross);
     }
 
