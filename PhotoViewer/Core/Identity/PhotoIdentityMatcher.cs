@@ -45,6 +45,17 @@ public static class PhotoIdentityMatcher
     public static PhotoIdentityProbe Enrich(PhotoIdentityProbe stored, PhotoIdentityProbe incoming)
         => PhotoIdentityProbe.Enrich(stored, incoming);
 
+    /// <summary>
+    /// 两组确定性身份事实是否明确互斥（同组共用资产或共享侧车前的身份一致性校验）。
+    /// 仅当双方同一事实均有值时比较，任一侧缺失不构成冲突。
+    /// </summary>
+    public static bool HasConflictingIdentityFacts(PhotoIdentityProbe left, PhotoIdentityProbe right)
+    {
+        ArgumentNullException.ThrowIfNull(left);
+        ArgumentNullException.ThrowIfNull(right);
+        return HasIdentityFactConflict(left, right);
+    }
+
     /// <summary>按 L1 → L2 → L3 顺序匹配；L4 条件不满足时返回
     /// <see cref="PhotoIdentityMatchKind.Unidentifiable"/>。</summary>
     public static PhotoIdentityMatch Match(
@@ -100,6 +111,8 @@ public static class PhotoIdentityMatcher
 
     private static bool IsUniqueMatch(PhotoIdentityProbe probe, PhotoIdentityProbe candidate)
     {
+        if (HasIdentityFactConflict(probe, candidate)) return false;
+
         if (PhotoIdentityText.HasNonZeroIdentifier(probe.PtpUmid) &&
             PhotoIdentityText.HasNonZeroIdentifier(candidate.PtpUmid) &&
             string.Equals(probe.PtpUmid, candidate.PtpUmid, StringComparison.Ordinal))
@@ -123,6 +136,37 @@ public static class PhotoIdentityMatcher
             candidate.ShutterCount is { } candidateCount &&
             probe.ShutterCount == candidateCount;
     }
+
+    /// <summary>
+    /// 双方均有明确身份事实时，任一事实不一致都拒绝 L1 命中：
+    /// 不同拍摄墙钟、不同非零唯一标识、不同正快门计数或不同机身序列号。
+    /// </summary>
+    private static bool HasIdentityFactConflict(PhotoIdentityProbe probe, PhotoIdentityProbe candidate)
+    {
+        if (probe.CaptureWallTime is not null &&
+            candidate.CaptureWallTime is not null &&
+            !SameWallTime(probe.CaptureWallTime, candidate.CaptureWallTime))
+        {
+            return true;
+        }
+
+        if (HasConflictingIdentifier(probe.PtpUmid, candidate.PtpUmid)) return true;
+        if (HasConflictingIdentifier(probe.ImageUniqueId, candidate.ImageUniqueId)) return true;
+
+        if (probe.ShutterCount is > 0 &&
+            candidate.ShutterCount is > 0 &&
+            probe.ShutterCount != candidate.ShutterCount)
+        {
+            return true;
+        }
+
+        return HasConflictingIdentifier(probe.CameraSerial, candidate.CameraSerial);
+    }
+
+    private static bool HasConflictingIdentifier(string? left, string? right)
+        => PhotoIdentityText.HasNonZeroIdentifier(left) &&
+           PhotoIdentityText.HasNonZeroIdentifier(right) &&
+           !string.Equals(left, right, StringComparison.Ordinal);
 
     private static bool IsFullSignatureMatch(PhotoIdentityProbe probe, PhotoIdentityCandidate candidate)
     {

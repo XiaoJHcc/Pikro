@@ -803,17 +803,17 @@ internal static class MetadataSessionChecks
         c.Equal("无星级包含缺失与 0 星", 2, projection.RatingCounts["None"]);
         c.Equal("一星只计代表文件", 0, projection.RatingCounts["Eq1"]);
         c.Equal("二星", 0, projection.RatingCounts["Eq2"]);
-        c.Equal("三星", 1, projection.RatingCounts["Eq3"]);
-        c.Equal("四星", 0, projection.RatingCounts["Eq4"]);
+        c.Equal("三星", 0, projection.RatingCounts["Eq3"]);
+        c.Equal("四星", 1, projection.RatingCounts["Eq4"]);
         c.Equal("五星", 1, projection.RatingCounts["Eq5"]);
         c.Equal("已拒绝", 1, projection.RatingCounts["Rejected"]);
         c.Equal("冲突独立计数", 1, projection.RatingCounts["Conflict"]);
         c.True("冲突与数字档允许重叠",
-            projection.RatingCounts["Eq3"] == 1 && projection.RatingCounts["Conflict"] == 1);
+            projection.RatingCounts["Eq4"] == 1 && projection.RatingCounts["Conflict"] == 1);
 
         var retained = PhotoListProjection.Project(
-            all, settings, ["Eq3"], retainedFile: zero);
-        c.Equal("暂留项不改变条件计数", 1, retained.RatingCounts["Eq3"]);
+            all, settings, ["Eq4"], retainedFile: zero);
+        c.Equal("暂留项不改变条件计数", 1, retained.RatingCounts["Eq4"]);
         c.Equal("暂留项不增加全部计数", 5, retained.RatingCounts[PhotoListProjection.AllRatings]);
         c.True("暂留项仍进入显示列表", retained.Items.Contains(zero));
 

@@ -1,5 +1,7 @@
+using System.Collections.Immutable;
 using PhotoViewer.Core.Exif;
 using PhotoViewer.Core.Library;
+using PhotoViewer.Core.Settings;
 using PhotoViewer.Core.Storage;
 
 namespace PhotoViewer.Core.Rating;
@@ -53,6 +55,11 @@ public interface IRatingSettings
     bool DatabaseEnabled { get; }
 
     Settings.RatingDatabaseWriteMode DatabaseWriteMode { get; }
+
+    ImmutableArray<RatingSourceSetting> RatingSources =>
+        RatingPolicySources.DeriveLegacyRatingSources(DatabaseEnabled, DatabaseWriteMode);
+
+    bool AutoCreateXmpSidecar => false;
 }
 
 /// <summary>

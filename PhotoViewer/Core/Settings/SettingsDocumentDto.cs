@@ -19,6 +19,10 @@ internal sealed class SettingsDocumentDto
 
     public bool? SafeSetRating { get; set; }
 
+    public List<RatingSourceDto>? RatingSources { get; set; }
+
+    public bool? AutoCreateXmpSidecar { get; set; }
+
     public bool? EnableRatingDatabase { get; set; }
 
     public string? RatingDatabaseWriteMode { get; set; }
@@ -60,6 +64,13 @@ internal sealed class FileFormatDto
 }
 
 internal sealed class ExifFieldDto
+{
+    public string? Id { get; set; }
+
+    public bool? IsEnabled { get; set; }
+}
+
+internal sealed class RatingSourceDto
 {
     public string? Id { get; set; }
 

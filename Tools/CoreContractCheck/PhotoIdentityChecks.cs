@@ -34,7 +34,7 @@ internal static class PhotoIdentityChecks
 
         VerifyProbeFields(c, rawAReading, rawBReading, jpegReading, heifReading);
         await VerifySingleOpenAsync(c);
-        VerifyUniqueMatches(c, rawAReading);
+        VerifyUniqueMatches(c, rawAReading, rawBReading);
         VerifyFullSignatureMatches(c, rawAReading);
         VerifyRenamedMatches(c, rawAReading);
         VerifyUnidentifiable(c, rawAReading, jpegReading, heifReading);
@@ -79,6 +79,8 @@ internal static class PhotoIdentityChecks
             fingerprint.All(char.IsAsciiHexDigitLower));
         c.True("两张 ARW 的拍摄时间不同", rawA.CaptureWallTime != rawB.CaptureWallTime);
         c.Equal("第二张 ARW 亚秒", "579", rawB.Identity.CaptureSubSec);
+        c.Equal("ARW 机身快门计数", (long?)32714, rawA.Identity.ShutterCount);
+        c.Equal("第二张 ARW 机身快门计数", (long?)32720, rawB.Identity.ShutterCount);
 
         c.True("JPEG 无 EXIF 拍摄时间", jpeg.CaptureWallTime is null);
         c.True("JPEG 探针不以外界修改时间顶替墙钟", jpeg.Identity.CaptureWallTime is null);
@@ -106,7 +108,10 @@ internal static class PhotoIdentityChecks
         c.Equal("一次读取同时返回内嵌评分", 0, reading!.Value.Embedded.NumericValue);
     }
 
-    private static void VerifyUniqueMatches(Checks c, PhotoIdentityProbeResult rawA)
+    private static void VerifyUniqueMatches(
+        Checks c,
+        PhotoIdentityProbeResult rawA,
+        PhotoIdentityProbeResult rawB)
     {
         c.Section("L1：强唯一键");
         const string umid = "00112233445566778899aabbccddeeff";
@@ -176,6 +181,96 @@ internal static class PhotoIdentityChecks
                 noWallClock, [new PhotoIdentityCandidate("asset-umid", umidStored)]).Kind);
 
         c.True("真实 ARW 无 L1 强键", !rawA.Identity.HasStrongUniqueKey);
+
+        c.Section("L1：事实冲突拒绝");
+        var wallA = new DateTime(2026, 8, 3, 22, 42, 35, DateTimeKind.Unspecified);
+        var wallB = new DateTime(2026, 8, 3, 22, 42, 45, DateTimeKind.Unspecified);
+
+        var wallConflictProbe = new PhotoIdentityProbe(
+            captureWallTime: wallA,
+            originalStem: "same-name",
+            cameraModel: "TEST-MODEL",
+            cameraSerial: "S01-1234567",
+            shutterCount: 8421);
+        var wallConflictCandidate = new PhotoIdentityProbe(
+            captureWallTime: wallB,
+            originalStem: "same-name",
+            cameraModel: "TEST-MODEL",
+            cameraSerial: "S01-1234567",
+            shutterCount: 8421);
+        c.Equal("同序列号 + 同快门但拍摄墙钟不同拒绝 L1",
+            PhotoIdentityMatchKind.NoMatch,
+            PhotoIdentityMatcher.Match(
+                wallConflictProbe,
+                [new PhotoIdentityCandidate("asset-wall-conflict", wallConflictCandidate)]).Kind);
+
+        var uidConflictProbe = new PhotoIdentityProbe(
+            cameraSerial: "S01-1234567",
+            imageUniqueId: "aaaa000000000001",
+            shutterCount: 8421);
+        var uidConflictCandidate = new PhotoIdentityProbe(
+            cameraSerial: "S01-1234567",
+            imageUniqueId: "bbbb000000000002",
+            shutterCount: 8421);
+        c.Equal("同序列号 + 同快门但 ImageUniqueID 冲突拒绝 L1",
+            PhotoIdentityMatchKind.NoMatch,
+            PhotoIdentityMatcher.Match(
+                uidConflictProbe,
+                [new PhotoIdentityCandidate("asset-uid-conflict", uidConflictCandidate)]).Kind);
+
+        var umidWallProbe = new PhotoIdentityProbe(
+            ptpUmid: umid,
+            captureWallTime: wallA,
+            originalStem: "same-name",
+            cameraModel: "TEST-MODEL");
+        var umidWallCandidate = new PhotoIdentityProbe(
+            ptpUmid: umid,
+            captureWallTime: wallB,
+            originalStem: "same-name",
+            cameraModel: "TEST-MODEL");
+        c.Equal("同 UMID 但拍摄墙钟不同拒绝 L1",
+            PhotoIdentityMatchKind.NoMatch,
+            PhotoIdentityMatcher.Match(
+                umidWallProbe,
+                [new PhotoIdentityCandidate("asset-umid-wall", umidWallCandidate)]).Kind);
+
+        var shutterConflictProbe = new PhotoIdentityProbe(
+            cameraSerial: "S01-1234567",
+            imageUniqueId: "abcdef0123456789",
+            shutterCount: 8421);
+        var shutterConflictCandidate = new PhotoIdentityProbe(
+            cameraSerial: "S01-1234567",
+            imageUniqueId: "abcdef0123456789",
+            shutterCount: 8422);
+        c.Equal("同序列号 + 同 ImageUniqueID 但正快门计数冲突拒绝 L1",
+            PhotoIdentityMatchKind.NoMatch,
+            PhotoIdentityMatcher.Match(
+                shutterConflictProbe,
+                [new PhotoIdentityCandidate("asset-shutter-conflict", shutterConflictCandidate)]).Kind);
+
+        var serialConflictProbe = new PhotoIdentityProbe(
+            ptpUmid: umid,
+            cameraSerial: "S01-1234567");
+        var serialConflictCandidate = new PhotoIdentityProbe(
+            ptpUmid: umid,
+            cameraSerial: "S01-7654321");
+        c.Equal("同 UMID 但机身序列号冲突拒绝 L1",
+            PhotoIdentityMatchKind.NoMatch,
+            PhotoIdentityMatcher.Match(
+                serialConflictProbe,
+                [new PhotoIdentityCandidate("asset-serial-conflict", serialConflictCandidate)]).Kind);
+
+        c.True("真实 ARW 两张快门计数不同",
+            rawA.Identity.ShutterCount != rawB.Identity.ShutterCount &&
+            rawA.Identity.ShutterCount > 0 &&
+            rawB.Identity.ShutterCount > 0);
+        var rawASameBody = rawA.Identity with { CameraSerial = "S01-1234567" };
+        var rawBSameBody = rawB.Identity with { CameraSerial = "S01-1234567" };
+        c.Equal("真实 ARW 同机身不同快门数绝不归并",
+            PhotoIdentityMatchKind.NoMatch,
+            PhotoIdentityMatcher.Match(
+                rawBSameBody,
+                [new PhotoIdentityCandidate("asset-raw-a", rawASameBody)]).Kind);
     }
 
     private static void VerifyFullSignatureMatches(Checks c, PhotoIdentityProbeResult rawA)

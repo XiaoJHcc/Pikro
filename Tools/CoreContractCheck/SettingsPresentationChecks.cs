@@ -34,6 +34,7 @@ internal static class SettingsPresentationChecks
         {
             RunMappingChecks(c);
             RunLayoutModeOptionChecks(c);
+            RunRatingSourceViewModelChecks(c);
             RunPresentationChecks(c);
             RunPeriodicProbeCheck(c);
             RunMainViewModelChecks(c);
@@ -58,6 +59,12 @@ internal static class SettingsPresentationChecks
             SettingsViewModel.GetPresentationImpact(nameof(SettingsViewModel.ShowZoomIndicator)));
         c.Equal("星级映射", SettingsChangeImpact.Rating,
             SettingsViewModel.GetPresentationImpact(nameof(SettingsViewModel.ShowRating)));
+        c.Equal("星级来源映射到星级与文件投影",
+            SettingsChangeImpact.Rating | SettingsChangeImpact.FileProjection,
+            SettingsViewModel.GetPresentationImpact(nameof(SettingsViewModel.RatingSources)));
+        c.Equal("自动新建 XMP 映射到星级与文件投影",
+            SettingsChangeImpact.Rating | SettingsChangeImpact.FileProjection,
+            SettingsViewModel.GetPresentationImpact(nameof(SettingsViewModel.AutoCreateXmpSidecar)));
         c.Equal("星级数据库开关映射到星级与文件投影",
             SettingsChangeImpact.Rating | SettingsChangeImpact.FileProjection,
             SettingsViewModel.GetPresentationImpact(nameof(SettingsViewModel.EnableRatingDatabase)));
@@ -152,6 +159,63 @@ internal static class SettingsPresentationChecks
         }
     }
 
+    private static void RunRatingSourceViewModelChecks(Checks c)
+    {
+        c.Section("设置页星级来源视图模型");
+        var defaultOrder = new[]
+        {
+            RatingSourceIds.Sidecar,
+            RatingSourceIds.Raw,
+            RatingSourceIds.Standard,
+            RatingSourceIds.Database,
+        };
+        using var settings = new SettingsViewModel();
+        c.True("默认来源表顺序与勾选",
+            settings.RatingSources.Select(item => item.Id).SequenceEqual(defaultOrder)
+                && settings.RatingSources.All(item => item.IsEnabled));
+        c.True("仅常规行显示信息入口",
+            settings.RatingSources.All(item =>
+                item.HasInfoButton == (item.Id == RatingSourceIds.Standard)));
+        c.True("默认自动新建 XMP 开启且可编辑",
+            settings.AutoCreateXmpSidecar && settings.CanEditAutoCreateXmpSidecar);
+
+        var sidecar = settings.RatingSources.First(item => item.Id == RatingSourceIds.Sidecar);
+        sidecar.IsEnabled = false;
+        c.True("取消外置 XMP 禁用自动新建开关并保留配置",
+            !settings.CanEditAutoCreateXmpSidecar
+                && settings.AutoCreateXmpSidecar
+                && !settings.CreateSnapshot().IsAutoCreateXmpEffective);
+        settings.AutoCreateXmpSidecar = false;
+        sidecar.IsEnabled = true;
+        c.True("重新勾选外置 XMP 恢复可编辑且保留已存配置",
+            settings.CanEditAutoCreateXmpSidecar
+                && !settings.CreateSnapshot().AutoCreateXmpSidecar);
+        settings.AutoCreateXmpSidecar = true;
+
+        settings.MoveRatingSource(0, 3);
+        var expectedAfterMove = new[]
+        {
+            RatingSourceIds.Raw,
+            RatingSourceIds.Standard,
+            RatingSourceIds.Database,
+            RatingSourceIds.Sidecar,
+        };
+        var reordered = settings.CreateSnapshot();
+        c.True("拖拽排序写入业务快照",
+            reordered.RatingSources.Select(item => item.Id).SequenceEqual(expectedAfterMove),
+            string.Join(",", reordered.RatingSources.Select(item => item.Id)));
+
+        settings.RatingSources[0].IsEnabled = false;
+        c.True("勾选修改写入业务快照",
+            !settings.CreateSnapshot().IsRatingSourceEnabled(RatingSourceIds.Raw));
+
+        var snapshot = settings.CreateSnapshot();
+        settings.ApplySnapshot(snapshot);
+        c.True("ApplySnapshot 回填来源顺序与勾选",
+            settings.RatingSources.Select(item => item.Id).SequenceEqual(expectedAfterMove)
+                && settings.CreateSnapshot().RatingSources.SequenceEqual(snapshot.RatingSources));
+    }
+
     private static void RunPresentationChecks(Checks c)
     {
         using var settings = new SettingsViewModel();
@@ -162,6 +226,22 @@ internal static class SettingsPresentationChecks
 
         settings.ShowRating = !settings.ShowRating;
         Single(c, "评分可见性发布 Rating", recorder, SettingsChangeImpact.Rating);
+
+        settings.AutoCreateXmpSidecar = !settings.AutoCreateXmpSidecar;
+        Single(c, "自动新建 XMP 发布星级与文件投影", recorder,
+            SettingsChangeImpact.Rating | SettingsChangeImpact.FileProjection);
+
+        settings.RatingSources.First(item => item.Id == RatingSourceIds.Sidecar).IsEnabled = false;
+        Single(c, "星级来源启停发布星级与文件投影", recorder,
+            SettingsChangeImpact.Rating | SettingsChangeImpact.FileProjection);
+
+        settings.RatingSources.First(item => item.Id == RatingSourceIds.Sidecar).IsEnabled = true;
+        Single(c, "星级来源恢复启停发布星级与文件投影", recorder,
+            SettingsChangeImpact.Rating | SettingsChangeImpact.FileProjection);
+
+        settings.MoveRatingSource(0, 1);
+        Single(c, "星级来源排序只发一次星级与文件投影", recorder,
+            SettingsChangeImpact.Rating | SettingsChangeImpact.FileProjection);
 
         settings.LayoutMode = settings.LayoutMode == LayoutMode.Col ? LayoutMode.Row : LayoutMode.Col;
         Single(c, "布局模式发布 Layout", recorder, SettingsChangeImpact.Layout);
@@ -330,6 +410,20 @@ internal static class SettingsPresentationChecks
         recorder.Reset();
         settings.ApplySnapshot(navigationOnly with { ShowNavigationButtons = !navigationOnly.ShowNavigationButtons });
         Single(c, "仅上下张开关变更精确 Layout", recorder, SettingsChangeImpact.Layout);
+
+        var ratingSourceOnly = settings.CreateSnapshot();
+        recorder.Reset();
+        settings.ApplySnapshot(ratingSourceOnly with
+        {
+            RatingSources = ratingSourceOnly.RatingSources.SetItem(
+                0,
+                ratingSourceOnly.RatingSources[0] with
+                {
+                    IsEnabled = !ratingSourceOnly.RatingSources[0].IsEnabled,
+                }),
+        });
+        Single(c, "仅星级来源变更精确星级与文件投影", recorder,
+            SettingsChangeImpact.Rating | SettingsChangeImpact.FileProjection);
 
         var hotkeyOnly = settings.CreateSnapshot();
         recorder.Reset();

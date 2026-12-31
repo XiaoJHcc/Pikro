@@ -28,7 +28,7 @@ public sealed partial class PhotoRatingCoordinator
     /// 解析组内有效身份并写入 <c>library.db</c>：无资产时创建，身份歧义/不可识别时不落库。
     /// 成功返回数据库来源快照；失败返回 null 与可读原因，绝不以 0 星冒充成功。
     /// </summary>
-    private async Task<(XmpRatingSnapshot? Snapshot, string? Reason)> WriteDatabaseRatingAsync(
+    private async Task<(XmpRatingSnapshot? Snapshot, string? Reason, bool Changed)> WriteDatabaseRatingAsync(
         PhotoGroup group,
         int rating,
         RatingOriginKind origin,
@@ -36,7 +36,7 @@ public sealed partial class PhotoRatingCoordinator
     {
         var (probe, identityReason) = await ResolveGroupIdentityAsync(group, storageToken)
             .ConfigureAwait(false);
-        if (probe is null) return (null, identityReason);
+        if (probe is null) return (null, identityReason, false);
 
         PhotoAssetResolution resolution;
         try
@@ -50,20 +50,21 @@ public sealed partial class PhotoRatingCoordinator
         }
         catch (Exception exception)
         {
-            return (null, StatusMessages.ReasonFor(exception));
+            return (null, StatusMessages.ReasonFor(exception), false);
         }
 
         if (!resolution.HasAsset)
         {
             return (null, resolution.Kind == PhotoIdentityMatchKind.Ambiguous
                 ? Strings.Reason.DatabaseAmbiguousMatch
-                : Strings.Reason.DatabaseMissingPhotoInfo);
+                : Strings.Reason.DatabaseMissingPhotoInfo, false);
         }
 
+        PhotoRatingRecord? current;
         try
         {
-            await PhotoLibraryDatabase
-                .SetRatingAsync(resolution.AssetId!, rating, origin, cancellationToken: storageToken)
+            current = await PhotoLibraryDatabase
+                .GetRatingAsync(resolution.AssetId!, storageToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (storageToken.IsCancellationRequested)
@@ -72,7 +73,29 @@ public sealed partial class PhotoRatingCoordinator
         }
         catch (Exception exception)
         {
-            return (null, StatusMessages.ReasonFor(exception));
+            return (null, StatusMessages.ReasonFor(exception), false);
+        }
+
+        bool alreadyTarget = current is not null && (rating < 0
+            ? current.State == PhotoRatingState.Rejected
+            : current.State == PhotoRatingState.Rated && current.Value == rating);
+        bool changed = !alreadyTarget;
+        if (changed)
+        {
+            try
+            {
+                await PhotoLibraryDatabase
+                    .SetRatingAsync(resolution.AssetId!, rating, origin, cancellationToken: storageToken)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (storageToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                return (null, StatusMessages.ReasonFor(exception), false);
+            }
         }
 
         lock (_databaseRatingGate)
@@ -83,27 +106,20 @@ public sealed partial class PhotoRatingCoordinator
         var snapshot = rating < 0
             ? new XmpRatingSnapshot(XmpRatingState.Rejected, -1, XmpRatingSource.Database)
             : new XmpRatingSnapshot(XmpRatingState.Rated, rating, XmpRatingSource.Database);
-        return (snapshot, null);
+        return (snapshot, null, changed);
     }
 
-    /// <summary>优先复用组内代表或伴侣已加载的身份；缺失时按代表优先顺序以单次头部读取补齐。</summary>
+    /// <summary>
+    /// 优先复用组内代表或伴侣已加载的身份；缺失时按代表优先顺序以单次头部读取补齐。
+    /// 多个成员均有有效身份时核对不互斥：存在明确冲突的确定性拍摄事实则拒绝共用同一资产。
+    /// </summary>
     private static async Task<(PhotoIdentityProbe? Probe, string? Reason)> ResolveGroupIdentityAsync(
         PhotoGroup group,
         CancellationToken storageToken)
     {
-        if (group.Representative.Identity is { HasValidCaptureIdentity: true } representativeIdentity)
-            return (representativeIdentity, null);
-
-        foreach (var member in group.Files)
-        {
-            if (!ReferenceEquals(member, group.Representative) &&
-                member.Identity is { HasValidCaptureIdentity: true } companionIdentity)
-            {
-                return (companionIdentity, null);
-            }
-        }
-
         string? lastError = null;
+        PhotoIdentityProbe? chosen = null;
+        var validIdentities = new List<PhotoIdentityProbe>(group.Files.Count);
         var ordered = new List<ImageFile>(group.Files.Count) { group.Representative };
         foreach (var member in group.Files)
         {
@@ -112,30 +128,75 @@ public sealed partial class PhotoRatingCoordinator
 
         foreach (var member in ordered)
         {
-            try
+            PhotoIdentityProbe? identity = member.Identity is { HasValidCaptureIdentity: true } existing
+                ? existing
+                : null;
+            if (identity is null)
             {
-                var loaded = await ExifLoader
-                    .LoadIdentityProbeAsync(member.File, storageToken)
-                    .ConfigureAwait(false);
-                if (loaded is { } value)
+                try
                 {
-                    member.ApplyIdentityProbe(value.Identity);
-                    if (value.Identity.HasValidCaptureIdentity) return (value.Identity, null);
+                    var loaded = await ExifLoader
+                        .LoadIdentityProbeAsync(member.File, throwOnStorageFailure: true, storageToken)
+                        .ConfigureAwait(false);
+                    if (loaded is { } value)
+                    {
+                        member.ApplyIdentityProbe(value.Identity);
+                        if (value.Identity.HasValidCaptureIdentity) identity = value.Identity;
+                    }
+                }
+                catch (OperationCanceledException) when (storageToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    string reason = StatusMessages.ReasonFor(exception);
+                    if (reason == Strings.Reason.Unknown) reason = Strings.Reason.DatabaseMetadataReadFailed;
+                    lastError ??= reason;
                 }
             }
-            catch (OperationCanceledException) when (storageToken.IsCancellationRequested)
+
+            if (identity is null) continue;
+            foreach (var prior in validIdentities)
             {
-                throw;
+                if (PhotoIdentityMatcher.HasConflictingIdentityFacts(prior, identity))
+                    return (null, Strings.Reason.DatabaseIdentityConflict);
             }
-            catch (Exception exception)
-            {
-                string reason = StatusMessages.ReasonFor(exception);
-                if (reason == Strings.Reason.Unknown) reason = Strings.Reason.DatabaseMetadataReadFailed;
-                lastError ??= reason;
-            }
+
+            validIdentities.Add(identity);
+            chosen ??= identity;
         }
 
+        if (chosen is not null) return (chosen, null);
         return (null, lastError ?? Strings.Reason.DatabaseMissingExifInfo);
+    }
+
+    /// <summary>读取单个文件身份（复用已加载身份）；读取失败返回 null。</summary>
+    private static async Task<PhotoIdentityProbe?> TryLoadFileIdentityAsync(
+        ImageFile file,
+        CancellationToken storageToken)
+    {
+        if (file.Identity is { HasValidCaptureIdentity: true } existing) return existing;
+        try
+        {
+            var loaded = await ExifLoader
+                .LoadIdentityProbeAsync(file.File, throwOnStorageFailure: true, storageToken)
+                .ConfigureAwait(false);
+            if (loaded is { } value)
+            {
+                file.ApplyIdentityProbe(value.Identity);
+                return value.Identity.HasValidCaptureIdentity ? value.Identity : null;
+            }
+        }
+        catch (OperationCanceledException) when (storageToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+        }
+
+        return null;
     }
 
     private static RatingOriginKind ResolveRatingOrigin(PhotoGroup group) =>

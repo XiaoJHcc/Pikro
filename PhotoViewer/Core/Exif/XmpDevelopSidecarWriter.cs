@@ -26,10 +26,41 @@ public sealed class XmpDevelopSidecarWriter
     private static readonly HashSet<string> ProprietaryRawExtensions =
         new(RawFormatCatalog.ProprietaryRawExtensions, StringComparer.OrdinalIgnoreCase);
 
-    public async Task<XmpDevelopSidecarWriteResult> UpdateAsync(
+    public Task<XmpDevelopSidecarWriteResult> UpdateAsync(
         IFileRef sidecar,
         IReadOnlyList<XmpDevelopScalarEdit> edits,
+        CancellationToken cancellationToken = default) =>
+        UpdateCoreAsync(sidecar, edits, baseline: null, rawFileName: null, cancellationToken);
+
+    public Task<XmpDevelopSidecarWriteResult> UpdateAsync(
+        IFileRef sidecar,
+        XmpDevelopBaseline baseline,
+        IReadOnlyList<XmpDevelopScalarEdit> edits,
+        string? rawFileName = null,
+        CancellationToken cancellationToken = default) =>
+        UpdateOrInitializeDevelopAsync(sidecar, baseline, edits, rawFileName, cancellationToken);
+
+    /// <summary>
+    /// 对已有且尚无调色基线的 sidecar（如主屏评分新建的最小纯评分 <c>.xmp</c>）首次保存调色时，
+    /// 以完整确定性 Camera Raw 基线叠加显式增量编辑；已有基线的 sidecar 按普通标量增量合并。
+    /// </summary>
+    public Task<XmpDevelopSidecarWriteResult> UpdateOrInitializeDevelopAsync(
+        IFileRef sidecar,
+        XmpDevelopBaseline baseline,
+        IReadOnlyList<XmpDevelopScalarEdit> edits,
+        string? rawFileName = null,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(baseline);
+        return UpdateCoreAsync(sidecar, edits, baseline, rawFileName, cancellationToken);
+    }
+
+    private async Task<XmpDevelopSidecarWriteResult> UpdateCoreAsync(
+        IFileRef sidecar,
+        IReadOnlyList<XmpDevelopScalarEdit> edits,
+        XmpDevelopBaseline? baseline,
+        string? rawFileName,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sidecar);
         ArgumentNullException.ThrowIfNull(edits);
@@ -53,7 +84,28 @@ public sealed class XmpDevelopSidecarWriter
         var initialRevision = RequireRevision(initialProperties, sidecar.Name);
         byte[] originalBytes = await ReadFullPacketAsync(sidecar, cancellationToken).ConfigureAwait(false);
 
-        var prepared = XmpDevelopEditor.ApplyEdits(originalBytes, edits);
+        bool hasDevelopBaseline = XmpDevelopEditor.HasDevelopBaseline(originalBytes);
+        XmpDevelopPackageResult prepared;
+        Func<byte[], XmpDevelopPackageResult> verifyPacket;
+        if (!hasDevelopBaseline)
+        {
+            if (baseline == null)
+            {
+                throw new StorageException(
+                    StorageError.Unsupported,
+                    "已有 sidecar 缺少调色基线，首次调色保存必须提供完整 Camera Raw 基线");
+            }
+
+            prepared = XmpDevelopEditor.ApplyFirstDevelopBaseline(originalBytes, baseline, edits, rawFileName);
+            verifyPacket = readBack =>
+                XmpDevelopEditor.VerifyFirstDevelopBaseline(originalBytes, readBack, baseline, edits, rawFileName);
+        }
+        else
+        {
+            prepared = XmpDevelopEditor.ApplyEdits(originalBytes, edits);
+            verifyPacket = readBack => XmpDevelopEditor.VerifyEditedPacket(originalBytes, readBack, edits);
+        }
+
         if (!prepared.Succeeded || prepared.Packet == null)
         {
             throw new StorageException(
@@ -89,7 +141,7 @@ public sealed class XmpDevelopSidecarWriter
                     throw new StorageException(StorageError.IoError, $"{sidecar.Name} 写后回读字节与本次写出不一致");
                 }
 
-                var verified = XmpDevelopEditor.VerifyEditedPacket(originalBytes, readBack, edits);
+                var verified = verifyPacket(readBack);
                 if (!verified.Succeeded)
                 {
                     throw new StorageException(

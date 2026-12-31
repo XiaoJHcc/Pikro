@@ -76,7 +76,7 @@ internal static class PhotoGroupChecks
 
         using var settings = new SettingsViewModel();
         settings.SameNameAsOnePhoto = true;
-        var projection = PhotoListProjection.Project([raw, jpg, heif, other], settings, "Eq4");
+        var projection = PhotoListProjection.Project([raw, jpg, heif, other], settings, "Eq2");
         c.Equal("星级筛选保留符合的代表", 1, projection.Items.Count);
         c.Equal("筛选结果同样使用组代表", jpg, projection.Items[0]);
         var conflict = PhotoListProjection.Project([raw, jpg, heif, other], settings, "Conflict");
@@ -179,8 +179,8 @@ internal static class PhotoGroupChecks
         c.Equal("默认格式与同名合并下全部计数", 4, baseProjection.RatingCounts[PhotoListProjection.AllRatings]);
         c.Equal("默认格式与同名合并下 None 计数", 1, baseProjection.RatingCounts["None"]);
         c.Equal("默认格式与同名合并下 Eq1 计数", 0, baseProjection.RatingCounts["Eq1"]);
-        c.Equal("默认格式与同名合并下 Eq2 计数", 0, baseProjection.RatingCounts["Eq2"]);
-        c.Equal("默认格式与同名合并下 Eq3 计数", 1, baseProjection.RatingCounts["Eq3"]);
+        c.Equal("默认格式与同名合并下 Eq2 计数", 1, baseProjection.RatingCounts["Eq2"]);
+        c.Equal("默认格式与同名合并下 Eq3 计数", 0, baseProjection.RatingCounts["Eq3"]);
         c.Equal("默认格式与同名合并下 Eq4 计数", 1, baseProjection.RatingCounts["Eq4"]);
         c.Equal("默认格式与同名合并下 Eq5 计数", 0, baseProjection.RatingCounts["Eq5"]);
         c.Equal("默认格式与同名合并下 Rejected 计数", 1, baseProjection.RatingCounts["Rejected"]);
@@ -444,7 +444,7 @@ internal static class PhotoGroupChecks
         c.True("重开后筛选切换仍复用未变 PhotoGroupMap", ReferenceEquals(groupsBeforeToggle, list.Groups));
 
         var groupsBeforePolicy = list.Groups;
-        main.Settings.EnableRatingDatabase = true;
+        main.Settings.EnableRatingDatabase = !main.Settings.EnableRatingDatabase;
         c.True("星级策略设置变化重建 PhotoGroupMap", !ReferenceEquals(groupsBeforePolicy, list.Groups));
 
         c.Section("同目录刷新新增同名伴侣后来源浮窗自动刷新");

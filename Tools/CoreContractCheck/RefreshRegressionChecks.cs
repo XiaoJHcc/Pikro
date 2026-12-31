@@ -367,7 +367,7 @@ internal static class RefreshRegressionChecks
         var recovered = main.FolderVM.AllFiles.Single();
         c.True("STATE-05 重开成功才恢复操作", !main.FolderVM.IsFolderUnavailable && ReferenceEquals(main.CurrentFile, recovered));
         await recovered.RefreshMetadataAsync();
-        c.True("重新打开可读目录显示真实的评分差异", recovered.Rating == 3 && recovered.HasRatingConflict &&
+        c.True("重新打开可读目录显示真实的评分差异", recovered.Rating == 4 && recovered.HasRatingConflict &&
             recovered.RatingSources.Any(source => source.Source == XmpRatingSource.Sidecar && source.Value == 4));
         c.Equal("重新打开后可以正常写入", RatingWriteOutcome.Applied, await main.SetRatingWithResultAsync(recovered, 5));
         c.True("重连写入后来源已核实一致", !recovered.HasRatingConflict && recovered.RatingSources.All(source => source.Value == 5));

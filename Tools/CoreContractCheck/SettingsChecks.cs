@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Immutable;
 using System.Reactive.Concurrency;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Platform;
@@ -181,22 +182,11 @@ internal static class SettingsChecks
                 $"idle={idle} elapsed={watch.ElapsedMilliseconds}ms");
         }
 
-        // 设置文档忠实往返启用值，产品开放策略独立关闭。
+        // 星级来源与保守 v2 升级契约；身份安全门禁通过后产品已开放星级数据库。
         var ratingDefaults = new AppSettings();
-        var enabledRating = ratingDefaults with
-        {
-            EnableRatingDatabase = true,
-            RatingDatabaseWriteMode = RatingDatabaseWriteMode.DatabaseOnly,
-        };
-        var ratingJson = SettingsDocumentCodec.Serialize(enabledRating);
-        var ratingRoundtrip = SettingsDocumentCodec.Read(ratingJson, ratingDefaults).Settings!;
-        c.True("enableRatingDatabase=true 序列化往返仍为 true",
-            ratingRoundtrip.EnableRatingDatabase
-            && ratingRoundtrip.RatingDatabaseWriteMode == RatingDatabaseWriteMode.DatabaseOnly
-            && SettingsDocumentCodec.Serialize(ratingRoundtrip)
-                .Contains("\"enableRatingDatabase\": true", StringComparison.Ordinal));
-        c.True("产品开放策略关闭星级数据库入口",
-            !FeatureExposurePolicy.IsRatingDatabaseExposed && !FeatureExposurePolicy.IsRatingDatabaseAvailable);
+        RunRatingSourceContractChecks(c, ratingDefaults);
+        c.True("产品开放策略已开放星级数据库入口",
+            FeatureExposurePolicy.IsRatingDatabaseExposed && FeatureExposurePolicy.IsRatingDatabaseAvailable);
 
         // B3 线程封送：仓库在后台线程触发 StateChanged，SettingsViewModel 只经 UI 调度器更新。
         var threadingStore = new MemorySettingsStore(SettingsDocumentCodec.Serialize(ratingDefaults));
@@ -228,6 +218,198 @@ internal static class SettingsChecks
         {
             UiDispatcher.Initialize(new InlineDispatcher());
         }
+    }
+
+    private static void RunRatingSourceContractChecks(Checks c, AppSettings defaults)
+    {
+        c.Section("星级来源与保守 v2 升级契约");
+        var defaultOrder = new[]
+        {
+            RatingSourceIds.Sidecar,
+            RatingSourceIds.Raw,
+            RatingSourceIds.Standard,
+            RatingSourceIds.Database,
+        };
+        c.True("星级来源目录默认顺序固定",
+            SettingsCatalog.RatingSources.Select(definition => definition.Id).SequenceEqual(defaultOrder));
+        c.True("星级来源目录默认全部启用",
+            SettingsCatalog.RatingSources.All(definition => definition.IsEnabledByDefault));
+        c.True("仅常规来源附带信息入口",
+            SettingsCatalog.RatingSources.All(definition =>
+                definition.HasInfoButton == (definition.Id == RatingSourceIds.Standard)));
+        c.True("星级来源目录按稳定 Id 查询",
+            SettingsCatalog.TryGetRatingSource(RatingSourceIds.Database, out var databaseDefinition)
+                && databaseDefinition.Id == RatingSourceIds.Database
+                && !SettingsCatalog.TryGetRatingSource("unknown", out _));
+
+        var fresh = SettingsDefaults.CreateDefault(new DefaultPerformanceBudget(), appleKeyboard: false);
+        CheckRatingSources(c, "全新安装默认", fresh, defaultOrder, [true, true, true, true], autoCreate: true);
+        c.True("全新安装默认自动新建 XMP 生效",
+            fresh.AutoCreateXmpSidecar && fresh.IsAutoCreateXmpEffective);
+        c.True("全新安装默认四项来源查询均为启用",
+            defaultOrder.All(fresh.IsRatingSourceEnabled));
+
+        c.True("内容比较纳入星级来源顺序",
+            !defaults.ContentEquals(defaults with
+            {
+                RatingSources = SettingsCatalog.DefaultRatingSources.Reverse().ToImmutableArray(),
+            }));
+        c.True("内容比较纳入自动新建 XMP",
+            !defaults.ContentEquals(defaults with { AutoCreateXmpSidecar = false }));
+
+        // 既有 v2 文档缺少 ratingSources：严格按旧字段保守映射，且自动新建 XMP 默认关。
+        var legacyDbOff = SettingsDocumentCodec.Read(
+            "{\"schemaVersion\":2,\"enableRatingDatabase\":false}", defaults);
+        c.Equal("旧库关闭文档读取成功", SettingsDocumentReadStatus.Loaded, legacyDbOff.Status);
+        CheckRatingSources(c, "旧库关闭映射", legacyDbOff.Settings!, defaultOrder,
+            [true, true, true, false], autoCreate: false);
+        c.True("旧库关闭映射保留旧字段与自动新建关闭",
+            !legacyDbOff.Settings!.EnableRatingDatabase
+                && legacyDbOff.Settings.RatingDatabaseWriteMode == RatingDatabaseWriteMode.FileAndDatabase
+                && !legacyDbOff.Settings.IsAutoCreateXmpEffective);
+
+        var legacyBoth = SettingsDocumentCodec.Read(
+            "{\"schemaVersion\":2,\"enableRatingDatabase\":true,\"ratingDatabaseWriteMode\":\"FileAndDatabase\"}",
+            defaults);
+        c.Equal("旧库开启双写文档读取成功", SettingsDocumentReadStatus.Loaded, legacyBoth.Status);
+        CheckRatingSources(c, "旧库开启双写映射", legacyBoth.Settings!, defaultOrder,
+            [true, true, true, true], autoCreate: false);
+        c.True("旧库开启双写映射保留旧字段且自动新建关闭",
+            legacyBoth.Settings!.EnableRatingDatabase
+                && legacyBoth.Settings.RatingDatabaseWriteMode == RatingDatabaseWriteMode.FileAndDatabase
+                && !legacyBoth.Settings.IsAutoCreateXmpEffective);
+
+        var legacyDbOnly = SettingsDocumentCodec.Read(
+            "{\"schemaVersion\":2,\"enableRatingDatabase\":true,\"ratingDatabaseWriteMode\":\"DatabaseOnly\"}",
+            defaults);
+        c.Equal("旧库仅写库文档读取成功", SettingsDocumentReadStatus.Loaded, legacyDbOnly.Status);
+        CheckRatingSources(c, "旧库仅写库映射", legacyDbOnly.Settings!, defaultOrder,
+            [false, false, false, true], autoCreate: false);
+        c.True("旧库仅写库映射保留旧字段且自动新建关闭",
+            legacyDbOnly.Settings!.EnableRatingDatabase
+                && legacyDbOnly.Settings.RatingDatabaseWriteMode == RatingDatabaseWriteMode.DatabaseOnly
+                && !legacyDbOnly.Settings.IsAutoCreateXmpEffective);
+
+        var legacyDbOffDbOnly = SettingsDocumentCodec.Read(
+            "{\"schemaVersion\":2,\"enableRatingDatabase\":false,\"ratingDatabaseWriteMode\":\"DatabaseOnly\"}",
+            defaults);
+        CheckRatingSources(c, "旧库关闭时无视仅写库模式", legacyDbOffDbOnly.Settings!, defaultOrder,
+            [true, true, true, false], autoCreate: false);
+
+        // 显式包含 ratingSources（含全部取消勾选与自定义顺序）时，以新字段为准并忽略旧字段。
+        var explicitJson = """
+            {
+              "schemaVersion": 2,
+              "enableRatingDatabase": true,
+              "ratingDatabaseWriteMode": "DatabaseOnly",
+              "autoCreateXmpSidecar": true,
+              "ratingSources": [
+                { "id": "database", "isEnabled": false },
+                { "id": "standard", "isEnabled": false },
+                { "id": "raw", "isEnabled": false },
+                { "id": "sidecar", "isEnabled": false }
+              ]
+            }
+            """;
+        var explicitRead = SettingsDocumentCodec.Read(explicitJson, defaults);
+        c.Equal("显式 ratingSources 文档读取成功", SettingsDocumentReadStatus.Loaded, explicitRead.Status);
+        var explicitOrder = new[]
+        {
+            RatingSourceIds.Database,
+            RatingSourceIds.Standard,
+            RatingSourceIds.Raw,
+            RatingSourceIds.Sidecar,
+        };
+        CheckRatingSources(c, "显式 ratingSources 全未勾选", explicitRead.Settings!, explicitOrder,
+            [false, false, false, false], autoCreate: true);
+        c.True("显式 ratingSources 忽略冲突旧字段",
+            !explicitRead.Settings!.EnableRatingDatabase
+                && explicitRead.Settings.RatingDatabaseWriteMode == RatingDatabaseWriteMode.FileAndDatabase
+                && !explicitRead.Settings.IsRatingSourceEnabled(RatingSourceIds.Sidecar)
+                && !explicitRead.Settings.IsAutoCreateXmpEffective);
+
+        var explicitEmpty = SettingsDocumentCodec.Read(
+            "{\"schemaVersion\":2,\"ratingSources\":[]}", defaults);
+        CheckRatingSources(c, "显式空列表补齐默认项", explicitEmpty.Settings!, defaultOrder,
+            [true, true, true, true], autoCreate: true);
+
+        var explicitMerge = SettingsDocumentCodec.Read(
+            """
+            {"schemaVersion":2,"ratingSources":[
+              {"id":"database","isEnabled":false},
+              {"id":"unknown","isEnabled":true},
+              {"id":"sidecar","isEnabled":false},
+              {"id":"sidecar","isEnabled":true}
+            ]}
+            """,
+            defaults);
+        var mergeOrder = new[]
+        {
+            RatingSourceIds.Database,
+            RatingSourceIds.Sidecar,
+            RatingSourceIds.Raw,
+            RatingSourceIds.Standard,
+        };
+        CheckRatingSources(c, "显式列表按 id 合并去重忽略未知", explicitMerge.Settings!, mergeOrder,
+            [false, false, true, true], autoCreate: true);
+
+        var defaultsAutoOff = defaults with { AutoCreateXmpSidecar = false };
+        var explicitAutoMissing = SettingsDocumentCodec.Read(
+            "{\"schemaVersion\":2,\"ratingSources\":[]}", defaultsAutoOff);
+        c.True("显式 ratingSources 缺失自动新建时取默认值",
+            !explicitAutoMissing.Settings!.AutoCreateXmpSidecar);
+        var explicitAutoOn = SettingsDocumentCodec.Read(
+            "{\"schemaVersion\":2,\"autoCreateXmpSidecar\":true,\"ratingSources\":[]}", defaultsAutoOff);
+        c.True("显式自动新建字段优先于默认值",
+            explicitAutoOn.Settings!.AutoCreateXmpSidecar
+                && explicitAutoOn.Settings.IsAutoCreateXmpEffective);
+
+        // 规范 v2 写出 ratingSources / autoCreateXmpSidecar，并由来源映射同步兼容旧字段。
+        var customSources = new[]
+        {
+            new RatingSourceSetting(RatingSourceIds.Database, true),
+            new RatingSourceSetting(RatingSourceIds.Standard, false),
+            new RatingSourceSetting(RatingSourceIds.Raw, false),
+            new RatingSourceSetting(RatingSourceIds.Sidecar, false),
+        };
+        var custom = defaults with
+        {
+            RatingSources = customSources.ToImmutableArray(),
+            AutoCreateXmpSidecar = true,
+        };
+        var customJson = SettingsDocumentCodec.Serialize(custom);
+        c.True("规范 v2 写出星级来源与自动新建字段",
+            customJson.Contains("\"ratingSources\"", StringComparison.Ordinal)
+                && customJson.Contains("\"autoCreateXmpSidecar\": true", StringComparison.Ordinal));
+        c.True("规范 v2 由星级来源推导写出兼容旧字段",
+            customJson.Contains("\"enableRatingDatabase\": true", StringComparison.Ordinal)
+                && customJson.Contains("\"ratingDatabaseWriteMode\": \"DatabaseOnly\"", StringComparison.Ordinal));
+        var customRoundtrip = SettingsDocumentCodec.Read(customJson, defaults).Settings!;
+        CheckRatingSources(c, "星级来源序列化往返", customRoundtrip, explicitOrder,
+            [true, false, false, false], autoCreate: true);
+        c.True("仅数据库来源时自动新建 XMP 不生效",
+            !customRoundtrip.IsAutoCreateXmpEffective
+                && customRoundtrip.EnableRatingDatabase
+                && customRoundtrip.RatingDatabaseWriteMode == RatingDatabaseWriteMode.DatabaseOnly);
+    }
+
+    private static void CheckRatingSources(
+        Checks c,
+        string item,
+        AppSettings settings,
+        string[] expectedOrder,
+        bool[] expectedEnabled,
+        bool autoCreate)
+    {
+        var ids = settings.RatingSources.Select(source => source.Id).ToArray();
+        var enabled = settings.RatingSources.Select(source => source.IsEnabled).ToArray();
+        c.True(item + "顺序",
+            ids.SequenceEqual(expectedOrder),
+            string.Join(",", ids));
+        c.True(item + "勾选",
+            enabled.SequenceEqual(expectedEnabled),
+            string.Join(",", enabled));
+        c.Equal(item + "自动新建 XMP", autoCreate, settings.AutoCreateXmpSidecar);
     }
 
     private sealed class MemorySettingsStore(string? content) : ISettingsStore

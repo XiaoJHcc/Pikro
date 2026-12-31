@@ -186,13 +186,26 @@ public static class XmpRatingReader
     public static async Task<XmpRatingSnapshot> ReadEmbeddedAsync(
         IFileRef file,
         CancellationToken cancellationToken = default)
+        => (await ReadEmbeddedDetailedAsync(file, cancellationToken).ConfigureAwait(false)).Snapshot;
+
+    /// <summary>
+    /// 读取内嵌评分并报告是否存在 canonical XMP 包目录；供稳定不支持判定使用。
+    /// </summary>
+    internal static async Task<(XmpRatingSnapshot Snapshot, bool HasCanonicalPackage)> ReadEmbeddedDetailedAsync(
+        IFileRef file,
+        CancellationToken cancellationToken = default)
     {
         if (RafReadOnlyXmpReader.IsRafFile(file.Name))
-            return await RafReadOnlyXmpReader.ReadEmbeddedAsync(file, cancellationToken).ConfigureAwait(false);
+        {
+            return (
+                await RafReadOnlyXmpReader.ReadEmbeddedAsync(file, cancellationToken).ConfigureAwait(false),
+                true);
+        }
 
         await using var stream = await file.OpenMetadataReadAsync(cancellationToken).ConfigureAwait(false);
         var directories = ImageMetadataReader.ReadMetadata(stream);
-        return ReadDirectories(directories.OfType<XmpDirectory>());
+        var xmpDirectories = directories.OfType<XmpDirectory>().ToArray();
+        return (ReadDirectories(xmpDirectories), xmpDirectories.Length > 0);
     }
 
     /// <summary>

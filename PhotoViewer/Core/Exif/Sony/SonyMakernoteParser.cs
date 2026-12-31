@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using MetadataExtractor;
 using MetadataExtractor.Formats.Exif.Makernotes;
@@ -11,6 +12,44 @@ namespace PhotoViewer.Core.Exif;
 /// </summary>
 internal static class SonyMakernoteParser
 {
+    /// <summary>ShutterCount 字段优先级：机身主快门计数优先于副计数。</summary>
+    private static readonly string[] ShutterCountFieldNames =
+    [
+        "ShutterCount",
+        "ShutterCount2",
+        "ShutterCount3",
+    ];
+
+    /// <summary>
+    /// 从 Sony 加密 0x9050 块解析机身快门计数。
+    /// 只接受 <c>ShutterCount</c> / <c>ShutterCount2</c> / <c>ShutterCount3</c> 中的正数，
+    /// 缺失或占位值返回 null。
+    /// </summary>
+    public static long? ReadShutterCount(SonyType1MakernoteDirectory directory, string? cameraModel)
+    {
+        var decoded = SonyCipherTags.Decode(directory, 0x9050, cameraModel);
+        if (decoded is null) return null;
+
+        foreach (var fieldName in ShutterCountFieldNames)
+        {
+            var tag = decoded.FirstOrDefault(
+                t => string.Equals(t.Name, fieldName, StringComparison.Ordinal));
+            if (tag is null) continue;
+
+            if (long.TryParse(
+                    tag.Value,
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out var count) &&
+                count > 0)
+            {
+                return count;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// 解析 Sony FocusPosition2 (0x2027)：4 x int16u [图像宽, 图像高, 对焦X, 对焦Y]。
     /// 支持 MetadataExtractor 以 4 个 int16u 字符串或 8 个字节字符串输出的两种格式。

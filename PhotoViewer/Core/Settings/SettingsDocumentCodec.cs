@@ -83,7 +83,7 @@ public static class SettingsDocumentCodec
         return JsonSerializer.Serialize(document, SettingsDocumentJsonContext.Default.SettingsDocumentDto);
     }
 
-    /// <summary>按当前取值范围夹取数值，并把三张表与稳定目录合并（保留用户顺序，补齐缺失项）。</summary>
+    /// <summary>按当前取值范围夹取数值，并把四张表与稳定目录合并（保留用户顺序，补齐缺失项）。</summary>
     public static AppSettings Normalize(AppSettings settings, bool automaticCacheLimit = false)
     {
         ArgumentNullException.ThrowIfNull(settings);
@@ -99,6 +99,7 @@ public static class SettingsDocumentCodec
             LayoutMode = Enum.IsDefined(settings.LayoutMode) ? settings.LayoutMode : LayoutMode.Auto,
             FileFormats = NormalizeFileFormats(settings.FileFormats),
             ExifFields = NormalizeExifFields(settings.ExifFields),
+            RatingSources = NormalizeRatingSources(settings.RatingSources),
             Hotkeys = NormalizeHotkeys(settings.Hotkeys),
             MapCommandTarget = NormalizeMappingTarget(settings.MapCommandTarget, AppleMappingTarget.Ctrl),
             MapOptionTarget = NormalizeMappingTarget(settings.MapOptionTarget, AppleMappingTarget.Alt),
@@ -131,6 +132,39 @@ public static class SettingsDocumentCodec
 
     private static AppSettings Map(SettingsDocumentDto document, AppSettings defaults)
     {
+        ImmutableArray<RatingSourceSetting> ratingSources;
+        bool enableRatingDatabase;
+        RatingDatabaseWriteMode ratingDatabaseWriteMode;
+        bool autoCreateXmpSidecar;
+
+        if (document.RatingSources is not null)
+        {
+            // 显式包含 ratingSources 时以新字段为准，忽略旧 enableRatingDatabase / ratingDatabaseWriteMode。
+            ratingSources = NormalizeRatingSources(MapRatingSources(document.RatingSources));
+            autoCreateXmpSidecar = document.AutoCreateXmpSidecar ?? defaults.AutoCreateXmpSidecar;
+            enableRatingDatabase = IsRatingSourceEnabled(ratingSources, RatingSourceIds.Database);
+            ratingDatabaseWriteMode = DeriveRatingDatabaseWriteMode(ratingSources);
+        }
+        else
+        {
+            // 既有 v2 文档缺少 ratingSources：按旧字段保守映射，不放大已有用户的写入授权。
+            var legacyDbEnabled = document.EnableRatingDatabase ?? false;
+            var legacyMode = ParseEnum(
+                document.RatingDatabaseWriteMode,
+                RatingDatabaseWriteMode.FileAndDatabase);
+            var filesEnabled = !legacyDbEnabled || legacyMode != RatingDatabaseWriteMode.DatabaseOnly;
+            ratingSources =
+            [
+                new RatingSourceSetting(RatingSourceIds.Sidecar, filesEnabled),
+                new RatingSourceSetting(RatingSourceIds.Raw, filesEnabled),
+                new RatingSourceSetting(RatingSourceIds.Standard, filesEnabled),
+                new RatingSourceSetting(RatingSourceIds.Database, legacyDbEnabled),
+            ];
+            autoCreateXmpSidecar = document.AutoCreateXmpSidecar ?? false;
+            enableRatingDatabase = legacyDbEnabled;
+            ratingDatabaseWriteMode = legacyMode;
+        }
+
         return defaults with
         {
             Language = Design.StringCatalog.NormalizeLocalePreference(document.Language ?? defaults.Language),
@@ -139,8 +173,10 @@ public static class SettingsDocumentCodec
             ShowZoomIndicator = document.ShowZoomIndicator ?? defaults.ShowZoomIndicator,
             ShowRating = document.ShowRating ?? defaults.ShowRating,
             SafeSetRating = document.SafeSetRating ?? defaults.SafeSetRating,
-            EnableRatingDatabase = document.EnableRatingDatabase ?? defaults.EnableRatingDatabase,
-            RatingDatabaseWriteMode = ParseEnum(document.RatingDatabaseWriteMode, defaults.RatingDatabaseWriteMode),
+            RatingSources = ratingSources,
+            AutoCreateXmpSidecar = autoCreateXmpSidecar,
+            EnableRatingDatabase = enableRatingDatabase,
+            RatingDatabaseWriteMode = ratingDatabaseWriteMode,
             SameNameAsOnePhoto = document.SameNameAsOnePhoto ?? defaults.SameNameAsOnePhoto,
             FileFormats = document.FileFormats is null
                 ? defaults.FileFormats
@@ -193,6 +229,22 @@ public static class SettingsDocumentCodec
             var enabled = item.IsEnabled
                 ?? (SettingsCatalog.TryGetExifField(id, out var definition) && definition.IsEnabledByDefault);
             builder.Add(new ExifFieldSetting(id, enabled));
+        }
+
+        return builder.ToImmutable();
+    }
+
+    private static ImmutableArray<RatingSourceSetting> MapRatingSources(IEnumerable<RatingSourceDto> items)
+    {
+        var builder = ImmutableArray.CreateBuilder<RatingSourceSetting>();
+        foreach (var item in items)
+        {
+            var id = item.Id?.Trim() ?? string.Empty;
+            if (id.Length == 0) continue;
+
+            var enabled = item.IsEnabled
+                ?? (SettingsCatalog.TryGetRatingSource(id, out var definition) && definition.IsEnabledByDefault);
+            builder.Add(new RatingSourceSetting(id, enabled));
         }
 
         return builder.ToImmutable();
@@ -330,6 +382,37 @@ public static class SettingsDocumentCodec
         return builder.ToImmutable();
     }
 
+    private static ImmutableArray<RatingSourceSetting> NormalizeRatingSources(
+        ImmutableArray<RatingSourceSetting> items)
+    {
+        var builder = ImmutableArray.CreateBuilder<RatingSourceSetting>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (!items.IsDefault)
+        {
+            foreach (var item in items)
+            {
+                if (item is null) continue;
+                var id = item.Id;
+                if (string.IsNullOrWhiteSpace(id)
+                    || !SettingsCatalog.TryGetRatingSource(id, out _)
+                    || !seen.Add(id))
+                {
+                    continue;
+                }
+
+                builder.Add(item);
+            }
+        }
+
+        foreach (var definition in SettingsCatalog.RatingSources)
+        {
+            if (seen.Add(definition.Id))
+                builder.Add(new RatingSourceSetting(definition.Id, definition.IsEnabledByDefault));
+        }
+
+        return builder.ToImmutable();
+    }
+
     private static ImmutableArray<HotkeySetting> NormalizeHotkeys(ImmutableArray<HotkeySetting> items)
     {
         var builder = ImmutableArray.CreateBuilder<HotkeySetting>();
@@ -379,6 +462,32 @@ public static class SettingsDocumentCodec
         AppleMappingTarget fallback)
         => Enum.IsDefined(target) ? target : fallback;
 
+    private static bool IsRatingSourceEnabled(ImmutableArray<RatingSourceSetting> items, string id)
+    {
+        if (items.IsDefault) return false;
+        foreach (var item in items)
+        {
+            if (item is not null && string.Equals(item.Id, id, StringComparison.Ordinal))
+                return item.IsEnabled;
+        }
+
+        return false;
+    }
+
+    private static RatingDatabaseWriteMode DeriveRatingDatabaseWriteMode(
+        ImmutableArray<RatingSourceSetting> items)
+    {
+        if (!IsRatingSourceEnabled(items, RatingSourceIds.Database))
+            return RatingDatabaseWriteMode.FileAndDatabase;
+
+        var anyFileSource = IsRatingSourceEnabled(items, RatingSourceIds.Sidecar)
+            || IsRatingSourceEnabled(items, RatingSourceIds.Raw)
+            || IsRatingSourceEnabled(items, RatingSourceIds.Standard);
+        return anyFileSource
+            ? RatingDatabaseWriteMode.FileAndDatabase
+            : RatingDatabaseWriteMode.DatabaseOnly;
+    }
+
     private static SettingsDocumentDto MapToDocument(AppSettings settings)
     {
         return new SettingsDocumentDto
@@ -390,8 +499,14 @@ public static class SettingsDocumentCodec
             ShowZoomIndicator = settings.ShowZoomIndicator,
             ShowRating = settings.ShowRating,
             SafeSetRating = settings.SafeSetRating,
-            EnableRatingDatabase = settings.EnableRatingDatabase,
-            RatingDatabaseWriteMode = settings.RatingDatabaseWriteMode.ToString(),
+            RatingSources = [.. settings.RatingSources.Select(item => new RatingSourceDto
+            {
+                Id = item.Id,
+                IsEnabled = item.IsEnabled,
+            })],
+            AutoCreateXmpSidecar = settings.AutoCreateXmpSidecar,
+            EnableRatingDatabase = IsRatingSourceEnabled(settings.RatingSources, RatingSourceIds.Database),
+            RatingDatabaseWriteMode = DeriveRatingDatabaseWriteMode(settings.RatingSources).ToString(),
             SameNameAsOnePhoto = settings.SameNameAsOnePhoto,
             FileFormats = [.. settings.FileFormats.Select(item => new FileFormatDto
             {

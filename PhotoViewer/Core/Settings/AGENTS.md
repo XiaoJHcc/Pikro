@@ -22,7 +22,7 @@
 | [SettingsDocumentCodec.cs](SettingsDocumentCodec.cs) | JSON 文档编解码与归一化：缺字段补默认、未知项忽略、三表按 id 合并保序、数值夹取。 |
 | [SettingsDocumentDto.cs](SettingsDocumentDto.cs) | 文档序列化 DTO：可空字段只表达 JSON 缺失，不承担运行时业务语义。 |
 | [SettingsDocumentJsonContext.cs](SettingsDocumentJsonContext.cs) | `System.Text.Json` 源生成上下文，避免运行时反射序列化。 |
-| [FeatureExposurePolicy.cs](FeatureExposurePolicy.cs) | 产品功能开放策略门控（当前 `IsRatingDatabaseExposed = false`），与底层模型解耦。 |
+| [FeatureExposurePolicy.cs](FeatureExposurePolicy.cs) | 产品功能开放策略门控（`IsRatingDatabaseExposed = true`），与底层模型解耦。 |
 | [RatingDatabaseWriteMode.cs](RatingDatabaseWriteMode.cs) | 星级数据库开启时的写入方式枚举：`FileAndDatabase` 与 `DatabaseOnly`（SETTINGS-09）。 |
 | [SettingsRepository.cs](SettingsRepository.cs) | 唯一写者仓库：初始化与提交经写锁串行；损坏/旧版先备份再以默认值启动。 |
 | [SettingsSession.cs](SettingsSession.cs) | 设置编辑会话：维护独立 draft，`CommitAsync` 一次提交且首次成功后幂等返回 true。 |

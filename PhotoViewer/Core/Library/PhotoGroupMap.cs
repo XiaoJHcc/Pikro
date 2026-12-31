@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using PhotoViewer.Core.Exif;
+using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Settings;
 using PhotoViewer.Core.Storage;
 using RatingDbWriteMode = PhotoViewer.Core.Settings.RatingDatabaseWriteMode;
@@ -25,22 +26,132 @@ public interface IRatingPolicySource
     bool EnableRatingDatabase { get; }
 
     RatingDatabaseWriteMode RatingDatabaseWriteMode { get; }
+
+    ImmutableArray<RatingSourceSetting> RatingSources =>
+        RatingPolicySources.DeriveLegacyRatingSources(EnableRatingDatabase, RatingDatabaseWriteMode);
+
+    bool AutoCreateXmpSidecar => false;
+}
+
+/// <summary>星级来源通道归属与旧字段到新来源表的保守映射。</summary>
+public static class RatingPolicySources
+{
+    public static ImmutableArray<RatingSourceSetting> DeriveLegacyRatingSources(
+        bool enableRatingDatabase,
+        RatingDatabaseWriteMode ratingDatabaseWriteMode)
+    {
+        bool filesEnabled = !enableRatingDatabase
+            || ratingDatabaseWriteMode != RatingDatabaseWriteMode.DatabaseOnly;
+        return
+        [
+            new RatingSourceSetting(RatingSourceIds.Sidecar, filesEnabled),
+            new RatingSourceSetting(RatingSourceIds.Raw, filesEnabled),
+            new RatingSourceSetting(RatingSourceIds.Standard, filesEnabled),
+            new RatingSourceSetting(RatingSourceIds.Database, enableRatingDatabase),
+        ];
+    }
+
+    public static bool IsEnabled(
+        ImmutableArray<RatingSourceSetting> sources,
+        string id)
+    {
+        if (sources.IsDefault) return false;
+        foreach (var source in sources)
+        {
+            if (source is not null && string.Equals(source.Id, id, StringComparison.Ordinal))
+                return source.IsEnabled;
+        }
+
+        return false;
+    }
+
+    public static RatingDatabaseWriteMode DeriveLegacyWriteMode(
+        ImmutableArray<RatingSourceSetting> sources)
+    {
+        if (!IsEnabled(sources, RatingSourceIds.Database))
+            return RatingDatabaseWriteMode.FileAndDatabase;
+        var anyFile = IsEnabled(sources, RatingSourceIds.Sidecar)
+            || IsEnabled(sources, RatingSourceIds.Raw)
+            || IsEnabled(sources, RatingSourceIds.Standard);
+        return anyFile ? RatingDatabaseWriteMode.FileAndDatabase : RatingDatabaseWriteMode.DatabaseOnly;
+    }
+
+    public static string? ChannelForEmbeddedFile(string fileName) =>
+        RawFormatCatalog.IsRawFileName(fileName)
+            ? RatingSourceIds.Raw
+            : RawFormatCatalog.IsStandardEmbeddedWritableFileName(fileName)
+                ? RatingSourceIds.Standard
+                : null;
+
+    public static string? ChannelForSource(RatingSourceState source) => source.Source switch
+    {
+        XmpRatingSource.Sidecar => RatingSourceIds.Sidecar,
+        XmpRatingSource.Database => RatingSourceIds.Database,
+        XmpRatingSource.Protocol => null,
+        _ => ChannelForEmbeddedFile(source.File.Name),
+    };
+
+    internal static bool SequenceEqual(
+        ImmutableArray<RatingSourceSetting> left,
+        ImmutableArray<RatingSourceSetting> right)
+    {
+        if (left.IsDefault || right.IsDefault) return left.IsDefault && right.IsDefault;
+        if (left.Length != right.Length) return false;
+        for (int index = 0; index < left.Length; index++)
+        {
+            var a = left[index];
+            var b = right[index];
+            if (a is null || b is null)
+            {
+                if (!ReferenceEquals(a, b)) return false;
+                continue;
+            }
+
+            if (!string.Equals(a.Id, b.Id, StringComparison.Ordinal) || a.IsEnabled != b.IsEnabled)
+                return false;
+        }
+
+        return true;
+    }
 }
 
 /// <summary>固定策略快照：仅供测试与显式快照场景，生产不得用它固化构造期设置。</summary>
-public sealed class FixedRatingPolicySource(
-    bool enableRatingDatabase,
-    RatingDatabaseWriteMode ratingDatabaseWriteMode) : IRatingPolicySource
+public sealed class FixedRatingPolicySource : IRatingPolicySource
 {
-    public bool EnableRatingDatabase { get; } = enableRatingDatabase;
+    public FixedRatingPolicySource(
+        bool enableRatingDatabase,
+        RatingDatabaseWriteMode ratingDatabaseWriteMode)
+        : this(
+            RatingPolicySources.DeriveLegacyRatingSources(enableRatingDatabase, ratingDatabaseWriteMode),
+            autoCreateXmpSidecar: false)
+    {
+    }
 
-    public RatingDatabaseWriteMode RatingDatabaseWriteMode { get; } = ratingDatabaseWriteMode;
+    public FixedRatingPolicySource(
+        ImmutableArray<RatingSourceSetting> ratingSources,
+        bool autoCreateXmpSidecar = true)
+    {
+        RatingSources = ratingSources;
+        AutoCreateXmpSidecar = autoCreateXmpSidecar;
+        EnableRatingDatabase = RatingPolicySources.IsEnabled(ratingSources, RatingSourceIds.Database);
+        RatingDatabaseWriteMode = RatingPolicySources.DeriveLegacyWriteMode(ratingSources);
+    }
+
+    public bool EnableRatingDatabase { get; }
+
+    public RatingDatabaseWriteMode RatingDatabaseWriteMode { get; }
+
+    public ImmutableArray<RatingSourceSetting> RatingSources { get; }
+
+    public bool AutoCreateXmpSidecar { get; }
 }
 
 public sealed class PhotoGroup
 {
     private readonly IRatingPolicySource _ratingPolicy;
-    private readonly (bool EnableRatingDatabase, RatingDbWriteMode RatingDatabaseWriteMode) _ratingPolicyKey;
+    private readonly ImmutableArray<RatingSourceSetting> _ratingPolicySources;
+    private readonly bool _ratingPolicyAutoCreateXmpSidecar;
+    private readonly bool _ratingPolicyDatabaseAvailable;
 
     internal PhotoGroup(
         string id,
@@ -58,7 +169,9 @@ public sealed class PhotoGroup
         FormatNames = formatNames.ToImmutableArray();
         CompanionFormatNames = companionFormatNames.ToImmutableArray();
         _ratingPolicy = ratingPolicy;
-        _ratingPolicyKey = (ratingPolicy.EnableRatingDatabase, ratingPolicy.RatingDatabaseWriteMode);
+        _ratingPolicySources = ratingPolicy.RatingSources;
+        _ratingPolicyAutoCreateXmpSidecar = ratingPolicy.AutoCreateXmpSidecar;
+        _ratingPolicyDatabaseAvailable = FeatureExposurePolicy.IsRatingDatabaseAvailable;
     }
 
     internal PhotoGroup(
@@ -77,7 +190,9 @@ public sealed class PhotoGroup
         FormatNames = formatNames;
         CompanionFormatNames = companionFormatNames;
         _ratingPolicy = ratingPolicy;
-        _ratingPolicyKey = (ratingPolicy.EnableRatingDatabase, ratingPolicy.RatingDatabaseWriteMode);
+        _ratingPolicySources = ratingPolicy.RatingSources;
+        _ratingPolicyAutoCreateXmpSidecar = ratingPolicy.AutoCreateXmpSidecar;
+        _ratingPolicyDatabaseAvailable = FeatureExposurePolicy.IsRatingDatabaseAvailable;
     }
 
     private static ImmutableArray<ImageFile> CreateCompanions(
@@ -131,13 +246,25 @@ public sealed class PhotoGroup
 
     /// <summary>当前生效的星级数据库开放状态（SETTINGS-09），同时受功能开放策略门控。</summary>
     public bool EnableRatingDatabase =>
-        FeatureExposurePolicy.IsRatingDatabaseAvailable && _ratingPolicy.EnableRatingDatabase;
+        FeatureExposurePolicy.IsRatingDatabaseAvailable &&
+        IsChannelEnabled(RatingSourceIds.Database);
 
     /// <summary>当前生效的数据库写入方式；数据库关闭时保留但不生效。</summary>
     public RatingDbWriteMode RatingDatabaseWriteMode => _ratingPolicy.RatingDatabaseWriteMode;
 
+    /// <summary>当前星级来源配置（实时读取策略来源，不固化构造期快照）。</summary>
+    public ImmutableArray<RatingSourceSetting> RatingSourceSettings => _ratingPolicy.RatingSources;
+
+    /// <summary>是否允许按需自动新建同名 XMP sidecar（实时读取策略来源）。</summary>
+    public bool AutoCreateXmpSidecar => _ratingPolicy.AutoCreateXmpSidecar;
+
+    public bool IsChannelEnabled(string channelId) =>
+        RatingPolicySources.IsEnabled(_ratingPolicy.RatingSources, channelId);
+
     internal bool MatchesRatingPolicy(IRatingPolicySource ratingPolicy) =>
-        _ratingPolicyKey == (ratingPolicy.EnableRatingDatabase, ratingPolicy.RatingDatabaseWriteMode);
+        RatingPolicySources.SequenceEqual(_ratingPolicySources, ratingPolicy.RatingSources)
+        && _ratingPolicyAutoCreateXmpSidecar == ratingPolicy.AutoCreateXmpSidecar
+        && _ratingPolicyDatabaseAvailable == FeatureExposurePolicy.IsRatingDatabaseAvailable;
 
     /// <summary>
     /// 组内全部文件来源只读：随机写入能力不可用，或文件本身是协议只读源。
@@ -190,17 +317,79 @@ public sealed class PhotoGroup
     }
 
     /// <summary>
+    /// 展示与冲突参与集合（RATING-01）：已勾选通道内的实际可写来源与异常失败来源；
+    /// 稳定不支持项（协议源、只读/不支持内嵌格式/无包）排除，未勾选通道排除。
+    /// 返回按用户来源顺序与同通道确定顺序排好的列表。
+    /// </summary>
+    public IReadOnlyList<RatingSourceState> GetParticipatingSources()
+    {
+        var all = RatingSources;
+        return OrderSources(all.Where(IsParticipating).ToArray());
+    }
+
+    /// <summary>
     /// 胶片栏、控制栏与星级筛选的展示快照（RATING-01）：
-    /// 数据库关闭取代表内嵌；只读源或「仅写入星级数据库」优先取数据库值，未入库回退代表内嵌。
+    /// 按用户来源顺序遍历参与集合，跳过 0 星与失败/缺失态；
+    /// 高优先级 -1 为独立非零态，参与集合显式 0 不被只读/未勾选原值顶回；
+    /// 全部参与来源缺失或参与集合为空时按同通道顺序回退只读/未勾选实际来源。
     /// </summary>
     public XmpRatingSnapshot DisplayRatingSnapshot
     {
         get
         {
-            if (!EnableRatingDatabase) return Representative.EmbeddedRatingSnapshot;
-            if (IsReadOnlySourceGroup || RatingDatabaseWriteMode == RatingDbWriteMode.DatabaseOnly)
-                return DatabaseRatingSnapshot ?? Representative.EmbeddedRatingSnapshot;
-            return Representative.EmbeddedRatingSnapshot;
+            var all = RatingSources;
+            if (all.Count == 0)
+                return XmpRatingSnapshot.Missing(XmpRatingSource.Embedded);
+
+            var orderedAll = OrderSources(all);
+            var participating = orderedAll.Where(IsParticipating).ToArray();
+            var participatingKeys = new HashSet<(XmpRatingSource, string)>(
+                participating.Select(SourceIdentity));
+
+            foreach (var source in participating)
+            {
+                if (IsNonZeroChoice(source)) return source.Snapshot;
+            }
+
+            foreach (var source in participating)
+            {
+                if (IsExplicitZero(source)) return source.Snapshot;
+            }
+
+            bool canFallback = participating.Length == 0 ||
+                participating.All(source => source.State == XmpRatingState.Missing);
+            if (canFallback)
+            {
+                foreach (var source in orderedAll)
+                {
+                    if (participatingKeys.Contains(SourceIdentity(source))) continue;
+                    if (IsNonZeroChoice(source)) return source.Snapshot;
+                }
+
+                foreach (var source in orderedAll)
+                {
+                    if (IsExplicitZero(source)) return source.Snapshot;
+                }
+
+                foreach (var source in orderedAll)
+                {
+                    if (IsFailureState(source)) return source.Snapshot;
+                }
+
+                return XmpRatingSnapshot.Missing(all[0].Source);
+            }
+
+            foreach (var source in participating)
+            {
+                if (IsFailureState(source)) return source.Snapshot;
+            }
+
+            foreach (var source in orderedAll)
+            {
+                if (IsExplicitZero(source)) return source.Snapshot;
+            }
+
+            return XmpRatingSnapshot.Missing(all[0].Source);
         }
     }
 
@@ -214,28 +403,152 @@ public sealed class PhotoGroup
     {
         get
         {
-            var sources = RatingSources;
-            if (sources.Count == 0) return false;
-            if (sources.Any(source => source.State is
-                XmpRatingState.Invalid or XmpRatingState.Unreadable or XmpRatingState.Conflict))
+            var participating = GetParticipatingSources();
+            if (participating.Count == 0) return false;
+            if (participating.Any(IsFailureState))
             {
                 return true;
             }
 
-            IReadOnlyList<RatingSourceState> comparison = sources;
-            if (EnableRatingDatabase && IsReadOnlySourceGroup)
-            {
-                comparison = sources
-                    .Where(source => source.Source != XmpRatingSource.Database)
-                    .ToArray();
-            }
-
-            if (comparison.Count <= 1) return false;
-            if (comparison.Any(source => source.State == XmpRatingState.Missing)) return true;
-            var first = comparison[0];
-            return comparison.Any(source => source.Value != first.Value);
+            if (participating.Count <= 1) return false;
+            if (participating.Any(source => source.State == XmpRatingState.Missing)) return true;
+            var first = participating[0];
+            return participating.Any(source =>
+                source.State != first.State || source.Value != first.Value);
         }
     }
+
+    private bool IsParticipating(RatingSourceState source)
+    {
+        var channel = RatingPolicySources.ChannelForSource(source);
+        if (channel is null) return false;
+        if (!IsChannelEnabled(channel)) return false;
+        if (channel == RatingSourceIds.Database &&
+            !FeatureExposurePolicy.IsRatingDatabaseAvailable)
+        {
+            return false;
+        }
+
+        if (source.Source == XmpRatingSource.Embedded)
+        {
+            if (source.File.Capabilities.RandomAccessWrite == StorageCapability.Unsupported)
+                return false;
+            if (!XmpRatingStoreFactory.CanWriteEmbedded(source.File.Name))
+                return false;
+            if (source.IsStableUnsupported)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsNonZeroChoice(RatingSourceState source) =>
+        source.State == XmpRatingState.Rejected ||
+        (source.State == XmpRatingState.Rated && source.Value is >= 1 and <= 5);
+
+    private static bool IsExplicitZero(RatingSourceState source) =>
+        source.State == XmpRatingState.Rated && source.Value == 0;
+
+    private static bool IsFailureState(RatingSourceState source) =>
+        source.State is XmpRatingState.Invalid
+            or XmpRatingState.Unreadable
+            or XmpRatingState.Conflict;
+
+    private static (XmpRatingSource Source, string Id) SourceIdentity(RatingSourceState source) =>
+        (source.Source, source.File.StorageId.Value);
+
+    /// <summary>按用户来源顺序（同通道：代表优先 → 组内文件顺序 → 文件名序数）稳定排序实际来源。</summary>
+    private IReadOnlyList<RatingSourceState> OrderSources(IReadOnlyList<RatingSourceState> sources)
+    {
+        if (sources.Count <= 1) return sources;
+        var channelRank = new Dictionary<string, int>(StringComparer.Ordinal);
+        var configured = _ratingPolicy.RatingSources;
+        if (!configured.IsDefault)
+        {
+            for (int index = 0; index < configured.Length; index++)
+            {
+                var item = configured[index];
+                if (item is not null) channelRank[item.Id] = index;
+            }
+        }
+
+        var ordered = sources.ToArray();
+        Array.Sort(ordered, (left, right) =>
+        {
+            int leftRank = ChannelRank(left, channelRank);
+            int rightRank = ChannelRank(right, channelRank);
+            if (leftRank != rightRank) return leftRank.CompareTo(rightRank);
+
+            var leftKey = SourceFileKey(left);
+            var rightKey = SourceFileKey(right);
+            int compare = leftKey.CompareTo(rightKey);
+            if (compare != 0) return compare;
+
+            compare = SortSourceKind(left.Source).CompareTo(SortSourceKind(right.Source));
+            if (compare != 0) return compare;
+            compare = StringComparer.Ordinal.Compare(left.DisplayName, right.DisplayName);
+            return compare != 0
+                ? compare
+                : StringComparer.Ordinal.Compare(left.File.StorageId.Value, right.File.StorageId.Value);
+        });
+        return ordered;
+    }
+
+    private static int ChannelRank(RatingSourceState source, Dictionary<string, int> channelRank)
+    {
+        var channel = RatingPolicySources.ChannelForSource(source);
+        return channel is not null && channelRank.TryGetValue(channel, out var rank)
+            ? rank
+            : int.MaxValue;
+    }
+
+    private (int NotRepresentative, int MemberIndex, string FileName) SourceFileKey(RatingSourceState source)
+    {
+        if (source.Source == XmpRatingSource.Database)
+            return FileKeyFor(Representative);
+        if (source.Source == XmpRatingSource.Sidecar)
+        {
+            var stem = Path.GetFileNameWithoutExtension(source.File.Name);
+            foreach (var file in Files)
+            {
+                if (string.Equals(file.FileStem, stem, StringComparison.OrdinalIgnoreCase))
+                    return FileKeyFor(file);
+            }
+        }
+
+        foreach (var file in Files)
+        {
+            if (file.File.StorageId == source.File.StorageId)
+                return FileKeyFor(file);
+        }
+
+        return FileKeyFor(Representative);
+    }
+
+    private (int NotRepresentative, int MemberIndex, string FileName) FileKeyFor(ImageFile file)
+    {
+        int index = 0;
+        for (int i = 0; i < Files.Count; i++)
+        {
+            if (ReferenceEquals(Files[i], file))
+            {
+                index = i;
+                break;
+            }
+        }
+
+        return ReferenceEquals(file, Representative)
+            ? (0, index, file.Name)
+            : (1, index, file.Name);
+    }
+
+    private static int SortSourceKind(XmpRatingSource source) => source switch
+    {
+        XmpRatingSource.Embedded => 0,
+        XmpRatingSource.Sidecar => 1,
+        XmpRatingSource.Database => 2,
+        _ => 3,
+    };
 }
 
 public sealed class PhotoGroupMap

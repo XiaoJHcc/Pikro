@@ -48,6 +48,8 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
     private bool _groupedSameName;
     private bool _groupedEnableRatingDatabase;
     private RatingDbWriteMode _groupedWriteMode;
+    private bool _groupedAutoCreateXmp;
+    private string _groupedRatingSourcesKey = string.Empty;
     private PhotoFormatRule[]? _groupedFormats;
 
     internal PhotoGroupMap Groups => _groups;
@@ -350,6 +352,8 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
             var sameName = settings.SameNameAsOnePhoto;
             var enableRatingDatabase = settings.EnableRatingDatabase;
             var writeMode = settings.RatingDatabaseWriteMode;
+            var autoCreateXmp = settings.AutoCreateXmpSidecar;
+            var ratingSourcesKey = BuildRatingSourcesKey(settings);
             var formats = PhotoListProjection.BuildFormatRules(settings);
             projection = PhotoListProjection.Project(
                 allFiles,
@@ -359,7 +363,7 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
                 _filter.SortOrder,
                 _retainedFile,
                 formats);
-            CaptureGroupingKey(allFiles, sameName, enableRatingDatabase, writeMode, formats);
+            CaptureGroupingKey(allFiles, sameName, enableRatingDatabase, writeMode, autoCreateXmp, ratingSourcesKey, formats);
         }
 
         _groups = projection.Groups;
@@ -384,18 +388,29 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
 
     private bool CanReuseGrouping()
     {
-        if (_groupedFormats is null) return false;
+        var groupedFormats = _groupedFormats;
+        if (groupedFormats is null) return false;
         var allFiles = _folder.AllFiles;
         if (!ReferenceEquals(_groupedSource, allFiles) || _groupedSourceCount != allFiles.Count) return false;
         var settings = _host.Settings;
         if (_groupedSameName != settings.SameNameAsOnePhoto
             || _groupedEnableRatingDatabase != settings.EnableRatingDatabase
-            || _groupedWriteMode != settings.RatingDatabaseWriteMode)
+            || _groupedWriteMode != settings.RatingDatabaseWriteMode
+            || _groupedAutoCreateXmp != settings.AutoCreateXmpSidecar
+            || !string.Equals(_groupedRatingSourcesKey, BuildRatingSourcesKey(settings), StringComparison.Ordinal))
         {
             return false;
         }
 
-        return FormatsMatch(_groupedFormats, settings.FileFormats);
+        return FormatsMatch(groupedFormats, settings.FileFormats);
+    }
+
+    private static string BuildRatingSourcesKey(SettingsViewModel settings)
+    {
+        var items = settings.RatingSources.ToArray();
+        return string.Join(
+            "\u001f",
+            items.Select(item => item is null ? string.Empty : item.Id + "\u001e" + item.IsEnabled));
     }
 
     private void CaptureGroupingKey(
@@ -403,6 +418,8 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
         bool sameName,
         bool enableRatingDatabase,
         RatingDbWriteMode writeMode,
+        bool autoCreateXmp,
+        string ratingSourcesKey,
         PhotoFormatRule[] formats)
     {
         _groupedSource = source;
@@ -410,6 +427,8 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
         _groupedSameName = sameName;
         _groupedEnableRatingDatabase = enableRatingDatabase;
         _groupedWriteMode = writeMode;
+        _groupedAutoCreateXmp = autoCreateXmp;
+        _groupedRatingSourcesKey = ratingSourcesKey;
         _groupedFormats = formats;
     }
 
@@ -424,12 +443,14 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
         PhotoFormatRule[] snapshot,
         IReadOnlyList<SettingsViewModel.FileFormatItem> current)
     {
-        if (snapshot.Length != current.Count) return false;
+        var currentCopy = current.ToArray();
+        if (snapshot.Length != currentCopy.Length) return false;
         for (int i = 0; i < snapshot.Length; i++)
         {
             var expected = snapshot[i];
-            var item = current[i];
-            if (expected.IsEnabled != item.IsEnabled
+            var item = currentCopy[i];
+            if (item is null
+                || expected.IsEnabled != item.IsEnabled
                 || !string.Equals(expected.Id, item.Id, StringComparison.Ordinal)
                 || !string.Equals(expected.DisplayName, item.DisplayName, StringComparison.Ordinal))
             {

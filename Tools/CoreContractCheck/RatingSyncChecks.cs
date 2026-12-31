@@ -32,7 +32,7 @@ internal static class RatingSyncChecks
         var dir = Path.Combine(root, "rating-sync");
         Directory.CreateDirectory(dir);
         UiDispatcher.Initialize(new InlineDispatcher());
-        c.True("星级数据库产品入口保持关闭", !FeatureExposurePolicy.IsRatingDatabaseAvailable);
+        c.True("星级数据库产品入口已开放", FeatureExposurePolicy.IsRatingDatabaseAvailable);
 
         int startPassed = c.Passed;
 
@@ -45,6 +45,8 @@ internal static class RatingSyncChecks
         await CheckRowFiltersAsync(c, dir);
         await CheckAmbiguousAndUnidentifiableAsync(c, dir);
         await CheckPreciseColumnWriteAsync(c, dir);
+        await CheckCrossRowSharedPhysicalTargetAsync(c, dir);
+        await CheckRejectedStandardNotPropagatedAsync(c, dir);
         await CheckCancellationAsync(c, dir);
         await CheckViewModelIntegrationAsync(c, dir);
         await CheckExplicitRefreshInvalidatesIoCacheAsync(c, dir);
@@ -627,6 +629,207 @@ internal static class RatingSyncChecks
         c.True("审计记录批次号一致", logs.All(log => log.BatchId == result.BatchId));
     }
 
+    // ------------------------------------------------------------------ 跨行共享物理目标去重与冲突
+
+    private static async Task CheckCrossRowSharedPhysicalTargetAsync(Checks c, string root)
+    {
+        c.Section("场景 10：跨行共享物理 .xmp 的全局去重与冲突拒绝");
+        var baseDir = CreateSubDir(root, "shared-physical-target");
+
+        // 两行逻辑照片共享同一 <stem>.xmp，但标准列给出的目标星级不同：动盘前全部拒绝且零修改。
+        string conflictDir = CreateSubDir(baseDir, "conflict");
+        string photoA = CopyFixture("Fixtures/raw/A7C01489.ARW", conflictDir, "shared.ARW");
+        string photoB = CopyFixture("Fixtures/raw/A7C01495.ARW", conflictDir, "shared.TIF");
+        string conflictSidecarPath = Path.Combine(conflictDir, "shared.xmp");
+        byte[] conflictSidecar = MinimalXmpSidecarBuilder.BuildBytes(1);
+        await File.WriteAllBytesAsync(conflictSidecarPath, conflictSidecar);
+
+        var probeA = await ExifLoader.LoadIdentityProbeAsync(new LocalFileRef(photoA));
+        var probeB = await ExifLoader.LoadIdentityProbeAsync(new LocalFileRef(photoB));
+        c.True("共享侧车两照片身份均可识别",
+            probeA?.Identity.HasValidCaptureIdentity == true && probeB?.Identity.HasValidCaptureIdentity == true);
+        var assetA = await PhotoLibraryDatabase.ResolveAssetAsync(probeA!.Value.Identity);
+        var assetB = await PhotoLibraryDatabase.ResolveAssetAsync(probeB!.Value.Identity);
+        c.True("共享侧车两照片均入库且为独立资产",
+            assetA.HasAsset && assetB.HasAsset && !string.Equals(assetA.AssetId, assetB.AssetId, StringComparison.Ordinal));
+        await PhotoLibraryDatabase.SetRatingAsync(assetA.AssetId!, 3, RatingOriginKind.Manual);
+        await PhotoLibraryDatabase.SetRatingAsync(assetB.AssetId!, 5, RatingOriginKind.Manual);
+
+        var conflictFolder = new LocalFolderRef(conflictDir);
+        var conflictWorkspace = await RatingSyncWorkspaceBuilder.BuildAsync([conflictFolder]);
+        c.Equal("同目录同 stem 两张照片构成两行", 2, conflictWorkspace.Rows.Count);
+        var rowA = conflictWorkspace.Rows.Single(row =>
+            row.Cells.Values.Any(cell => cell.File?.Name == "shared.ARW"));
+        var rowB = conflictWorkspace.Rows.Single(row =>
+            row.Cells.Values.Any(cell => cell.File?.Name == "shared.TIF"));
+        var conflictStandard = FindDatabaseColumn(conflictWorkspace);
+        var conflictXmp = FindSidecarColumn(conflictWorkspace, conflictFolder);
+        c.True("两逻辑行映射到同一物理 sidecar 单元格",
+            rowA.Cells[conflictXmp.Id].File != null &&
+            rowA.Cells[conflictXmp.Id].File!.StorageId == rowB.Cells[conflictXmp.Id].File!.StorageId);
+        var conflictPlan = BuildPlan(
+            conflictWorkspace,
+            conflictStandard,
+            [conflictXmp],
+            RatingSyncConflictPolicy.OverwriteTarget,
+            allowCreateSidecar: true);
+        var planA = conflictPlan.GetCellPlan(rowA.RowId, conflictXmp.Id);
+        var planB = conflictPlan.GetCellPlan(rowB.RowId, conflictXmp.Id);
+        c.True("跨行冲突规划两行均可执行且目标星级不同",
+            planA is { Action: RatingSyncCellActionKind.WriteSidecar, IsExecutable: true, TargetRating: 3 } &&
+            planB is { Action: RatingSyncCellActionKind.WriteSidecar, IsExecutable: true, TargetRating: 5 });
+
+        var conflictResult = await RatingSyncExecutor.ExecuteAsync(conflictPlan, safeMode: true);
+        c.Equal("跨行物理目标冲突执行成功 0 项", 0, conflictResult.SucceededCount);
+        c.Equal("跨行物理目标冲突两项均失败", 2, conflictResult.FailedCount);
+        c.True("跨行物理目标冲突项均带可读错误",
+            conflictResult.Outcomes.Count == 2 &&
+            conflictResult.Outcomes.All(outcome => !outcome.Succeeded && !outcome.Canceled &&
+                !string.IsNullOrEmpty(outcome.Error)));
+        c.Bytes("跨行物理目标冲突侧车字节零修改", conflictSidecar, await File.ReadAllBytesAsync(conflictSidecarPath));
+        c.NoTempArtifacts("跨行物理目标冲突无 .tmp/.bak 残留", conflictDir);
+        c.Equal("跨行物理目标冲突后写盘追踪归零", 0, DiskWriteTracker.ActiveCount);
+
+        // 两行映射同一物理目标且目标星级一致：去重后只写一次。
+        string dedupeDir = CreateSubDir(baseDir, "dedupe");
+        string dedupePhotoA = CopyFixture("Fixtures/raw/A7C01489.ARW", dedupeDir, "shared.ARW");
+        string dedupePhotoB = CopyFixture("Fixtures/raw/A7C01495.ARW", dedupeDir, "shared.TIF");
+        string dedupeSidecarPath = Path.Combine(dedupeDir, "shared.xmp");
+        byte[] dedupeSidecar = MinimalXmpSidecarBuilder.BuildBytes(1);
+        await File.WriteAllBytesAsync(dedupeSidecarPath, dedupeSidecar);
+
+        var dedupeProbeA = await ExifLoader.LoadIdentityProbeAsync(new LocalFileRef(dedupePhotoA));
+        var dedupeProbeB = await ExifLoader.LoadIdentityProbeAsync(new LocalFileRef(dedupePhotoB));
+        var dedupeAssetA = await PhotoLibraryDatabase.ResolveAssetAsync(dedupeProbeA!.Value.Identity);
+        var dedupeAssetB = await PhotoLibraryDatabase.ResolveAssetAsync(dedupeProbeB!.Value.Identity);
+        await PhotoLibraryDatabase.SetRatingAsync(dedupeAssetA.AssetId!, 5, RatingOriginKind.Manual);
+        await PhotoLibraryDatabase.SetRatingAsync(dedupeAssetB.AssetId!, 5, RatingOriginKind.Manual);
+
+        var dedupeFolder = new LocalFolderRef(dedupeDir);
+        var dedupeWorkspace = await RatingSyncWorkspaceBuilder.BuildAsync([dedupeFolder]);
+        c.Equal("同目标星级样例构成两行", 2, dedupeWorkspace.Rows.Count);
+        var dedupeStandard = FindDatabaseColumn(dedupeWorkspace);
+        var dedupeXmp = FindSidecarColumn(dedupeWorkspace, dedupeFolder);
+        var dedupePlan = BuildPlan(
+            dedupeWorkspace,
+            dedupeStandard,
+            [dedupeXmp],
+            RatingSyncConflictPolicy.OverwriteTarget,
+            allowCreateSidecar: true);
+        c.Equal("同目标星级规划两行均可执行",
+            2,
+            dedupeWorkspace.Rows.Count(row =>
+                dedupePlan.GetCellPlan(row.RowId, dedupeXmp.Id) is
+                    { Action: RatingSyncCellActionKind.WriteSidecar, IsExecutable: true, TargetRating: 5 }));
+
+        var dedupeResult = await RatingSyncExecutor.ExecuteAsync(dedupePlan, safeMode: true);
+        c.Equal("同目标星级去重只写一次", 1, dedupeResult.SucceededCount);
+        c.Equal("同目标星级无失败项", 0, dedupeResult.FailedCount);
+        c.Equal("同目标星级仅产生一个执行结果", 1, dedupeResult.Outcomes.Count);
+        c.Equal("同目标星级侧车回读 5 星",
+            5,
+            XmpRatingReader.ReadPacket(await File.ReadAllBytesAsync(dedupeSidecarPath), XmpRatingSource.Sidecar).Value);
+        var dedupeLogs = await PhotoLibraryDatabase.GetSyncLogByBatchAsync(dedupeResult.BatchId);
+        c.Equal("同目标星级物理 .xmp 审计仅 1 条", 1, dedupeLogs.Count);
+    }
+
+    // ------------------------------------------------------------------ Rejected(-1) 不传播
+
+    private static async Task CheckRejectedStandardNotPropagatedAsync(Checks c, string root)
+    {
+        c.Section("场景 11：Rejected(-1) 仅只读识别，不作为同步写入目标值传播");
+        var baseDir = CreateSubDir(root, "rejected-standard");
+
+        // 1) 标准列为 DB -1：目标内嵌列与待新建 XMP 列都不得规划写 -1。
+        var (folder, photoPath) = await CreateSingleHeicAsync(
+            c, baseDir, "db-rejected", HeicTimeFor("db-rejected"), "850", 0);
+        var probe = await ExifLoader.LoadIdentityProbeAsync(new LocalFileRef(photoPath));
+        var asset = await PhotoLibraryDatabase.ResolveAssetAsync(probe!.Value.Identity);
+        c.True("DB -1 标准样例已入库", asset.HasAsset);
+        await PhotoLibraryDatabase.SetRatingAsync(asset.AssetId!, -1, RatingOriginKind.Manual);
+        byte[] photoBefore = await File.ReadAllBytesAsync(photoPath);
+
+        var workspace = await RatingSyncWorkspaceBuilder.BuildAsync([folder]);
+        var row = workspace.Rows.Single();
+        var standard = FindDatabaseColumn(workspace);
+        var embedded = FindFormatColumn(workspace, folder, "HEIC");
+        var xmpColumn = FindSidecarColumn(workspace, folder);
+        var plan = BuildPlan(
+            workspace,
+            standard,
+            [embedded, xmpColumn],
+            RatingSyncConflictPolicy.OverwriteTarget,
+            allowCreateSidecar: true);
+        var embeddedCellPlan = plan.GetCellPlan(row.RowId, embedded.Id);
+        var xmpCellPlan = plan.GetCellPlan(row.RowId, xmpColumn.Id);
+        c.True("DB -1 标准不规划可执行写入且不传播 -1",
+            embeddedCellPlan is { IsExecutable: false } && embeddedCellPlan.TargetRating != -1 &&
+            xmpCellPlan is { IsExecutable: false } && xmpCellPlan.TargetRating != -1 &&
+            plan.PlannedCells.Values.All(cell => !cell.IsExecutable && cell.TargetRating != -1));
+        c.Equal("DB -1 标准无待执行项", 0, plan.Summary.TotalExecutableCount);
+        var fillPlan = BuildPlan(
+            workspace,
+            standard,
+            [embedded, xmpColumn],
+            RatingSyncConflictPolicy.FillMissingOnly,
+            allowCreateSidecar: true);
+        c.True("DB -1 标准 FillMissingOnly 同样不规划可执行写入且不传播 -1",
+            fillPlan.PlannedCells.Values.All(cell => !cell.IsExecutable && cell.TargetRating != -1));
+
+        var result = await RatingSyncExecutor.ExecuteAsync(plan, safeMode: true);
+        c.Equal("DB -1 标准同步成功 0 项", 0, result.SucceededCount);
+        c.Equal("DB -1 标准同步失败 0 项", 0, result.FailedCount);
+        c.Bytes("DB -1 标准原文件字节零修改", photoBefore, await File.ReadAllBytesAsync(photoPath));
+        c.True("DB -1 标准不创建 sidecar", !File.Exists(Path.Combine(Path.GetDirectoryName(photoPath)!, "color-srgb.xmp")));
+        c.Equal("DB -1 标准数据库保持 -1", -1, (await PhotoLibraryDatabase.GetRatingAsync(asset.AssetId!))?.Value);
+
+        // 2) 标准列为内嵌 -1：目标 DB 缺失记录也不得规划写入 -1。
+        string embeddedDir = CreateSubDir(baseDir, "embedded-rejected");
+        string embeddedPath = Path.Combine(embeddedDir, "color-srgb.heic");
+        await CreateIdentifiableHeicAsync(
+            c, "Fixtures/heif/color-srgb.heic", embeddedPath, HeicTimeFor("embedded-rejected"), "851");
+        await WriteEmbeddedAsync(embeddedPath, -1);
+        c.True("内嵌样例预置 Rejected(-1)",
+            (await ReadEmbeddedAsync(embeddedPath)).State == XmpRatingState.Rejected);
+        var embeddedProbe = await ExifLoader.LoadIdentityProbeAsync(new LocalFileRef(embeddedPath));
+        var embeddedAsset = await PhotoLibraryDatabase.ResolveAssetAsync(embeddedProbe!.Value.Identity);
+        c.True("内嵌 -1 标准样例入库且 DB 无星级记录",
+            embeddedAsset.HasAsset && await PhotoLibraryDatabase.GetRatingAsync(embeddedAsset.AssetId!) is null);
+        byte[] embeddedBefore = await File.ReadAllBytesAsync(embeddedPath);
+
+        var embeddedFolder = new LocalFolderRef(embeddedDir);
+        var embeddedWorkspace = await RatingSyncWorkspaceBuilder.BuildAsync([embeddedFolder]);
+        var embeddedRow = embeddedWorkspace.Rows.Single();
+        var embeddedStandard = FindFormatColumn(embeddedWorkspace, embeddedFolder, "HEIC");
+        var database = FindDatabaseColumn(embeddedWorkspace);
+        var embeddedPlan = BuildPlan(
+            embeddedWorkspace,
+            embeddedStandard,
+            [database],
+            RatingSyncConflictPolicy.OverwriteTarget,
+            allowCreateSidecar: false);
+        var databaseCellPlan = embeddedPlan.GetCellPlan(embeddedRow.RowId, database.Id);
+        c.True("内嵌 -1 标准不规划写库且不传播 -1",
+            databaseCellPlan is { IsExecutable: false } && databaseCellPlan.TargetRating != -1 &&
+            embeddedPlan.PlannedCells.Values.All(cell => !cell.IsExecutable && cell.TargetRating != -1));
+        c.Equal("内嵌 -1 标准无待执行项", 0, embeddedPlan.Summary.TotalExecutableCount);
+        var fillEmbeddedPlan = BuildPlan(
+            embeddedWorkspace,
+            embeddedStandard,
+            [database],
+            RatingSyncConflictPolicy.FillMissingOnly,
+            allowCreateSidecar: false);
+        c.True("内嵌 -1 标准 FillMissingOnly 同样不规划写库且不传播 -1",
+            fillEmbeddedPlan.PlannedCells.Values.All(cell => !cell.IsExecutable && cell.TargetRating != -1));
+
+        var embeddedResult = await RatingSyncExecutor.ExecuteAsync(embeddedPlan, safeMode: true);
+        c.Equal("内嵌 -1 标准同步成功 0 项", 0, embeddedResult.SucceededCount);
+        c.Equal("内嵌 -1 标准同步失败 0 项", 0, embeddedResult.FailedCount);
+        c.Bytes("内嵌 -1 标准原文件字节零修改", embeddedBefore, await File.ReadAllBytesAsync(embeddedPath));
+        c.True("内嵌 -1 标准数据库仍无星级记录",
+            await PhotoLibraryDatabase.GetRatingAsync(embeddedAsset.AssetId!) is null);
+    }
+
     // ------------------------------------------------------------------ 场景 5：中途取消
 
     private static async Task CheckCancellationAsync(Checks c, string root)
@@ -693,7 +896,7 @@ internal static class RatingSyncChecks
         var first = main.FolderVM.AllFiles.Single(file => file.Name == "A7C01489.ARW");
         var second = main.FolderVM.AllFiles.Single(file => file.Name == "A7C01495.ARW");
         main.CurrentFile = first;
-        c.Equal("初始主屏展示内嵌 0 星", 0, first.Rating);
+        c.Equal("初始主屏跳过 0 星展示 DB 5 星", 5, first.Rating);
         c.Equal("初始主屏读取 DB 5 星", 5, first.DatabaseRating?.Value);
         c.True("初始主屏标记冲突", first.HasRatingConflict);
 

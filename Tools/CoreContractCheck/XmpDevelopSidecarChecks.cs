@@ -5,6 +5,7 @@ using PhotoViewer.Core.Exif;
 using PhotoViewer.Core.Library;
 using PhotoViewer.Core.Platform;
 using PhotoViewer.Core.Rating;
+using PhotoViewer.Core.Rating.Sync;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.Core.Storage.IO;
 
@@ -32,6 +33,9 @@ internal static class XmpDevelopSidecarChecks
             TestStructuralVerifierNegativeCases(c);
             TestWhitespaceLocatorAndRehearsal(c);
             TestBaseline(c);
+            TestAcrFixtureSidecarRatingEdit(c);
+            await TestFirstDevelopBaselineFromRatingOnlyAsync(c, directory).ConfigureAwait(false);
+            await TestDevelopThenSidecarRatingAsync(c, directory).ConfigureAwait(false);
             await TestRealAcrFixtureAsync(c, directory).ConfigureAwait(false);
             await TestUpdateTransactionsAsync(c, directory).ConfigureAwait(false);
             await TestCreateFromRawAsync(c, directory).ConfigureAwait(false);
@@ -296,6 +300,184 @@ internal static class XmpDevelopSidecarChecks
         c.ThrowsExact<ArgumentOutOfRangeException>("基线 rating=-2 拒绝", () => XmpDevelopBaselineBuilder.BuildPacket(rawName, -2, baseline));
         c.ThrowsExact<ArgumentOutOfRangeException>("基线 rating=6 拒绝", () => XmpDevelopBaselineBuilder.BuildPacket(rawName, 6, baseline));
         c.ThrowsExact<ArgumentException>("基线路径型 rawFileName 拒绝", () => XmpDevelopBaselineBuilder.BuildPacket("sub/" + rawName, 1, baseline));
+    }
+
+    private static void TestAcrFixtureSidecarRatingEdit(Checks c)
+    {
+        string fixturePath = ResolveRepoFile(DevelopFixtureRelative);
+        byte[] sourceBytes = File.ReadAllBytes(fixturePath);
+        string sourceText = Encoding.UTF8.GetString(sourceBytes);
+        const string ratingAttribute = "xmp:Rating=\"3\" ";
+        int ratingIndex = sourceText.IndexOf(ratingAttribute, StringComparison.Ordinal);
+        c.True("评分插入夹具定位唯一 xmp:Rating=\"3\" 属性",
+            ratingIndex >= 0 && sourceText.IndexOf("xmp:Rating", ratingIndex + ratingAttribute.Length, StringComparison.Ordinal) < 0);
+        byte[] noRatingBytes = Encoding.UTF8.GetBytes(sourceText.Remove(ratingIndex, ratingAttribute.Length));
+        c.True("去除 Rating 的 ACR 19 侧车无 xmp:Rating",
+            XmpRatingReader.ReadPacket(noRatingBytes, XmpRatingSource.Sidecar).State == XmpRatingState.Missing);
+
+        var beforeTables = SnapshotTablePayloads(noRatingBytes);
+        var beforeCrs = SnapshotCrs(noRatingBytes);
+        var beforeDoc = XDocument.Parse(Encoding.UTF8.GetString(noRatingBytes), LoadOptions.PreserveWhitespace);
+        var beforeDesc = SingleTopDescription(beforeDoc);
+        var beforeLook = beforeDesc.Element(XName.Get("Look", Crs));
+        var beforeFilter = beforeDesc.Element(XName.Get("FilterList", Crs));
+        var beforeCompatible = beforeDesc.Attribute(XName.Get("CompatibleVersion", Crs))?.Value;
+
+        var inserted = XmpDevelopEditor.ApplySidecarRatingEdit(noRatingBytes, 4);
+        c.True("无 xmp:Rating 的 ACR 19 调色侧车插入评分成功", inserted.Succeeded, inserted.Error ?? "");
+        if (inserted.Packet is not { } insertedPacket) return;
+        c.True("插入评分后侧车评分自检通过", XmpDevelopEditor.VerifySidecarRatingPacket(noRatingBytes, insertedPacket, 4).Succeeded);
+        c.True("插入评分后 xmp:Rating 以属性形态写入且后至少两格空白",
+            ParseRatingAttribute(insertedPacket) == "4" && RatingTrailingWhitespaceAtLeastTwo(insertedPacket));
+        c.True("插入评分后 Rating 语义为 Rated 4",
+            XmpRatingReader.ReadPacket(insertedPacket, XmpRatingSource.Sidecar) is { State: XmpRatingState.Rated, Value: 4 });
+        c.True("插入评分后 Table_* SHA-256 不变", beforeTables.SequenceEqual(SnapshotTablePayloads(insertedPacket)));
+        c.True("插入评分后全部 crs 调色参数不变", beforeCrs.SequenceEqual(SnapshotCrs(insertedPacket)));
+        var afterDoc = XDocument.Parse(Encoding.UTF8.GetString(insertedPacket), LoadOptions.PreserveWhitespace);
+        var afterDesc = SingleTopDescription(afterDoc);
+        c.True("插入评分后 Look/FilterList 完整保留",
+            XNode.DeepEquals(beforeLook, afterDesc.Element(XName.Get("Look", Crs))) &&
+            XNode.DeepEquals(beforeFilter, afterDesc.Element(XName.Get("FilterList", Crs))));
+        c.Equal("插入评分后 CompatibleVersion 保留", beforeCompatible, afterDesc.Attribute(XName.Get("CompatibleVersion", Crs))?.Value);
+        c.True("插入评分后支持 -1 ↔ 5 双向原位写",
+            XmpRatingSpanLocator.TrySetValue(insertedPacket, -1, out var negative, out _) && negative != null &&
+            XmpRatingSpanLocator.TrySetValue(negative, 5, out _, out _) &&
+            XmpRatingSpanLocator.TrySetValue(insertedPacket, 5, out var five, out _) && five != null &&
+            XmpRatingSpanLocator.TrySetValue(five, -1, out _, out _));
+        c.True("越界评分插入拒绝", !XmpDevelopEditor.ApplySidecarRatingEdit(noRatingBytes, -2).Succeeded &&
+            !XmpDevelopEditor.ApplySidecarRatingEdit(noRatingBytes, 6).Succeeded);
+
+        var updated = XmpDevelopEditor.ApplySidecarRatingEdit(sourceBytes, 5);
+        c.True("ACR 侧车已有属性形态 Rating 原地更新成功", updated.Succeeded, updated.Error ?? "");
+        if (updated.Packet is { } updatedPacket)
+        {
+            c.True("更新后 Rating 为 Rated 5 且属性形态保持",
+                ParseRatingAttribute(updatedPacket) == "5" &&
+                XmpRatingReader.ReadPacket(updatedPacket, XmpRatingSource.Sidecar) is { State: XmpRatingState.Rated, Value: 5 });
+            c.True("更新评分后 Table_* 与 crs 参数不变",
+                SnapshotTablePayloads(sourceBytes).SequenceEqual(SnapshotTablePayloads(updatedPacket)) &&
+                SnapshotCrs(sourceBytes).SequenceEqual(SnapshotCrs(updatedPacket)));
+        }
+    }
+
+    private static async Task TestFirstDevelopBaselineFromRatingOnlyAsync(Checks c, string root)
+    {
+        string dir = Path.Combine(root, "first-develop-baseline");
+        Directory.CreateDirectory(dir);
+        var baseline = new XmpDevelopBaseline("Adobe Standard", "Adobe Color", 5450, 12);
+        byte[] ratingOnly = MinimalXmpSidecarBuilder.BuildBytes(3);
+        c.True("主屏评分新建的最小纯评分 sidecar 无调色基线", !XmpDevelopEditor.HasDevelopBaseline(ratingOnly));
+        c.True("完整 Camera Raw 基线包被识别为已含调色基线",
+            XmpDevelopEditor.HasDevelopBaseline(XmpDevelopBaselineBuilder.BuildPacket("Probe.ARW", 3, baseline)));
+
+        var edits = new[]
+        {
+            XmpDevelopScalarEdit.Crs("Exposure2012", "+0.75"),
+            XmpDevelopScalarEdit.Crs("Contrast2012", "-20"),
+        };
+        string sidecarPath = Path.Combine(dir, "RatingFirst.xmp");
+        File.WriteAllBytes(sidecarPath, ratingOnly);
+        var writer = new XmpDevelopSidecarWriter();
+        var written = await writer
+            .UpdateOrInitializeDevelopAsync(new LocalFileRef(sidecarPath), baseline, edits, "RatingFirst.ARW")
+            .ConfigureAwait(false);
+        c.True("首次调色基线写入返回 Created=false", !written.Created);
+        c.Bytes("首次调色基线落盘字节等于回读包", written.Packet, File.ReadAllBytes(sidecarPath));
+        c.True("首次调色基线写后自检通过",
+            XmpDevelopEditor.VerifyFirstDevelopBaseline(ratingOnly, written.Packet, baseline, edits, "RatingFirst.ARW").Succeeded);
+        c.True("首次调色后识别为已有调色基线", XmpDevelopEditor.HasDevelopBaseline(written.Packet));
+
+        var doc = XDocument.Parse(Encoding.UTF8.GetString(written.Packet), LoadOptions.PreserveWhitespace);
+        var desc = SingleTopDescription(doc);
+        XNamespace crsNs = XNamespace.Get(Crs);
+        c.Equal("首次调色完整基线 ProcessVersion", "15.4", desc.Attribute(crsNs + "ProcessVersion")?.Value);
+        c.Equal("首次调色完整基线 HasSettings=True", "True", desc.Attribute(crsNs + "HasSettings")?.Value);
+        c.Equal("首次调色完整基线 AlreadyApplied=False", "False", desc.Attribute(crsNs + "AlreadyApplied")?.Value);
+        c.Equal("首次调色完整基线 RawFileName", "RatingFirst.ARW", desc.Attribute(crsNs + "RawFileName")?.Value);
+        c.Equal("首次调色完整基线 CameraProfile", "Adobe Standard", desc.Attribute(crsNs + "CameraProfile")?.Value);
+        c.Equal("首次调色完整基线 WhiteBalance", "As Shot", desc.Attribute(crsNs + "WhiteBalance")?.Value);
+        c.Equal("首次调色完整基线 Temperature", "5450", desc.Attribute(crsNs + "Temperature")?.Value);
+        c.Equal("首次调色完整基线 Tint", "+12", desc.Attribute(crsNs + "Tint")?.Value);
+        c.Equal("首次调色完整基线 Look Name", "Adobe Color", desc.Element(crsNs + "Look")?.Element(crsNs + "Name")?.Value);
+        c.Equal("首次调色完整基线默认锐化", "40", desc.Attribute(crsNs + "Sharpness")?.Value);
+        c.Equal("首次调色完整基线默认镜头开关", "1", desc.Attribute(crsNs + "LensProfileEnable")?.Value);
+        c.Equal("首次调色完整基线默认 HSL", "0", desc.Attribute(crsNs + "SaturationAdjustmentMagenta")?.Value);
+        c.True("首次调色完整基线默认曲线/Look/PointColors/ColorVariance 全部落地",
+            new[]
+            {
+                "ToneCurvePV2012", "ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue",
+                "Look", "PointColors", "ColorVariance",
+            }.All(name => desc.Elements(crsNs + name).Any()));
+        c.Equal("首次调色编辑项 Exposure2012 生效", "+0.75", desc.Attribute(crsNs + "Exposure2012")?.Value);
+        c.Equal("首次调色编辑项 Contrast2012 生效", "-20", desc.Attribute(crsNs + "Contrast2012")?.Value);
+        c.True("首次调色保留原有 xmp:Rating=3",
+            XmpRatingReader.ReadPacket(written.Packet, XmpRatingSource.Sidecar) is { State: XmpRatingState.Rated, Value: 3 });
+        c.True("首次调色后 Rating 后至少两格空白且 -1 ↔ 5 双向原位写可用",
+            RatingTrailingWhitespaceAtLeastTwo(written.Packet) &&
+            XmpRatingSpanLocator.TrySetValue(written.Packet, -1, out var negative, out _) && negative != null &&
+            XmpRatingSpanLocator.TrySetValue(negative, 5, out _, out _));
+
+        byte[] withUnknown = BuildRatingOnlyWithUnknownNodes();
+        c.True("含未知节点的最小纯评分侧车仍无调色基线", !XmpDevelopEditor.HasDevelopBaseline(withUnknown));
+        var direct = XmpDevelopEditor.ApplyFirstDevelopBaseline(
+            withUnknown,
+            baseline,
+            new[] { XmpDevelopScalarEdit.Crs("Exposure2012", "+0.25") });
+        c.True("直接首次基线合并成功且自检通过", direct.Succeeded, direct.Error ?? "");
+        if (direct.Packet is { } directPacket)
+        {
+            var directDoc = XDocument.Parse(Encoding.UTF8.GetString(directPacket), LoadOptions.PreserveWhitespace);
+            var directDesc = SingleTopDescription(directDoc);
+            XNamespace future = XNamespace.Get("https://example.invalid/future/");
+            c.Equal("直接首次基线保留未知属性", "keep-me", directDesc.Attribute(future + "Marker")?.Value);
+            c.Equal("直接首次基线保留未知子树", "保留值",
+                directDesc.Element(future + "Struct")?.Element(future + "Value")?.Value);
+            c.True("直接首次基线保留 Rating=5",
+                XmpRatingReader.ReadPacket(directPacket, XmpRatingSource.Sidecar) is { State: XmpRatingState.Rated, Value: 5 });
+            c.Equal("直接首次基线 Exposure2012 生效", "+0.25", directDesc.Attribute(crsNs + "Exposure2012")?.Value);
+        }
+    }
+
+    private static async Task TestDevelopThenSidecarRatingAsync(Checks c, string root)
+    {
+        string dir = Path.Combine(root, "develop-then-rating");
+        Directory.CreateDirectory(dir);
+        string sidecarPath = Path.Combine(dir, "Sample.xmp");
+        File.Copy(ResolveRepoFile(DevelopFixtureRelative), sidecarPath, overwrite: true);
+        var writer = new XmpDevelopSidecarWriter();
+        var edits = new[]
+        {
+            XmpDevelopScalarEdit.Crs("Exposure2012", "+1.10"),
+            XmpDevelopScalarEdit.Crs("Dehaze", "+15"),
+        };
+        var developed = await writer.UpdateAsync(new LocalFileRef(sidecarPath), edits).ConfigureAwait(false);
+        byte[] developedBytes = File.ReadAllBytes(sidecarPath);
+        c.Bytes("调色保存落盘成功", developed.Packet, developedBytes);
+
+        var tableDigests = SnapshotTablePayloads(developedBytes);
+        var crsSnapshot = SnapshotCrs(developedBytes);
+        var beforeDoc = XDocument.Parse(Encoding.UTF8.GetString(developedBytes), LoadOptions.PreserveWhitespace);
+        var beforeDesc = SingleTopDescription(beforeDoc);
+        var beforeLook = beforeDesc.Element(XName.Get("Look", Crs));
+        var beforeFilter = beforeDesc.Element(XName.Get("FilterList", Crs));
+
+        var rated = XmpDevelopEditor.ApplySidecarRatingEdit(developedBytes, 2);
+        c.True("调色保存后的侧车评分修改成功", rated.Succeeded, rated.Error ?? "");
+        if (rated.Packet is not { } ratedPacket) return;
+        c.True("调色后评分修改共享自检通过", XmpDevelopEditor.VerifySidecarRatingPacket(developedBytes, ratedPacket, 2).Succeeded);
+        c.True("调色后新评分 Rating=2 生效",
+            XmpRatingReader.ReadPacket(ratedPacket, XmpRatingSource.Sidecar) is { State: XmpRatingState.Rated, Value: 2 });
+        c.True("调色后改评 Table_* SHA-256 完整保留", tableDigests.SequenceEqual(SnapshotTablePayloads(ratedPacket)));
+        c.True("调色后改评全部 crs 参数完整保留", crsSnapshot.SequenceEqual(SnapshotCrs(ratedPacket)));
+        var afterDoc = XDocument.Parse(Encoding.UTF8.GetString(ratedPacket), LoadOptions.PreserveWhitespace);
+        var afterDesc = SingleTopDescription(afterDoc);
+        c.True("调色后改评 Look/FilterList 完整保留",
+            XNode.DeepEquals(beforeLook, afterDesc.Element(XName.Get("Look", Crs))) &&
+            XNode.DeepEquals(beforeFilter, afterDesc.Element(XName.Get("FilterList", Crs))));
+        c.True("调色后改评仍支持 -1 ↔ 5 双向原位写",
+            RatingTrailingWhitespaceAtLeastTwo(ratedPacket) &&
+            XmpRatingSpanLocator.TrySetValue(ratedPacket, -1, out var negative, out _) && negative != null &&
+            XmpRatingSpanLocator.TrySetValue(negative, 5, out _, out _));
     }
 
     private static async Task TestRealAcrFixtureAsync(Checks c, string root)
@@ -880,6 +1062,25 @@ internal static class XmpDevelopSidecarChecks
         }
 
         return count >= 2;
+    }
+
+    private static string? ParseRatingAttribute(byte[] packet)
+    {
+        var doc = XDocument.Parse(Encoding.UTF8.GetString(packet), LoadOptions.PreserveWhitespace);
+        return SingleTopDescription(doc).Attribute(XName.Get("Rating", Xmp))?.Value;
+    }
+
+    private static byte[] BuildRatingOnlyWithUnknownNodes()
+    {
+        string xml =
+            $"<?xpacket begin=\"\uFEFF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n" +
+            $"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"{Rdf}\">" +
+            $"<rdf:Description rdf:about=\"\" xmlns:xmp=\"{Xmp}\" " +
+            $"xmlns:future=\"https://example.invalid/future/\" " +
+            $"xmp:Rating=\"5\"   future:Marker=\"keep-me\">" +
+            $"<future:Struct rdf:parseType=\"Resource\"><future:Value>保留值</future:Value></future:Struct>" +
+            "</rdf:Description></rdf:RDF></x:xmpmeta>\n<?xpacket end=\"w\"?>";
+        return Encoding.UTF8.GetBytes(xml);
     }
 
     private static XElement SingleTopDescription(XDocument doc) =>

@@ -576,8 +576,8 @@ internal static class OpenRequestChannelChecks
             main.FolderVM.AllFiles.Count);
 
         // 刷新在返回前已 await 复用对象的元数据重读，直接断言，不再轮询。
-        c.True("非目标文件也刷新全部 Rating", a.Rating == 4 && b.Rating == 2,
-            $"a.Rating={a.Rating}(4) b.Rating={b.Rating}(2)");
+        c.True("非目标文件也刷新全部 Rating", a.Rating == 5 && b.Rating == 2,
+            $"a.Rating={a.Rating}(5) b.Rating={b.Rating}(2)");
         c.True("非目标文件也刷新基本属性",
             a.FileSize == aSize && a.ModifiedDate == aModified && b.ModifiedDate == bModified,
             $"a.Size={a.FileSize}({aSize}) a.Mod={a.ModifiedDate:O}({aModified:O}) "
@@ -616,8 +616,8 @@ internal static class OpenRequestChannelChecks
         var sidecarGone = a.RatingSources.All(source => source.Source != XmpRatingSource.Sidecar);
         var sidecarAdded = b.RatingSources.Any(source =>
             source.Source == XmpRatingSource.Sidecar && source.NumericValue == 2);
-        c.True("当前目标刷新整个目录的 Rating", a.Rating == 3 && b.Rating == 4,
-            $"a.Rating={a.Rating}(3) b.Rating={b.Rating}(4)");
+        c.True("当前目标刷新整个目录的 Rating", a.Rating == 3 && b.Rating == 2,
+            $"a.Rating={a.Rating}(3) b.Rating={b.Rating}(2)");
         c.True("当前目标刷新整个目录的属性",
             a.ModifiedDate == aModifiedAgain && b.ModifiedDate == bModifiedAgain,
             $"a.Mod={a.ModifiedDate:O}({aModifiedAgain:O}) b.Mod={b.ModifiedDate:O}({bModifiedAgain:O})");
@@ -645,8 +645,8 @@ internal static class OpenRequestChannelChecks
             $"after={main.CurrentFile?.Name ?? "null"}");
         c.True("拖入也发现新增", Find(main, "f.jpg") != null, DescribeAll(main));
         c.True("拖入也发现删除", Find(main, "e.jpg") == null, DescribeAll(main));
-        c.True("拖入也刷新非目标文件评分", a.Rating == 5 && b.Rating == 1,
-            $"a.Rating={a.Rating}(5) b.Rating={b.Rating}(1)");
+        c.True("拖入也刷新非目标文件评分", a.Rating == 5 && b.Rating == 2,
+            $"a.Rating={a.Rating}(5) b.Rating={b.Rating}(2)");
     }
 
     private static ImageFile? Find(MainViewModel main, string name) =>

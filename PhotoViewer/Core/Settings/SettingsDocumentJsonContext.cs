@@ -9,6 +9,7 @@ namespace PhotoViewer.Core.Settings;
     WriteIndented = true)]
 [JsonSerializable(typeof(SettingsDocumentDto))]
 [JsonSerializable(typeof(GestureDto))]
+[JsonSerializable(typeof(RatingSourceDto))]
 internal sealed partial class SettingsDocumentJsonContext : JsonSerializerContext
 {
 }

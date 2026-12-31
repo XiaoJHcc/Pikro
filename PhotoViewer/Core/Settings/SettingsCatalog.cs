@@ -32,6 +32,30 @@ public sealed record ExifFieldDefinition(string Id, bool IsEnabledByDefault)
     };
 }
 
+/// <summary>星级来源稳定 Id（SETTINGS-09）：外置 XMP、RAW、常规（JPG / HEIF / WebP / TIFF）与星级数据库。</summary>
+public static class RatingSourceIds
+{
+    public const string Sidecar = "sidecar";
+    public const string Raw = "raw";
+    public const string Standard = "standard";
+    public const string Database = "database";
+}
+
+/// <summary>星级来源定义：稳定 Id、默认启用状态与展示属性；显示名按当前语言解析。</summary>
+public sealed record RatingSourceDefinition(string Id, bool IsEnabledByDefault)
+{
+    public string DisplayName => Id switch
+    {
+        RatingSourceIds.Sidecar => Strings.Settings.RatingSourceSidecar,
+        RatingSourceIds.Raw => Strings.Settings.RatingSourceRaw,
+        RatingSourceIds.Standard => Strings.Settings.RatingSourceStandard,
+        RatingSourceIds.Database => Strings.Rating.SourceDatabase,
+        _ => Id,
+    };
+
+    public bool HasInfoButton => Id == RatingSourceIds.Standard;
+}
+
 /// <summary>控制栏命令定义：稳定 Id 与默认绑定；名称和提示按当前语言解析。</summary>
 public sealed record CommandDefinition(
     string Id,
@@ -107,6 +131,14 @@ public static class SettingsCatalog
         new("Flash", false),
     ];
 
+    public static ImmutableArray<RatingSourceDefinition> RatingSources { get; } =
+    [
+        new(RatingSourceIds.Sidecar, true),
+        new(RatingSourceIds.Raw, true),
+        new(RatingSourceIds.Standard, true),
+        new(RatingSourceIds.Database, true),
+    ];
+
     public static ImmutableArray<CommandDefinition> Commands { get; } =
     [
         new("Open", "\uf6b5", false,
@@ -161,6 +193,9 @@ public static class SettingsCatalog
     public static ImmutableArray<ExifFieldSetting> DefaultExifFields { get; } =
         ExifFields.Select(definition => new ExifFieldSetting(definition.Id, definition.IsEnabledByDefault)).ToImmutableArray();
 
+    public static ImmutableArray<RatingSourceSetting> DefaultRatingSources { get; } =
+        RatingSources.Select(definition => new RatingSourceSetting(definition.Id, definition.IsEnabledByDefault)).ToImmutableArray();
+
     public static ImmutableArray<HotkeySetting> DefaultHotkeys { get; } =
         Commands.Select(definition => new HotkeySetting(
             definition.Id,
@@ -180,6 +215,9 @@ public static class SettingsCatalog
     private static readonly IReadOnlyDictionary<string, ExifFieldDefinition> ExifFieldsById =
         ExifFields.ToDictionary(definition => definition.Id, StringComparer.Ordinal);
 
+    private static readonly IReadOnlyDictionary<string, RatingSourceDefinition> RatingSourcesById =
+        RatingSources.ToDictionary(definition => definition.Id, StringComparer.Ordinal);
+
     private static readonly IReadOnlyDictionary<string, CommandDefinition> CommandsById =
         Commands.ToDictionary(definition => definition.Id, StringComparer.Ordinal);
 
@@ -188,6 +226,9 @@ public static class SettingsCatalog
 
     public static bool TryGetExifField(string id, out ExifFieldDefinition definition)
         => ExifFieldsById.TryGetValue(id, out definition!);
+
+    public static bool TryGetRatingSource(string id, out RatingSourceDefinition definition)
+        => RatingSourcesById.TryGetValue(id, out definition!);
 
     public static bool TryGetCommand(string id, out CommandDefinition definition)
         => CommandsById.TryGetValue(id, out definition!);

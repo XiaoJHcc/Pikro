@@ -4,12 +4,12 @@ namespace PhotoViewer.Core.Settings;
 
 /// <summary>
 /// 产品功能开放策略：与设置持久化模型、底层数据库门面分离。
-/// 当前版本不开放星级数据库的产品入口；未来开放时只翻转 <see cref="IsRatingDatabaseExposed"/>。
+/// 当前版本已开放星级数据库（通过身份安全门禁后启用）。
 /// </summary>
 public static class FeatureExposurePolicy
 {
-    /// <summary>是否向产品运行入口开放星级数据库（当前版本关闭）。</summary>
-    public const bool IsRatingDatabaseExposed = false;
+    /// <summary>是否向产品运行入口开放星级数据库。</summary>
+    public const bool IsRatingDatabaseExposed = true;
 
     private static readonly object Gate = new();
     private static bool? _ratingDatabaseExposedOverride;

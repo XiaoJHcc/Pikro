@@ -1255,7 +1255,7 @@ internal static class RatingTransactionRegressionChecks
         using var main = TestPlatform.CreateMainViewModel();
         try
         {
-            c.True("评分库同步前置：产品开放策略保持关闭", !FeatureExposurePolicy.IsRatingDatabaseAvailable);
+            c.True("评分库同步前置：产品开放策略已开放", FeatureExposurePolicy.IsRatingDatabaseAvailable);
 
             await main.FolderVM.OpenFolderAsync(new LocalFolderRef(directory));
             c.True("评分库同步前置：目录评分就绪",
@@ -1300,7 +1300,7 @@ internal static class RatingTransactionRegressionChecks
                 main.Settings.EnableRatingDatabase = true;
                 main.Settings.RatingDatabaseWriteMode = RatingDatabaseWriteMode.FileAndDatabase;
                 coordinator.ForceDatabaseRatingAvailableForTest = true;
-                c.True("强制数据库可用下产品开放策略仍保持关闭", !FeatureExposurePolicy.IsRatingDatabaseAvailable);
+                c.True("产品开放策略保持开放", FeatureExposurePolicy.IsRatingDatabaseAvailable);
                 c.True("契约测试协调器数据库写路径可用", coordinator.IsDatabaseRatingAvailable);
 
                 coordinator.BeforeAcquireGroupGateForTest = async (_, rating) =>

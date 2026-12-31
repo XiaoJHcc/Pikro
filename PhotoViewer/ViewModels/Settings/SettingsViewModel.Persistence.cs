@@ -22,6 +22,8 @@ public partial class SettingsViewModel
         nameof(ShowZoomIndicator),
         nameof(ShowRating),
         nameof(SafeSetRating),
+        nameof(RatingSources),
+        nameof(AutoCreateXmpSidecar),
         nameof(EnableRatingDatabase),
         nameof(RatingDatabaseWriteMode),
         nameof(SameNameAsOnePhoto),
@@ -177,6 +179,10 @@ public partial class SettingsViewModel
             ShowZoomIndicator = ShowZoomIndicator,
             ShowRating = ShowRating,
             SafeSetRating = SafeSetRating,
+            RatingSources = RatingSources
+                .Select(item => new RatingSourceSetting(item.Id, item.IsEnabled))
+                .ToImmutableArray(),
+            AutoCreateXmpSidecar = AutoCreateXmpSidecar,
             EnableRatingDatabase = EnableRatingDatabase,
             RatingDatabaseWriteMode = RatingDatabaseWriteMode,
             SameNameAsOnePhoto = SameNameAsOnePhoto,
@@ -223,6 +229,7 @@ public partial class SettingsViewModel
             ShowZoomIndicator = settings.ShowZoomIndicator;
             ShowRating = settings.ShowRating;
             SafeSetRating = settings.SafeSetRating;
+            AutoCreateXmpSidecar = settings.AutoCreateXmpSidecar;
             EnableRatingDatabase = settings.EnableRatingDatabase;
             RatingDatabaseWriteMode = settings.RatingDatabaseWriteMode;
             SameNameAsOnePhoto = settings.SameNameAsOnePhoto;
@@ -232,6 +239,9 @@ public partial class SettingsViewModel
             ResetExifDisplayItems(settings.ExifFields.IsDefault
                 ? SettingsCatalog.DefaultExifFields
                 : settings.ExifFields);
+            ResetRatingSources(settings.RatingSources.IsDefault
+                ? SettingsCatalog.DefaultRatingSources
+                : settings.RatingSources);
             ResetHotkeys(settings.Hotkeys.IsDefault
                 ? SettingsCatalog.DefaultHotkeys
                 : settings.Hotkeys);
@@ -248,6 +258,7 @@ public partial class SettingsViewModel
             CheckHotkeyConflicts();
             UpdateSelectedFormats();
             UpdateEnabledExifItems();
+            UpdateRatingSourceState();
             if (_session is not null)
                 _session.Draft = CreateSnapshot();
         }
@@ -345,6 +356,52 @@ public partial class SettingsViewModel
         foreach (var item in ExifDisplayItems)
         {
             item.PropertyChanged += OnExifDisplayItemChanged;
+        }
+    }
+
+    private void ResetRatingSources(IEnumerable<RatingSourceSetting> items)
+    {
+        RatingSources.CollectionChanged -= OnRatingSourcesChanged;
+        foreach (var item in RatingSources)
+        {
+            item.PropertyChanged -= OnRatingSourceItemChanged;
+        }
+
+        RatingSources.Clear();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            if (item is null
+                || string.IsNullOrWhiteSpace(item.Id)
+                || !seen.Add(item.Id)
+                || !SettingsCatalog.TryGetRatingSource(item.Id, out var definition))
+            {
+                continue;
+            }
+
+            RatingSources.Add(new RatingSourceItem(
+                definition.Id,
+                definition.DisplayName,
+                item.IsEnabled,
+                definition.HasInfoButton));
+        }
+
+        foreach (var definition in SettingsCatalog.RatingSources)
+        {
+            if (seen.Add(definition.Id))
+            {
+                RatingSources.Add(new RatingSourceItem(
+                    definition.Id,
+                    definition.DisplayName,
+                    definition.IsEnabledByDefault,
+                    definition.HasInfoButton));
+            }
+        }
+
+        RatingSources.CollectionChanged += OnRatingSourcesChanged;
+        foreach (var item in RatingSources)
+        {
+            item.PropertyChanged += OnRatingSourceItemChanged;
         }
     }
 

@@ -72,6 +72,21 @@ public static class RatingSyncPlanner
                 Strings.Sync.BadgeNoStandard, Strings.Sync.DetailNoStandard);
         }
 
+        // RATING-01 / RSYNC-03：-1（已拒绝）仅作只读识别，绝不作为同步写入目标值传播。
+        if (standard == -1)
+        {
+            if (before?.ValueOrNull == -1)
+            {
+                return new RatingSyncPlannedCell(
+                    row.RowId, column.Id, RatingSyncCellActionKind.AlreadySynced, null, before,
+                    Strings.Sync.BadgeSynced, Detail: null, IsExecutable: false);
+            }
+
+            return new RatingSyncPlannedCell(
+                row.RowId, column.Id, RatingSyncCellActionKind.SkipConflict, null, before,
+                Strings.Sync.BadgeConflict, Strings.Sync.DetailTargetConflict, IsExecutable: false);
+        }
+
         if (row.MatchKind == RatingSyncRowMatchKind.Ambiguous)
         {
             return Skip(

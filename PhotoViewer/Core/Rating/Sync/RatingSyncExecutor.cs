@@ -30,8 +30,9 @@ public static class RatingSyncExecutor
         ArgumentNullException.ThrowIfNull(plan);
 
         string batchId = Guid.CreateVersion7().ToString("D");
-        var items = CollectExecutableItems(plan);
-        int totalItems = items.Count;
+        var selection = CollectExecutableItems(plan);
+        var items = selection.Executable;
+        int totalItems = items.Count + selection.Conflicted.Count;
         int completedItems = 0;
         object progressLock = new();
 
@@ -73,6 +74,18 @@ public static class RatingSyncExecutor
                     completed,
                     totalItems,
                     item.Column.HeaderTitle + " · " + item.Row.PrimaryName));
+            }
+        }
+
+        foreach (var conflictGroup in selection.Conflicted
+                     .GroupBy(DedupeKey, StringComparer.OrdinalIgnoreCase))
+        {
+            var groupItems = conflictGroup.ToList();
+            string conflictError = BuildPhysicalTargetConflictError(groupItems);
+            foreach (var item in groupItems)
+            {
+                outcomes.Add(FailedOutcome(item, conflictError));
+                ReportProgress(item);
             }
         }
 
@@ -152,6 +165,13 @@ public static class RatingSyncExecutor
         {
             foreach (var item in databaseItems)
             {
+                if (item.TargetRating < 0)
+                {
+                    outcomes.Add(FailedOutcome(item, RejectedTargetError));
+                    ReportProgress(item);
+                    continue;
+                }
+
                 try
                 {
                     await VerifyStandardSourceAsync(plan, item, CancellationToken.None).ConfigureAwait(false);
@@ -236,7 +256,7 @@ public static class RatingSyncExecutor
             databaseModified);
     }
 
-    private static List<ExecutableItem> CollectExecutableItems(RatingSyncPlan plan)
+    private static ExecutableSelection CollectExecutableItems(RatingSyncPlan plan)
     {
         var items = new List<ExecutableItem>();
         int order = 0;
@@ -258,22 +278,45 @@ public static class RatingSyncExecutor
             }
         }
 
-        if (items.Count <= 1) return items;
+        if (items.Count == 0) return new ExecutableSelection([], []);
 
-        // 同一行同一作用域内多个逻辑列可能指向同一物理目标（内嵌列回退与 XMP 列）：
-        // 优先保留直接的 XMP 列动作并跳过冗余回退，保证物理文件每次同步只写一次。
-        return items
-            .GroupBy(DedupeKey, StringComparer.OrdinalIgnoreCase)
-            .Select(group => group
+        var executable = new List<ExecutableItem>();
+        var conflicted = new List<ExecutableItem>();
+        // 按物理目标身份全局去重（跨列与跨行）：同一物理目标只允许一个写入值，
+        // 目标星级一致时优先保留直接动作并只写一次；星级冲突时全部在动盘前拒绝。
+        foreach (var group in items.GroupBy(DedupeKey, StringComparer.OrdinalIgnoreCase))
+        {
+            var groupItems = group.ToList();
+            if (groupItems.Select(item => item.TargetRating).Distinct().Count() > 1)
+            {
+                conflicted.AddRange(groupItems);
+                continue;
+            }
+
+            executable.Add(groupItems
                 .OrderBy(item => IsFallbackAction(item.Plan.Action) ? 1 : 0)
                 .ThenBy(item => item.Order)
-                .First())
-            .OrderBy(item => item.Order)
-            .ToList();
+                .First());
+        }
+
+        return new ExecutableSelection(
+            executable.OrderBy(item => item.Order).ToList(),
+            conflicted.OrderBy(item => item.Order).ToList());
     }
 
     private static string DedupeKey(ExecutableItem item) =>
-        item.Row.RowId + "\u0001" + item.Column.ScopeId + "\u0001" + item.TargetKey;
+        item.Column.ScopeId + "\u0001" + item.TargetKey;
+
+    private static string BuildPhysicalTargetConflictError(IReadOnlyList<ExecutableItem> items)
+    {
+        string ratings = string.Join(
+            " / ",
+            items.Select(item => item.TargetRating)
+                .Distinct()
+                .OrderBy(value => value)
+                .Select(value => value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        return $"同一物理目标存在冲突的同步星级（{ratings}），已拒绝写入";
+    }
 
     private static bool IsFallbackAction(RatingSyncCellActionKind action) => action is
         RatingSyncCellActionKind.CreateSidecarFallback
@@ -319,6 +362,14 @@ public static class RatingSyncExecutor
         var before = item.Plan.BeforeSnapshot ?? FindCell(item.Row, item.Column.Id)?.Snapshot;
         if (cancellationToken.IsCancellationRequested)
             return FileItemResult.Canceled(item);
+        if (target < 0)
+        {
+            return new FileItemResult(
+                FailedOutcome(item, RejectedTargetError),
+                null,
+                Array.Empty<string>(),
+                null);
+        }
 
         IDisposable? writeScope = null;
         bool touchedDisk = false;
@@ -1307,6 +1358,12 @@ public static class RatingSyncExecutor
         int TargetRating,
         string TargetKey,
         int Order);
+
+    private sealed record ExecutableSelection(
+        IReadOnlyList<ExecutableItem> Executable,
+        IReadOnlyList<ExecutableItem> Conflicted);
+
+    private const string RejectedTargetError = "-1（已拒绝）仅作只读识别，不作为同步写入目标值传播";
 
     private readonly record struct FailureTruth(
         XmpRatingSnapshot After,

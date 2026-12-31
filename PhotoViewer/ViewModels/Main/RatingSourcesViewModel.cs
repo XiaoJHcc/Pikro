@@ -43,12 +43,16 @@ public sealed class RatingSourcesViewModel : ReactiveObject, IDisposable
         private set => this.RaiseAndSetIfChanged(ref _isOpen, value);
     }
 
+    /// <summary>存在冲突或多个实际来源时逐条列出全部来源；仅单来源且无冲突时收拢为单条目。</summary>
+    public bool ShowAllSources => Target?.HasRatingConflict == true || Items.Count > 1;
+
     public void Show(ImageFile target, PhotoGroup group)
     {
         if (_disposed) return;
         Target = target;
         IsOpen = true;
         Apply(group);
+        this.RaisePropertyChanged(nameof(ShowAllSources));
     }
 
     /// <summary>收起浮窗并退订全部来源；再次 <see cref="Show"/> 时按最新真值重新订阅。</summary>
@@ -89,6 +93,7 @@ public sealed class RatingSourcesViewModel : ReactiveObject, IDisposable
                 source))
             .ToArray();
         if (!items.SequenceEqual(_items)) Items = items;
+        this.RaisePropertyChanged(nameof(ShowAllSources));
     }
 
     /// <summary>RATING-04 来源标签：内嵌按容器扩展名，sidecar、协议源与数据库各用固定标签。</summary>

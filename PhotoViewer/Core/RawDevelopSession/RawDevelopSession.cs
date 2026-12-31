@@ -406,7 +406,9 @@ public sealed class RawDevelopSession : IAsyncDisposable
     /// 串行保存到原始本地 RAW 的 <c>&lt;stem&gt;.xmp</c>。只写 <c>DiffScalarEdits(_openedRecipe.Edits, current.Edits)</c>
     /// 的差异标量，避免 lenient 回退或 Substitute 默认字段覆盖原 sidecar；无差异直接 No-op。
     /// 若存在粘滞非标量变更标记、ai_denoise_amount 相对打开变化或打开时标量消失，抛 <see cref="RawDevelopSessionError.UnsupportedRecipeChanges"/> 并保持 dirty（与 diff 数量无关）。
-    /// 已有 sidecar 走 <c>UpdateAsync(diff)</c>；无 sidecar 要求当前 Baseline 非空，先 <c>CreateAsync(baseline)</c> 再 <c>UpdateAsync(diff)</c>。
+    /// 已有 sidecar 若含调色基线走 <c>UpdateAsync(diff)</c>；若仅是主屏评分新建的纯评分 sidecar（尚无调色基线），
+    /// 要求当前 Baseline 非空并走 <c>UpdateOrInitializeDevelopAsync(baseline, diff)</c> 落地完整基线；
+    /// 无 sidecar 要求当前 Baseline 非空，先 <c>CreateAsync(baseline)</c> 再 <c>UpdateAsync(diff)</c>。
     /// 物理写成功立即提交 HasSidecar/BeforeRecipe/IsDirty/引用并清粘滞标记，再以 CancellationToken.None 完整扇出（不被调用方取消打断），最后尝试渲染 BeforeFrame（失败仅日志并置 null）。
     /// </summary>
     public async Task SaveAsync(CancellationToken cancellationToken = default)
@@ -473,7 +475,11 @@ public sealed class RawDevelopSession : IAsyncDisposable
             XmpDevelopSidecarWriteResult written;
             if (hasSidecar)
             {
-                written = await _sidecarWriter.UpdateAsync(sidecarRef!, diff, cancellationToken).ConfigureAwait(false);
+                written = snapshot.Baseline != null
+                    ? await _sidecarWriter
+                        .UpdateOrInitializeDevelopAsync(sidecarRef!, snapshot.Baseline, diff, file.Name, cancellationToken)
+                        .ConfigureAwait(false)
+                    : await _sidecarWriter.UpdateAsync(sidecarRef!, diff, cancellationToken).ConfigureAwait(false);
             }
             else
             {

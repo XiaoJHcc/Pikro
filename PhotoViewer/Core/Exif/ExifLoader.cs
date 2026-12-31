@@ -1,7 +1,9 @@
 using Microsoft.Extensions.Logging;
 using PhotoViewer.Core.Diagnostics;
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using PhotoViewer.Core.Identity;
@@ -45,6 +47,21 @@ public static class ExifLoader
 
     /// <summary>EXIF SubSecTimeOriginal (tag 37521)。</summary>
     private const int TagSubSecTimeOriginal = 37521;
+
+    /// <summary>Nikon Type2 MakerNote ShutterCount (tag 0x00A7)。</summary>
+    private const int NikonMakerNoteShutterCountTag = 0x00A7;
+
+    /// <summary>Nikon ShutterCount 以该值表示不可用（ExifTool 映射为 n/a）。</summary>
+    private const long NikonShutterCountUnavailable = 4294965247L;
+
+    /// <summary>Pentax MakerNote ShutterCount (tag 0x005D)。</summary>
+    private const int PentaxMakerNoteShutterCountTag = 0x005D;
+
+    /// <summary>Pentax MakerNote Date (tag 0x0006)，用于解密 ShutterCount。</summary>
+    private const int PentaxMakerNoteDateTag = 0x0006;
+
+    /// <summary>Pentax MakerNote Time (tag 0x0007)，用于解密 ShutterCount。</summary>
+    private const int PentaxMakerNoteTimeTag = 0x0007;
 
     /// <summary>
     /// 异步加载文件的完整 EXIF 数据（仅解析元数据，不解码像素）。
@@ -99,9 +116,11 @@ public static class ExifLoader
             // 内嵌是独立来源：sidecar 存在也不会遮蔽这里；XMP 异常只影响评分状态，不丢其余 EXIF。
             var embedded = await ReadEmbeddedSnapshotAsync(file, stream, directories, cancellationToken)
                 .ConfigureAwait(false);
+            bool hasXmpDirectory = directories.OfType<XmpDirectory>().Any();
             var sources = new List<RatingSourceState>(2)
             {
-                new(XmpRatingSource.Embedded, file, embedded),
+                new(XmpRatingSource.Embedded, file, embedded,
+                    RatingSourceReader.IsEmbeddedStablyUnsupported(file, embedded, hasXmpDirectory)),
             };
             var sidecar = await RatingSourceReader
                 .ResolveSidecarAsync(file, sidecarIndex, cancellationToken)
@@ -126,7 +145,7 @@ public static class ExifLoader
 
             try
             {
-                exifData.Identity = BuildIdentityProbe(file.Name, exifSubIfd, exifIfd0);
+                exifData.Identity = BuildIdentityProbe(file.Name, directories);
             }
             catch
             {
@@ -198,8 +217,7 @@ public static class ExifLoader
 
             var identity = BuildIdentityProbe(
                 file.Name,
-                FindShootingExifSubIfd(directories),
-                directories.OfType<ExifIfd0Directory>().FirstOrDefault());
+                directories);
             return new PhotoIdentityProbeResult(
                 identity.CaptureWallTime,
                 identity,
@@ -340,11 +358,13 @@ public static class ExifLoader
         DateTime? captureDate = null;
         PhotoIdentityProbe? identity = null;
         XmpRatingSnapshot embedded;
+        bool hasXmpDirectory = false;
         try
         {
             await using var stream = await file.OpenMetadataReadAsync(cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             var directories = ImageMetadataReader.ReadMetadata(stream);
+            hasXmpDirectory = directories.OfType<XmpDirectory>().Any();
 
             try
             {
@@ -352,8 +372,7 @@ public static class ExifLoader
                 captureDate = ReadCaptureDate(FindShootingExifSubIfd(directories));
                 identity = BuildIdentityProbe(
                     file.Name,
-                    FindShootingExifSubIfd(directories),
-                    directories.OfType<ExifIfd0Directory>().FirstOrDefault());
+                    directories);
                 captureDate = identity.CaptureWallTime;
             }
             catch (Exception exception)
@@ -390,7 +409,8 @@ public static class ExifLoader
 
         var sources = new List<RatingSourceState>(2)
         {
-            new(XmpRatingSource.Embedded, file, embedded),
+            new(XmpRatingSource.Embedded, file, embedded,
+                RatingSourceReader.IsEmbeddedStablyUnsupported(file, embedded, hasXmpDirectory)),
         };
         var sidecar = await RatingSourceReader
             .ResolveSidecarAsync(file, sidecarIndex, cancellationToken)
@@ -407,9 +427,11 @@ public static class ExifLoader
     /// </summary>
     private static PhotoIdentityProbe BuildIdentityProbe(
         string fileName,
-        ExifSubIfdDirectory? subIfd,
-        ExifIfd0Directory? ifd0)
+        IReadOnlyList<MetadataExtractor.Directory> directories)
     {
+        var subIfd = FindShootingExifSubIfd(directories);
+        var ifd0 = directories.OfType<ExifIfd0Directory>().FirstOrDefault();
+
         string? cameraSerial = null;
         string? imageUniqueId = null;
         string? offsetTimeOriginal = null;
@@ -456,8 +478,21 @@ public static class ExifLoader
                 cameraModel = ifd0.GetDescription(ExifDirectoryBase.TagModel);
         }
 
+        if (NormalizeSerial(cameraSerial) is { } serial)
+        {
+            cameraSerial = serial;
+        }
+        else
+        {
+            cameraSerial = ReadVendorCameraSerial(directories);
+        }
+
+        if (PhotoIdentityText.NormalizeSubSec(subSec) is null)
+            subSec = ReadVendorSubSecTimeOriginal(directories);
+
         return new PhotoIdentityProbe(
             imageUniqueId: imageUniqueId,
+            shutterCount: ReadShutterCount(directories, cameraModel),
             captureWallTime: ReadCaptureDate(subIfd),
             captureTzOffset: offsetTimeOriginal,
             captureSubSec: subSec,
@@ -469,6 +504,295 @@ public static class ExifLoader
             apertureX100: apertureX100,
             exposureUs: exposureUs,
             iso: iso);
+    }
+
+    private static string? NormalizeSerial(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim();
+        return PhotoIdentityText.HasNonZeroIdentifier(trimmed) ? trimmed : null;
+    }
+
+    /// <summary>
+    /// Exif SubIFD 的 BodySerialNumber 缺失或为占位值时，按已知厂商 MakerNote 标签读取明确标注的机身序列号。
+    /// 不读取镜头/闪光灯等附件序列号。
+    /// </summary>
+    private static string? ReadVendorCameraSerial(
+        IReadOnlyList<MetadataExtractor.Directory> directories)
+    {
+        foreach (var directory in directories)
+        {
+            string? serial = directory switch
+            {
+                NikonType2MakernoteDirectory nikon => ReadSerialFromKnownTags(
+                    nikon,
+                    NikonType2MakernoteDirectory.TagCameraSerialNumber,
+                    NikonType2MakernoteDirectory.TagCameraSerialNumber2)
+                    ?? ReadNamedSerialTag(nikon),
+                CanonMakernoteDirectory canon => ReadSerialFromKnownTags(
+                    canon,
+                    CanonMakernoteDirectory.TagCanonSerialNumber)
+                    ?? ReadNamedSerialTag(canon),
+                SonyType1MakernoteDirectory sony => ReadNamedSerialTag(sony),
+                OlympusEquipmentMakernoteDirectory olympus => ReadSerialFromKnownTags(
+                    olympus,
+                    OlympusEquipmentMakernoteDirectory.TagSerialNumber,
+                    OlympusEquipmentMakernoteDirectory.TagInternalSerialNumber)
+                    ?? ReadNamedSerialTag(olympus),
+                _ => null,
+            };
+
+            if (serial is not null) return serial;
+        }
+
+        return null;
+    }
+
+    private static string? ReadSerialFromKnownTags(
+        MetadataExtractor.Directory directory,
+        params int[] tagIds)
+    {
+        foreach (var tagId in tagIds)
+        {
+            if (!directory.ContainsTag(tagId)) continue;
+            var serial = NormalizeSerial(FormatIdentifierValue(directory.GetObject(tagId)));
+            if (serial is not null) return serial;
+        }
+
+        return null;
+    }
+
+    private static string? ReadNamedSerialTag(MetadataExtractor.Directory directory)
+    {
+        foreach (var tag in directory.Tags)
+        {
+            if (!tag.HasName) continue;
+            if (!IsTagNamed(tag.Name, "SERIALNUMBER") &&
+                !IsTagNamed(tag.Name, "INTERNALSERIALNUMBER"))
+            {
+                continue;
+            }
+
+            var serial = NormalizeSerial(FormatIdentifierValue(directory.GetObject(tag.Type)));
+            if (serial is not null) return serial;
+        }
+
+        return null;
+    }
+
+    private static string? FormatIdentifierValue(object? value)
+    {
+        switch (value)
+        {
+            case null:
+                return null;
+            case string text:
+                return PhotoIdentityText.NormalizeTrim(text);
+            case string[] array:
+                foreach (var item in array)
+                {
+                    var normalized = PhotoIdentityText.NormalizeTrim(item);
+                    if (normalized is not null) return normalized;
+                }
+                return null;
+            case byte[] bytes:
+                return DecodeAsciiIdentifier(bytes);
+            case sbyte[] signedBytes:
+                return DecodeAsciiIdentifier(
+                    Array.ConvertAll(signedBytes, static b => unchecked((byte)b)));
+            case char[] chars:
+                return PhotoIdentityText.NormalizeTrim(new string(chars));
+            case Array:
+                return null;
+            case IFormattable formattable:
+                return PhotoIdentityText.NormalizeTrim(
+                    formattable.ToString(null, CultureInfo.InvariantCulture));
+            default:
+                return PhotoIdentityText.NormalizeTrim(
+                    Convert.ToString(value, CultureInfo.InvariantCulture));
+        }
+    }
+
+    private static string? DecodeAsciiIdentifier(byte[] bytes)
+    {
+        if (bytes.Length == 0) return null;
+
+        int length = 0;
+        while (length < bytes.Length && bytes[length] != 0) length++;
+        if (length == 0) return null;
+
+        var chars = new char[length];
+        for (int i = 0; i < length; i++)
+        {
+            if (bytes[i] < 0x20 || bytes[i] > 0x7E) return null;
+            chars[i] = (char)bytes[i];
+        }
+
+        return PhotoIdentityText.NormalizeTrim(new string(chars));
+    }
+
+    /// <summary>
+    /// 只兼容 MakerNote 中明确标注为 SubSecTimeOriginal 的原拍摄亚秒；
+    /// 不读取 SubSecTimeDigitized / SubSecTime 等可能来自修改或数字化时刻的标签。
+    /// </summary>
+    private static string? ReadVendorSubSecTimeOriginal(
+        IReadOnlyList<MetadataExtractor.Directory> directories)
+    {
+        foreach (var directory in directories)
+        {
+            foreach (var tag in directory.Tags)
+            {
+                if (!tag.HasName || !IsTagNamed(tag.Name, "SUBSECTIMEORIGINAL")) continue;
+
+                try
+                {
+                    var value = directory.GetString(tag.Type);
+                    if (PhotoIdentityText.NormalizeSubSec(value) is { } normalized)
+                        return normalized;
+                }
+                catch
+                {
+                    // 该标签不可按字符串读取时继续查找后续同名原拍摄亚秒标签。
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsTagNamed(string? name, string normalizedExpected)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+
+        Span<char> buffer = stackalloc char[name.Length];
+        int length = 0;
+        foreach (var character in name)
+        {
+            if (!char.IsAsciiLetterOrDigit(character)) continue;
+            buffer[length++] = char.ToUpperInvariant(character);
+        }
+
+        return buffer[..length].SequenceEqual(normalizedExpected);
+    }
+
+    /// <summary>
+    /// 只采集具备机身生命周期单调性的快门计数：Sony 加密标签、Nikon 0x00A7、Pentax 0x005D。
+    /// 不读取 Canon FileNumber 或 Fujifilm ImageCount 等会随换卡/重置复用的文件序号。
+    /// </summary>
+    private static long? ReadShutterCount(
+        IReadOnlyList<MetadataExtractor.Directory> directories,
+        string? cameraModel)
+    {
+        foreach (var directory in directories)
+        {
+            switch (directory)
+            {
+                case SonyType1MakernoteDirectory sony:
+                    if (SonyMakernoteParser.ReadShutterCount(sony, cameraModel?.Trim()) is { } sonyCount)
+                        return sonyCount;
+                    break;
+
+                case NikonType2MakernoteDirectory nikon:
+                    if (ReadPositiveShutterCount(
+                            nikon,
+                            NikonMakerNoteShutterCountTag,
+                            NikonShutterCountUnavailable) is { } nikonCount)
+                    {
+                        return nikonCount;
+                    }
+                    break;
+
+                case PentaxMakernoteDirectory pentax:
+                    if (ReadPentaxShutterCount(pentax) is { } pentaxCount)
+                        return pentaxCount;
+                    break;
+            }
+        }
+
+        return null;
+    }
+
+    private static long? ReadPentaxShutterCount(PentaxMakernoteDirectory directory)
+    {
+        if (!directory.ContainsTag(PentaxMakerNoteShutterCountTag)) return null;
+
+        var raw = directory.GetObject(PentaxMakerNoteShutterCountTag);
+        if (TryReadInteger(raw, out var decoded))
+            return IsUsableShutterCount(decoded) ? decoded : null;
+
+        // Pentax DSLR 的 0x005D 原始值为 4 字节大端整数，与 MakerNote Date/Time 做 XOR 加密；
+        // 缺少日期或时间密钥时无法还原真实计数，宁可不采信。
+        if (!TryReadBytes(raw, out var encrypted) || encrypted.Length != 4) return null;
+        if (!TryReadBytes(directory.GetObject(PentaxMakerNoteDateTag), out var date) || date.Length != 4)
+            return null;
+        if (!TryReadBytes(directory.GetObject(PentaxMakerNoteTimeTag), out var time) || time.Length < 3)
+            return null;
+
+        uint encryptedValue = BinaryPrimitives.ReadUInt32BigEndian(encrypted);
+        uint dateKey = BinaryPrimitives.ReadUInt32BigEndian(date);
+        ReadOnlySpan<byte> timeBytes = [time[0], time[1], time[2], 0];
+        uint timeKey = BinaryPrimitives.ReadUInt32BigEndian(timeBytes);
+        long count = encryptedValue ^ dateKey ^ (uint.MaxValue - timeKey);
+        return IsUsableShutterCount(count) ? count : null;
+    }
+
+    private static long? ReadPositiveShutterCount(
+        MetadataExtractor.Directory directory,
+        int tagId,
+        params long[] placeholders)
+    {
+        if (!directory.ContainsTag(tagId)) return null;
+        if (!TryReadInteger(directory.GetObject(tagId), out var value)) return null;
+        if (!IsUsableShutterCount(value)) return null;
+
+        foreach (var placeholder in placeholders)
+        {
+            if (value == placeholder) return null;
+        }
+
+        return value;
+    }
+
+    private static bool IsUsableShutterCount(long value)
+        => value > 0 && value != uint.MaxValue;
+
+    private static bool TryReadInteger(object? value, out long result)
+    {
+        switch (value)
+        {
+            case byte b: result = b; return true;
+            case sbyte sb: result = sb; return true;
+            case ushort us: result = us; return true;
+            case short s: result = s; return true;
+            case uint ui: result = ui; return true;
+            case int i: result = i; return true;
+            case ulong ul when ul <= long.MaxValue: result = (long)ul; return true;
+            case long l: result = l; return true;
+            case ushort[] usArray when usArray.Length > 0: result = usArray[0]; return true;
+            case short[] sArray when sArray.Length > 0: result = sArray[0]; return true;
+            case uint[] uiArray when uiArray.Length > 0: result = uiArray[0]; return true;
+            case int[] iArray when iArray.Length > 0: result = iArray[0]; return true;
+            case long[] lArray when lArray.Length > 0: result = lArray[0]; return true;
+            default:
+                result = 0;
+                return false;
+        }
+    }
+
+    private static bool TryReadBytes(object? value, out byte[] bytes)
+    {
+        switch (value)
+        {
+            case byte[] raw:
+                bytes = raw;
+                return true;
+            case sbyte[] signed:
+                bytes = Array.ConvertAll(signed, static b => unchecked((byte)b));
+                return true;
+            default:
+                bytes = Array.Empty<byte>();
+                return false;
+        }
     }
 
     private static int? ToHundredths(Rational value)

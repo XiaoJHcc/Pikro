@@ -876,6 +876,11 @@
         "details": "string"
       }
     },
+    "reason.ratingNoWritableSource": {
+      "group": "reason",
+      "spec": "RATING-03",
+      "desc": "无可用星级写入来源"
+    },
     "reason.ratingWriteFailed": {
       "group": "reason",
       "spec": "RATING-03",
@@ -978,6 +983,16 @@
       "group": "reason",
       "spec": "RATING-03",
       "desc": "缺少EXIF拍摄时间或照片标识信息，无法匹配星级数据库"
+    },
+    "reason.databaseIdentityConflict": {
+      "group": "reason",
+      "spec": "RATING-03",
+      "desc": "组内成员拍摄信息冲突，无法共用星级数据库资产"
+    },
+    "reason.sharedSidecarIdentityConflict": {
+      "group": "reason",
+      "spec": "RATING-03",
+      "desc": "同名文件拍摄信息冲突，无法写入共享侧车"
     },
     "reason.databaseNoResult": {
       "group": "reason",
@@ -2500,6 +2515,26 @@
       "group": "settings",
       "spec": "SETTINGS-09",
       "desc": "数据库写入方式：仅写入数据库"
+    },
+    "settings.ratingSource.sidecar": {
+      "group": "settings",
+      "spec": "SETTINGS-09",
+      "desc": "星级来源：外置 XMP"
+    },
+    "settings.ratingSource.raw": {
+      "group": "settings",
+      "spec": "SETTINGS-09",
+      "desc": "星级来源：RAW"
+    },
+    "settings.ratingSource.standard": {
+      "group": "settings",
+      "spec": "SETTINGS-09",
+      "desc": "星级来源：常规"
+    },
+    "settings.ratingSource.database": {
+      "group": "settings",
+      "spec": "SETTINGS-09",
+      "desc": "星级来源：星级数据库"
     },
     "settings.ai.threshold": {
       "group": "settings",

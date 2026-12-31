@@ -335,6 +335,8 @@ public static partial class Strings
         public static string RatingSourceReadFailed(string detail) => StringCatalog.Format("reason.ratingSourceReadFailed", ("detail", detail));
         /// <summary>reason.ratingPrecheckFailed (RATING-03)：写入前检查未通过</summary>
         public static string RatingPrecheckFailed(string details) => StringCatalog.Format("reason.ratingPrecheckFailed", ("details", details));
+        /// <summary>reason.ratingNoWritableSource (RATING-03)：无可用星级写入来源</summary>
+        public static string RatingNoWritableSource => StringCatalog.Get("reason.ratingNoWritableSource");
         /// <summary>reason.ratingWriteFailed (RATING-03)：写入失败</summary>
         public static string RatingWriteFailed => StringCatalog.Get("reason.ratingWriteFailed");
         /// <summary>reason.ratingVerifyMismatch (RATING-03)：写入后校验不一致</summary>
@@ -365,6 +367,10 @@ public static partial class Strings
         public static string DatabaseMissingPhotoInfo => StringCatalog.Get("reason.databaseMissingPhotoInfo");
         /// <summary>reason.databaseMissingExifInfo (RATING-03)：缺少EXIF拍摄时间或照片标识信息，无法匹配星级数据库</summary>
         public static string DatabaseMissingExifInfo => StringCatalog.Get("reason.databaseMissingExifInfo");
+        /// <summary>reason.databaseIdentityConflict (RATING-03)：组内成员拍摄信息冲突，无法共用星级数据库资产</summary>
+        public static string DatabaseIdentityConflict => StringCatalog.Get("reason.databaseIdentityConflict");
+        /// <summary>reason.sharedSidecarIdentityConflict (RATING-03)：同名文件拍摄信息冲突，无法写入共享侧车</summary>
+        public static string SharedSidecarIdentityConflict => StringCatalog.Get("reason.sharedSidecarIdentityConflict");
         /// <summary>reason.databaseNoResult (RATING-03)：写入星级数据库未返回结果</summary>
         public static string DatabaseNoResult => StringCatalog.Get("reason.databaseNoResult");
         /// <summary>reason.databaseAssetNotFound (RATING-03)：星级数据库中不存在对应照片记录</summary>
@@ -975,6 +981,14 @@ public static partial class Strings
         public static string ExifRatingDatabaseWriteModeFileAndDatabase => StringCatalog.Get("settings.exif.ratingDatabaseWriteMode.fileAndDatabase");
         /// <summary>settings.exif.ratingDatabaseWriteMode.databaseOnly (SETTINGS-09)：数据库写入方式：仅写入数据库</summary>
         public static string ExifRatingDatabaseWriteModeDatabaseOnly => StringCatalog.Get("settings.exif.ratingDatabaseWriteMode.databaseOnly");
+        /// <summary>settings.ratingSource.sidecar (SETTINGS-09)：星级来源：外置 XMP</summary>
+        public static string RatingSourceSidecar => StringCatalog.Get("settings.ratingSource.sidecar");
+        /// <summary>settings.ratingSource.raw (SETTINGS-09)：星级来源：RAW</summary>
+        public static string RatingSourceRaw => StringCatalog.Get("settings.ratingSource.raw");
+        /// <summary>settings.ratingSource.standard (SETTINGS-09)：星级来源：常规</summary>
+        public static string RatingSourceStandard => StringCatalog.Get("settings.ratingSource.standard");
+        /// <summary>settings.ratingSource.database (SETTINGS-09)：星级来源：星级数据库</summary>
+        public static string RatingSourceDatabase => StringCatalog.Get("settings.ratingSource.database");
         /// <summary>settings.ai.threshold (SETTINGS-10)：相似度阈值项</summary>
         public static string AiThreshold => StringCatalog.Get("settings.ai.threshold");
         /// <summary>settings.ai.maxResults (SETTINGS-10)：相似聚类最多数量项</summary>
@@ -1441,6 +1455,7 @@ internal static class GeneratedStringTables
                 ["reason.componentUnavailable"] = "所需组件不可用或与当前系统不兼容",
                 ["reason.databaseAmbiguousMatch"] = "存在多张拍摄信息相同的照片，无法唯一匹配星级数据库",
                 ["reason.databaseAssetNotFound"] = "星级数据库中不存在对应照片记录",
+                ["reason.databaseIdentityConflict"] = "组内成员拍摄信息冲突，无法共用星级数据库资产",
                 ["reason.databaseMetadataReadFailed"] = "无法读取照片EXIF识别信息",
                 ["reason.databaseMissingExifInfo"] = "缺少EXIF拍摄时间或照片标识信息，无法匹配星级数据库",
                 ["reason.databaseMissingPhotoInfo"] = "缺少拍摄时间等可识别信息，无法匹配星级数据库",
@@ -1481,6 +1496,7 @@ internal static class GeneratedStringTables
                 ["reason.pngXmpTooLarge"] = "PNG中的XMP数据过大，暂不支持修改",
                 ["reason.ratingCanceledBeforeWrite"] = "写入开始前操作已取消",
                 ["reason.ratingEnumerateAfterWriteFailed"] = "写入后重新扫描星级来源失败（{detail}）",
+                ["reason.ratingNoWritableSource"] = "无可用星级写入来源",
                 ["reason.ratingPrecheckFailed"] = "写入前检查未通过（{details}）",
                 ["reason.ratingRestoreMismatch"] = "恢复后的磁盘星级为{actual}，与写入前不一致",
                 ["reason.ratingSourceAdded"] = "{name}在写入期间新增，未参与本次写入",
@@ -1506,6 +1522,7 @@ internal static class GeneratedStringTables
                 ["reason.settingsReadOnlyProtected"] = "设置处于只读保护状态",
                 ["reason.settingsVersionTooNew"] = "设置文件版本{version}高于当前支持范围",
                 ["reason.shareTempCacheFailed"] = "无法写入临时缓存",
+                ["reason.sharedSidecarIdentityConflict"] = "同名文件拍摄信息冲突，无法写入共享侧车",
                 ["reason.sidecarAmbiguous"] = "存在多个同名.xmp文件，无法确定写入目标",
                 ["reason.sidecarEmpty"] = "同名.xmp文件为空，没有星级",
                 ["reason.sidecarNoRating"] = "同名.xmp文件存在，但没有星级",
@@ -1638,6 +1655,10 @@ internal static class GeneratedStringTables
                 ["settings.layout.phoneName"] = "手机",
                 ["settings.layout.rowDesc"] = "胶片栏在顶部，适合宽屏横向浏览",
                 ["settings.layout.rowName"] = "上下",
+                ["settings.ratingSource.database"] = "星级数据库",
+                ["settings.ratingSource.raw"] = "RAW",
+                ["settings.ratingSource.sidecar"] = "外置XMP",
+                ["settings.ratingSource.standard"] = "常规",
                 ["settings.title"] = "设置",
                 ["similarity.action.extractAll"] = "提取全部",
                 ["similarity.action.fillAll"] = "补齐全部",
@@ -1990,6 +2011,7 @@ internal static class GeneratedStringTables
                 ["reason.componentUnavailable"] = "a required component is unavailable or incompatible with this system",
                 ["reason.databaseAmbiguousMatch"] = "multiple photos have the same capture information, so the rating database match is ambiguous",
                 ["reason.databaseAssetNotFound"] = "no matching photo record exists in the rating database",
+                ["reason.databaseIdentityConflict"] = "group members have conflicting capture identities and cannot share the rating database asset",
                 ["reason.databaseMetadataReadFailed"] = "unable to read the photo's EXIF identification",
                 ["reason.databaseMissingExifInfo"] = "EXIF capture time or photo identification is missing, so the rating database cannot be matched",
                 ["reason.databaseMissingPhotoInfo"] = "capture time or other identifying information is missing, so the rating database cannot be matched",
@@ -2030,6 +2052,7 @@ internal static class GeneratedStringTables
                 ["reason.pngXmpTooLarge"] = "the PNG XMP data is too large to modify",
                 ["reason.ratingCanceledBeforeWrite"] = "the operation was canceled before writing",
                 ["reason.ratingEnumerateAfterWriteFailed"] = "failed to rescan rating sources after writing ({detail})",
+                ["reason.ratingNoWritableSource"] = "no writable rating source is available",
                 ["reason.ratingPrecheckFailed"] = "pre-write checks failed ({details})",
                 ["reason.ratingRestoreMismatch"] = "the restored on-disk rating is {actual}, which differs from its pre-write value",
                 ["reason.ratingSourceAdded"] = "{name} was added during writing and was not included",
@@ -2055,6 +2078,7 @@ internal static class GeneratedStringTables
                 ["reason.settingsReadOnlyProtected"] = "settings are protected as read-only",
                 ["reason.settingsVersionTooNew"] = "settings file version {version} is newer than this app supports",
                 ["reason.shareTempCacheFailed"] = "unable to write the temporary cache",
+                ["reason.sharedSidecarIdentityConflict"] = "same-name files have conflicting capture identities, so the shared sidecar cannot be written",
                 ["reason.sidecarAmbiguous"] = "multiple .xmp files match this photo, so the write target is ambiguous",
                 ["reason.sidecarEmpty"] = "the sidecar .xmp file is empty and has no rating",
                 ["reason.sidecarNoRating"] = "the sidecar .xmp file exists but has no rating",
@@ -2187,6 +2211,10 @@ internal static class GeneratedStringTables
                 ["settings.layout.phoneName"] = "Phone",
                 ["settings.layout.rowDesc"] = "Filmstrip at top, suited for wide windows",
                 ["settings.layout.rowName"] = "Top & Bottom",
+                ["settings.ratingSource.database"] = "Rating Database",
+                ["settings.ratingSource.raw"] = "RAW",
+                ["settings.ratingSource.sidecar"] = "Sidecar XMP",
+                ["settings.ratingSource.standard"] = "Standard",
                 ["settings.title"] = "Settings",
                 ["similarity.action.extractAll"] = "Extract All",
                 ["similarity.action.fillAll"] = "Extract Missing",

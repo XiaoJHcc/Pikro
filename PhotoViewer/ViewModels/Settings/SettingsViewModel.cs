@@ -108,6 +108,7 @@ public partial class SettingsViewModel : ReactiveObject, IDisposable
         InitializeFileFormats();
         InitializeHotkeys();
         InitializeExifDisplay();
+        InitializeRatingSources();
         InitializeBitMapCache();
         ApplySnapshot(initial);
         _initialized = true;

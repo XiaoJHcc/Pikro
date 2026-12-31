@@ -19,12 +19,36 @@ public sealed record AppSettings
 
     public bool SafeSetRating { get; init; } = true;
 
-    /// <summary>是否启用本地永久星级库 <c>library.db</c>（SETTINGS-09）；关闭时行为与未引入数据库前完全一致。</summary>
-    public bool EnableRatingDatabase { get; init; }
+    /// <summary>星级来源的启停与排序（SETTINGS-09）；顺序决定展示与筛选取值优先级。</summary>
+    public ImmutableArray<RatingSourceSetting> RatingSources { get; init; } =
+        SettingsCatalog.DefaultRatingSources;
+
+    /// <summary>是否允许按需自动新建同名 XMP sidecar（SETTINGS-09）；仅外置 XMP 勾选时生效。</summary>
+    public bool AutoCreateXmpSidecar { get; init; } = true;
+
+    /// <summary>是否启用本地永久星级库 <c>library.db</c>（SETTINGS-09），与 <see cref="RatingSources"/> 中 database 项保持一致。</summary>
+    public bool EnableRatingDatabase { get; init; } = true;
 
     /// <summary>星级数据库开启时的写入方式；关闭数据库时字段保留但不生效。</summary>
     public RatingDbWriteMode RatingDatabaseWriteMode { get; init; } =
         RatingDbWriteMode.FileAndDatabase;
+
+    /// <summary>按稳定 Id 查询星级来源是否勾选；目录外 Id 视为未勾选。</summary>
+    public bool IsRatingSourceEnabled(string id)
+    {
+        if (RatingSources.IsDefault) return false;
+        foreach (var source in RatingSources)
+        {
+            if (source is not null && string.Equals(source.Id, id, StringComparison.Ordinal))
+                return source.IsEnabled;
+        }
+
+        return false;
+    }
+
+    /// <summary>自动新建 XMP 的实际生效条件：开关打开且外置 XMP 来源已勾选。</summary>
+    public bool IsAutoCreateXmpEffective =>
+        AutoCreateXmpSidecar && IsRatingSourceEnabled(RatingSourceIds.Sidecar);
 
     public bool SameNameAsOnePhoto { get; init; } = true;
 
@@ -69,6 +93,8 @@ public sealed record AppSettings
             && SafeSetRating == other.SafeSetRating
             && EnableRatingDatabase == other.EnableRatingDatabase
             && RatingDatabaseWriteMode == other.RatingDatabaseWriteMode
+            && SequenceEquals(RatingSources, other.RatingSources)
+            && AutoCreateXmpSidecar == other.AutoCreateXmpSidecar
             && SameNameAsOnePhoto == other.SameNameAsOnePhoto
             && SequenceEquals(FileFormats, other.FileFormats)
             && SequenceEquals(ExifFields, other.ExifFields)
@@ -128,6 +154,9 @@ public sealed record FileFormatSetting(string Id, bool IsEnabled);
 
 /// <summary>EXIF 字段的展示开关；显示名由 <see cref="SettingsCatalog"/> 按 Id 派生。</summary>
 public sealed record ExifFieldSetting(string Id, bool IsEnabled);
+
+/// <summary>星级来源的启停与排序项；显示名与信息入口由 <see cref="SettingsCatalog"/> 按 Id 派生。</summary>
+public sealed record RatingSourceSetting(string Id, bool IsEnabled);
 
 /// <summary>命令的主/次手势与显隐；名称、图标、提示由 <see cref="SettingsCatalog"/> 按命令 Id 派生。</summary>
 public sealed record HotkeySetting(

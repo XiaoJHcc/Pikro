@@ -108,68 +108,74 @@ internal static class Program
         var defaults = SettingsDefaults.CreateDefault(budget, appleKeyboard: false);
 
         var problems = 0;
-        problems += Require(!defaults.EnableRatingDatabase, "星级数据库默认应关闭");
+        problems += Require(defaults.AutoCreateXmpSidecar, "全新默认应开启允许自动新建 XMP");
         problems += Require(
-            defaults.RatingDatabaseWriteMode == RatingDatabaseWriteMode.FileAndDatabase,
-            $"数据库写入方式默认不是 FileAndDatabase：{defaults.RatingDatabaseWriteMode}");
+            defaults.RatingSources.Select(s => (s.Id, s.IsEnabled)).SequenceEqual([
+                (RatingSourceIds.Sidecar, true),
+                (RatingSourceIds.Raw, true),
+                (RatingSourceIds.Standard, true),
+                (RatingSourceIds.Database, true),
+            ]),
+            "全新默认星级来源表应为四项全开且顺序为 sidecar → raw → standard → database");
+        problems += Require(FeatureExposurePolicy.IsRatingDatabaseExposed
+            && FeatureExposurePolicy.IsRatingDatabaseAvailable,
+            "产品开放策略应已开放星级数据库入口");
 
-        // 旧 schemaVersion 2 文档缺少新字段时按默认值补齐，不触发恢复或报错。
-        var legacyJson = $"{{\"schemaVersion\":{SettingsDocumentCodec.SchemaVersion},\"safeSetRating\":true}}";
-        var legacyRead = SettingsDocumentCodec.Read(legacyJson, defaults);
-        problems += Require(legacyRead.Status == SettingsDocumentReadStatus.Loaded,
-            $"缺星级库字段的旧文档读取失败：{legacyRead.Status}");
-        problems += Require(legacyRead.Settings is not null && !legacyRead.Settings.EnableRatingDatabase,
-            "旧文档缺少 EnableRatingDatabase 时未回退 false");
-        problems += Require(
-            legacyRead.Settings?.RatingDatabaseWriteMode == RatingDatabaseWriteMode.FileAndDatabase,
-            "旧文档缺少 RatingDatabaseWriteMode 时未回退 FileAndDatabase");
+        // 既有 schemaVersion 2 文档缺少 ratingSources 时保守映射，不放大文件写与自动建 XMP 授权。
+        var legacyDbOffJson = $"{{\"schemaVersion\":{SettingsDocumentCodec.SchemaVersion},\"safeSetRating\":true}}";
+        var legacyDbOff = SettingsDocumentCodec.Read(legacyDbOffJson, defaults);
+        problems += Require(legacyDbOff.Status == SettingsDocumentReadStatus.Loaded
+            && legacyDbOff.Settings is not null
+            && legacyDbOff.Settings.IsRatingSourceEnabled(RatingSourceIds.Sidecar)
+            && legacyDbOff.Settings.IsRatingSourceEnabled(RatingSourceIds.Raw)
+            && legacyDbOff.Settings.IsRatingSourceEnabled(RatingSourceIds.Standard)
+            && !legacyDbOff.Settings.IsRatingSourceEnabled(RatingSourceIds.Database)
+            && !legacyDbOff.Settings.AutoCreateXmpSidecar,
+            "旧文档关库未保守映射为三文件开、库关、自动新建 XMP 关");
 
-        // 文档忠实往返启用值；产品开放策略独立关闭入口，写入方式保留。
-        var enabledDbOnly = defaults with
+        var legacyDbOnlyJson = $"{{\"schemaVersion\":{SettingsDocumentCodec.SchemaVersion},\"enableRatingDatabase\":true,\"ratingDatabaseWriteMode\":\"DatabaseOnly\"}}";
+        var legacyDbOnly = SettingsDocumentCodec.Read(legacyDbOnlyJson, defaults);
+        problems += Require(legacyDbOnly.Status == SettingsDocumentReadStatus.Loaded
+            && legacyDbOnly.Settings is not null
+            && !legacyDbOnly.Settings.IsRatingSourceEnabled(RatingSourceIds.Sidecar)
+            && !legacyDbOnly.Settings.IsRatingSourceEnabled(RatingSourceIds.Raw)
+            && !legacyDbOnly.Settings.IsRatingSourceEnabled(RatingSourceIds.Standard)
+            && legacyDbOnly.Settings.IsRatingSourceEnabled(RatingSourceIds.Database)
+            && !legacyDbOnly.Settings.AutoCreateXmpSidecar,
+            "旧文档 DatabaseOnly 未保守映射为仅库开、文件与自动新建 XMP 全关");
+
+        // 显式新字段往返（含自定义排序与勾选）。
+        var customSources = defaults with
         {
-            EnableRatingDatabase = true,
-            RatingDatabaseWriteMode = RatingDatabaseWriteMode.DatabaseOnly,
+            RatingSources =
+            [
+                new(RatingSourceIds.Database, true),
+                new(RatingSourceIds.Sidecar, true),
+                new(RatingSourceIds.Raw, false),
+                new(RatingSourceIds.Standard, true),
+            ],
+            AutoCreateXmpSidecar = false,
         };
-        var roundtrip = SettingsDocumentCodec.Read(SettingsDocumentCodec.Serialize(enabledDbOnly), defaults);
+        var roundtrip = SettingsDocumentCodec.Read(SettingsDocumentCodec.Serialize(customSources), defaults);
         problems += Require(
             roundtrip.Status == SettingsDocumentReadStatus.Loaded
-            && roundtrip.Settings is { EnableRatingDatabase: true, RatingDatabaseWriteMode: RatingDatabaseWriteMode.DatabaseOnly },
-            "星级数据库启用值未忠实往返，或写入方式未保留");
-        problems += Require(!FeatureExposurePolicy.IsRatingDatabaseExposed
-            && !FeatureExposurePolicy.IsRatingDatabaseAvailable,
-            "产品开放策略仍开放星级数据库入口");
-
-        var disabledKeepMode = enabledDbOnly with { EnableRatingDatabase = false };
-        var keepModeRead = SettingsDocumentCodec.Read(SettingsDocumentCodec.Serialize(disabledKeepMode), defaults);
-        problems += Require(
-            keepModeRead.Settings is { EnableRatingDatabase: false, RatingDatabaseWriteMode: RatingDatabaseWriteMode.DatabaseOnly },
-            "关闭星级数据库时写入方式未保留");
-
-        // 非法枚举字符串回退默认值。
-        var invalidModeJson = $"{{\"schemaVersion\":{SettingsDocumentCodec.SchemaVersion},\"enableRatingDatabase\":true,\"ratingDatabaseWriteMode\":\"InvalidMode\"}}";
-        var invalidRead = SettingsDocumentCodec.Read(invalidModeJson, defaults);
-        problems += Require(
-            invalidRead.Status == SettingsDocumentReadStatus.Loaded
-            && invalidRead.Settings is { EnableRatingDatabase: true, RatingDatabaseWriteMode: RatingDatabaseWriteMode.FileAndDatabase },
-            "非法 RatingDatabaseWriteMode 字符串未回退 FileAndDatabase，或启用值未保留");
+            && roundtrip.Settings is not null
+            && roundtrip.Settings.RatingSources.SequenceEqual(customSources.RatingSources)
+            && !roundtrip.Settings.AutoCreateXmpSidecar,
+            "星级来源顺序、勾选与自动新建 XMP 未忠实往返");
 
         // VM 与 draft 同步。
         using var context = await DraftContext.CreateAsync(defaults);
-        context.Settings.EnableRatingDatabase = true;
-        context.Settings.RatingDatabaseWriteMode = RatingDatabaseWriteMode.DatabaseOnly;
+        context.Settings.MoveRatingSource(3, 0);
+        context.Settings.AutoCreateXmpSidecar = false;
         var snap = context.Settings.CreateSnapshot();
         problems += Require(
-            snap.EnableRatingDatabase
-            && snap.RatingDatabaseWriteMode == RatingDatabaseWriteMode.DatabaseOnly
+            snap.RatingSources[0].Id == RatingSourceIds.Database
+            && !snap.AutoCreateXmpSidecar
             && context.Settings.Session?.Draft.ContentEquals(snap) == true,
-            "SettingsViewModel 未同步星级数据库设置到快照与草稿");
-        problems += Require(
-            context.Settings.RatingDatabaseWriteModes.Count == 2
-            && SettingsViewModel.GetRatingDatabaseWriteModeDisplayName(RatingDatabaseWriteMode.FileAndDatabase) == "同时写入文件与数据库"
-            && SettingsViewModel.GetRatingDatabaseWriteModeDisplayName(RatingDatabaseWriteMode.DatabaseOnly) == "仅写入星级数据库",
-            "数据库写入方式展示项文案不符合规范");
+            "SettingsViewModel 未同步星级来源设置到快照与草稿");
 
-        Console.WriteLine($"{(problems == 0 ? "PASS" : "FAIL")} SETTINGS-09: 星级数据库入口关闭、写入方式保留、schemaVersion 2 兼容与 VM 同步");
+        Console.WriteLine($"{(problems == 0 ? "PASS" : "FAIL")} SETTINGS-09: 星级来源默认、v2 保守升级、数据库开放与 VM 同步");
         return problems;
     }
 

@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging;
 using PhotoViewer.Core.Diagnostics;
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using System.Reactive.Disposables;
 using System.Reactive.Linq;
@@ -673,6 +674,12 @@ public class MainViewModel : ViewModelBase, IDisposable,
     bool IRatingSettings.DatabaseEnabled => Settings.EnableRatingDatabase;
 
     RatingDatabaseWriteMode IRatingSettings.DatabaseWriteMode => Settings.RatingDatabaseWriteMode;
+
+    ImmutableArray<RatingSourceSetting> IRatingSettings.RatingSources => Settings.RatingSources
+        .Select(item => new RatingSourceSetting(item.Id, item.IsEnabled))
+        .ToImmutableArray();
+
+    bool IRatingSettings.AutoCreateXmpSidecar => Settings.AutoCreateXmpSidecar;
 
     void IRatingProjectionSink.RefreshRatingProjection()
     {

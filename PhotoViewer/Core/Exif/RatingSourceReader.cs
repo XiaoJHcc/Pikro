@@ -14,7 +14,8 @@ namespace PhotoViewer.Core.Exif;
 public sealed record RatingSourceState(
     XmpRatingSource Source,
     Storage.IFileRef File,
-    XmpRatingSnapshot Snapshot)
+    XmpRatingSnapshot Snapshot,
+    bool IsStableUnsupported = false)
 {
     public XmpRatingState State => Snapshot.State;
 
@@ -432,10 +433,12 @@ public static class RatingSourceReader
     {
         ArgumentNullException.ThrowIfNull(photo);
         cancellationToken.ThrowIfCancellationRequested();
-        var embedded = await ReadEmbeddedAsync(photo, throwOnStorageFailure, cancellationToken).ConfigureAwait(false);
+        var (embedded, embeddedStableUnsupported) = await ReadEmbeddedDetailedAsync(
+                photo, throwOnStorageFailure, cancellationToken)
+            .ConfigureAwait(false);
         var sources = new List<RatingSourceState>(2)
         {
-            new(XmpRatingSource.Embedded, photo, embedded),
+            new(XmpRatingSource.Embedded, photo, embedded, embeddedStableUnsupported),
         };
 
         IReadOnlyList<Storage.IFileRef> sidecarCandidates;
@@ -476,10 +479,19 @@ public static class RatingSourceReader
         IFileRef photo,
         bool throwOnStorageFailure,
         CancellationToken cancellationToken)
+        => (await ReadEmbeddedDetailedAsync(photo, throwOnStorageFailure, cancellationToken).ConfigureAwait(false)).Snapshot;
+
+    private static async Task<(XmpRatingSnapshot Snapshot, bool IsStableUnsupported)> ReadEmbeddedDetailedAsync(
+        IFileRef photo,
+        bool throwOnStorageFailure,
+        CancellationToken cancellationToken)
     {
         try
         {
-            return await XmpRatingReader.ReadEmbeddedAsync(photo, cancellationToken).ConfigureAwait(false);
+            var (snapshot, hasCanonicalPackage) = await XmpRatingReader
+                .ReadEmbeddedDetailedAsync(photo, cancellationToken)
+                .ConfigureAwait(false);
+            return (snapshot, IsEmbeddedStablyUnsupported(photo, snapshot, hasCanonicalPackage));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -488,18 +500,35 @@ public static class RatingSourceReader
         catch (Exception exception) when (IsContentCorruption(exception))
         {
             // 包内容损坏（XML/XMP 解析失败）仍按 Invalid：来源读到了，但语义不可用。
-            return new XmpRatingSnapshot(
+            var snapshot = new XmpRatingSnapshot(
                 XmpRatingState.Invalid,
                 null,
                 XmpRatingSource.Embedded,
                 Strings.Reason.EmbeddedXmpParseFailed(Platform.StatusMessages.ReasonFor(exception)));
+            return (snapshot, IsEmbeddedStablyUnsupported(photo, snapshot, hasCanonicalPackage: true));
         }
         catch (Exception exception) when (!throwOnStorageFailure || !StorageException.IsAvailabilityFailure(exception))
         {
-            return XmpRatingSnapshot.Unreadable(
+            var snapshot = XmpRatingSnapshot.Unreadable(
                 XmpRatingSource.Embedded,
                 Strings.Reason.EmbeddedXmpReadFailed(Platform.StatusMessages.ReasonFor(exception)));
+            return (snapshot, IsEmbeddedStablyUnsupported(photo, snapshot, hasCanonicalPackage: true));
         }
+    }
+
+    /// <summary>
+    /// 内嵌来源是否「稳定不支持」内嵌写回：格式本身不支持内嵌写，或格式可写但文件中不存在 canonical XMP 包。
+    /// 权限被拒、不可读、损坏、多包冲突与「包存在但缺 Rating」都不属于稳定不支持。
+    /// </summary>
+    internal static bool IsEmbeddedStablyUnsupported(
+        IFileRef file,
+        XmpRatingSnapshot snapshot,
+        bool hasCanonicalPackage)
+    {
+        if (!XmpRatingStoreFactory.CanWriteEmbedded(file.Name)) return true;
+        if (snapshot.State is XmpRatingState.Invalid or XmpRatingState.Unreadable or XmpRatingState.Conflict)
+            return false;
+        return !hasCanonicalPackage;
     }
 
     /// <summary>读取一个已存在的 sidecar 文件作为独立来源。</summary>

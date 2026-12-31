@@ -51,6 +51,8 @@ public partial class SettingsViewModel
             nameof(ShowNavigationButtons) => SettingsChangeImpact.Layout,
             nameof(ShowZoomIndicator) => SettingsChangeImpact.Navigator,
             nameof(ShowRating) => SettingsChangeImpact.Rating,
+            nameof(RatingSources) or nameof(AutoCreateXmpSidecar)
+                => SettingsChangeImpact.Rating | SettingsChangeImpact.FileProjection,
             nameof(EnableRatingDatabase) or nameof(RatingDatabaseWriteMode)
                 => SettingsChangeImpact.Rating | SettingsChangeImpact.FileProjection,
             nameof(EnabledExifItems) => SettingsChangeImpact.Exif,

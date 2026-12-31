@@ -352,8 +352,8 @@ internal static class RatingChecks
 
         await jpg.LoadRatingOnlyAsync();
         await arw.LoadRatingOnlyAsync();
-        c.Equal("ImageFile.Rating 取内嵌值", 3, jpg.Rating);
-        c.Equal("sidecar 不改变 ImageFile.Rating", 3, jpg.Rating);
+        c.Equal("ImageFile.Rating 按来源顺序取 sidecar 值", 5, jpg.Rating);
+        c.Equal("sidecar 优先于内嵌展示", 5, jpg.Rating);
         c.Equal("组内识别评分冲突", true, group.HasRatingConflict);
 
         var result = await new RatingService().SetRatingAsync(group, 2, safeMode: true);
@@ -441,8 +441,10 @@ internal static class RatingChecks
         var rules = Rules(("png", "PNG", ".png"));
         var group = PhotoGroupMap.Build([image], false, rules).GroupFor(image)!;
         var result = await new RatingService().SetRatingAsync(group, 2, safeMode: true);
-        c.Equal("PNG 组写入预检失败", RatingWriteOutcome.RolledBack, result.Outcome);
-        c.True("PNG 失败原因明确", result.FailureReason?.Contains("PNG", StringComparison.Ordinal) == true);
+        c.Equal("PNG 组写入无可用文件目标", RatingWriteOutcome.RolledBack, result.Outcome);
+        c.True("PNG 明确标记无可用文件目标", result.NoWritableFileTargets);
+        c.True("PNG 失败原因明确",
+            result.FailureReason?.Contains(Strings.Reason.RatingNoWritableSource, StringComparison.Ordinal) == true);
         c.Bytes("PNG 组写入零修改", withXmpBytes, await File.ReadAllBytesAsync(withXmpPath));
         c.True("PNG 不创建 sidecar",
             !File.Exists(Path.Combine(root, XmpRatingReader.SidecarName("canonical-xmp.png"))));
@@ -2357,7 +2359,7 @@ internal static class RatingChecks
 
         var rules = Rules(("jpg", "JPG", ".jpg"), ("raw", "RAW", ".arw"));
         var group = PhotoGroupMap.Build([jpg, raw], true, rules).GroupFor(jpg)!;
-        c.Equal("代表内嵌值用于数字筛选", 3, jpg.Rating);
+        c.Equal("按来源顺序展示 sidecar 值用于数字筛选", 1, jpg.Rating);
         c.True("代表与 sidecar/伴侣冲突", group.HasRatingConflict);
 
         using var settings = new SettingsViewModel();
@@ -2365,11 +2367,11 @@ internal static class RatingChecks
 
         var none = PhotoListProjection.Project([jpg, raw], settings, "None");
         c.Equal("数字筛选不因冲突而排除代表", 0, none.Items.Count);
-        var eq3 = PhotoListProjection.Project([jpg, raw], settings, "Eq3");
-        c.Equal("Eq3 命中的是代表文件", jpg, eq3.Items.SingleOrDefault());
+        var eq1 = PhotoListProjection.Project([jpg, raw], settings, "Eq1");
+        c.Equal("Eq1 命中的是代表文件", jpg, eq1.Items.SingleOrDefault());
         var conflict = PhotoListProjection.Project([jpg, raw], settings, "Conflict");
         c.Equal("冲突筛选命中代表文件", jpg, conflict.Items.SingleOrDefault());
-        c.True("冲突组同时保留数字命中", eq3.Items.Contains(jpg));
+        c.True("冲突组同时保留数字命中", eq1.Items.Contains(jpg));
 
         var rejected = new ImageFile(new LocalFileRef(Path.Combine(root, "rejected.jpg")));
         rejected.UpdateCachedRating(-1);

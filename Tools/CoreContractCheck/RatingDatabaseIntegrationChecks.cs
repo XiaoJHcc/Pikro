@@ -59,7 +59,8 @@ internal static class RatingDatabaseIntegrationChecks
         await PhotoLibraryDatabase.SetRatingAsync(resolved.AssetId!, 5, RatingOriginKind.Manual);
 
         using var main = TestPlatform.CreateMainViewModel();
-        c.True("默认关闭星级数据库", !main.Settings.EnableRatingDatabase);
+        main.Settings.EnableRatingDatabase = false;
+        c.True("关闭星级数据库来源", !main.Settings.EnableRatingDatabase);
 
         await main.FolderVM.OpenFolderAsync(new LocalFolderRef(workDir));
         var file = main.FolderVM.AllFiles.Single();
@@ -85,6 +86,7 @@ internal static class RatingDatabaseIntegrationChecks
     /// </summary>
     private static async Task CheckPolicyClosedEvenWhenSettingEnabledAsync(Checks c, string root)
     {
+        using var closedPolicy = FeatureExposurePolicy.OverrideRatingDatabaseExposureForTest(false);
         var workDir = CreateSubDir(root, "policy-closed-enabled");
         var rawPath = CopyFixture("Fixtures/raw/A7C01489.ARW", workDir, "policy-closed.ARW");
 
@@ -212,6 +214,7 @@ internal static class RatingDatabaseIntegrationChecks
         main.RatingNotice += notices.Add;
         main.Settings.EnableRatingDatabase = true;
         main.Settings.RatingDatabaseWriteMode = RatingDatabaseWriteMode.DatabaseOnly;
+        SetOnlyRatingSource(main.Settings, RatingSourceIds.Database);
 
         await main.FolderVM.OpenFolderAsync(new LocalFolderRef(workDir));
         var file = main.FolderVM.AllFiles.Single();
@@ -222,7 +225,7 @@ internal static class RatingDatabaseIntegrationChecks
         c.Equal("DatabaseOnly 写入成功", RatingWriteOutcome.Applied, outcome);
         c.Bytes("DatabaseOnly 绝不修改磁盘原文件字节", originalBytes, await File.ReadAllBytesAsync(rawPath));
         c.Equal("DatabaseOnly 展示口径优先取数据库 4 星", 4, file.Rating);
-        c.True("DatabaseOnly 与磁盘 2 星不同构成冲突", file.HasRatingConflict);
+        c.True("仅勾选数据库时未勾选磁盘来源不构成冲突", !file.HasRatingConflict);
         c.True("DatabaseOnly 触发非阻塞提示", notices.Any(n => n.Contains("仅写入星级数据库", StringComparison.Ordinal)));
 
         // FILTER-03 按当前展示星级（4 星）命中，而非磁盘旧值（2 星）。
@@ -231,7 +234,7 @@ internal static class RatingDatabaseIntegrationChecks
         var conflict = PhotoListProjection.Project([file], main.Settings, "Conflict");
         c.Equal("DatabaseOnly 筛选 Eq4 命中", 1, eq4.Items.Count);
         c.Equal("DatabaseOnly 筛选 Eq2 不命中", 0, eq2.Items.Count);
-        c.Equal("DatabaseOnly 冲突筛选命中", 1, conflict.Items.Count);
+        c.Equal("DatabaseOnly 未勾选磁盘来源不命中冲突筛选", 0, conflict.Items.Count);
 
         // 并发快速连按：3 -> 5，最终内存与 SQLite 一致落为 5。
         var t1 = main.SetRatingWithResultAsync(file, 3);
@@ -261,6 +264,7 @@ internal static class RatingDatabaseIntegrationChecks
         main.RatingWriteFailedDetailed += failures.Add;
         main.Settings.EnableRatingDatabase = true;
         main.Settings.RatingDatabaseWriteMode = RatingDatabaseWriteMode.FileAndDatabase;
+        main.Settings.AutoCreateXmpSidecar = false;
 
         await main.FolderVM.OpenFolderAsync(new LocalFolderRef(workDir));
         var file = main.FolderVM.AllFiles.Single();
@@ -381,8 +385,9 @@ internal static class RatingDatabaseIntegrationChecks
 
         c.Equal("初始 FileAndDatabase 展示内嵌 1 星", 1, file.Rating);
 
-        // 实时切换写入方式为 DatabaseOnly：ThumbnailList 自动重算分组，展示立刻变为 5 星。
+        // 实时切换为仅勾选星级数据库：展示立刻变为 5 星。
         main.Settings.RatingDatabaseWriteMode = RatingDatabaseWriteMode.DatabaseOnly;
+        SetOnlyRatingSource(main.Settings, RatingSourceIds.Database);
         c.Equal("切换为 DatabaseOnly 后展示立刻变为 5 星", 5, file.Rating);
 
         // 实时关闭星级数据库：清除内存快照，恢复内嵌 1 星并消除冲突。
@@ -406,6 +411,7 @@ internal static class RatingDatabaseIntegrationChecks
         main.RatingWriteFailedDetailed += failures.Add;
         main.Settings.EnableRatingDatabase = true;
         main.Settings.RatingDatabaseWriteMode = RatingDatabaseWriteMode.DatabaseOnly;
+        SetOnlyRatingSource(main.Settings, RatingSourceIds.Database);
 
         await main.FolderVM.OpenFolderAsync(new LocalFolderRef(workDir));
         var file = main.FolderVM.AllFiles.Single();
@@ -429,6 +435,12 @@ internal static class RatingDatabaseIntegrationChecks
         var destination = Path.Combine(dir, fileName);
         File.Copy(fixture, destination, overwrite: true);
         return destination;
+    }
+
+    private static void SetOnlyRatingSource(SettingsViewModel settings, string sourceId)
+    {
+        foreach (var item in settings.RatingSources)
+            item.IsEnabled = string.Equals(item.Id, sourceId, StringComparison.Ordinal);
     }
 
     private sealed class InlineDispatcher : IUiDispatcher

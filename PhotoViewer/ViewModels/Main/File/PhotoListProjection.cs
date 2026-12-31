@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Frozen;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Linq;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Exif;
@@ -360,4 +361,10 @@ public sealed class SettingsRatingPolicySource(SettingsViewModel settings) : IRa
     public bool EnableRatingDatabase => settings.EnableRatingDatabase;
 
     public RatingDatabaseWriteMode RatingDatabaseWriteMode => settings.RatingDatabaseWriteMode;
+
+    public ImmutableArray<RatingSourceSetting> RatingSources => settings.RatingSources
+        .Select(item => new RatingSourceSetting(item.Id, item.IsEnabled))
+        .ToImmutableArray();
+
+    public bool AutoCreateXmpSidecar => settings.AutoCreateXmpSidecar;
 }
