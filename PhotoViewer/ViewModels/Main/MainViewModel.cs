@@ -16,6 +16,7 @@ using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Image;
 using PhotoViewer.Core.Platform;
 using PhotoViewer.Core.Rating.Sync;
+using PhotoViewer.Core.RawDevelopSession;
 using PhotoViewer.Core.Settings;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.ViewModels.Hosting;
@@ -28,7 +29,8 @@ namespace PhotoViewer.ViewModels.Main;
 
 public class MainViewModel : ViewModelBase, IDisposable,
     IFilePaneHost, IToolsHost, IFolderHost,
-    IRatingGroupSource, IRatingSourceContext, IRatingSettings, IRatingProjectionSink
+    IRatingGroupSource, IRatingSourceContext, IRatingSettings, IRatingProjectionSink,
+    IRawDevelopMetadataRefreshSink
 {
     private static readonly ILogger Log = AppLog.For<MainViewModel>();
 
@@ -677,6 +679,10 @@ public class MainViewModel : ViewModelBase, IDisposable,
         ControlVM.RaisePropertyChanged(nameof(ControlVM.CurrentExifData));
         FileVM.ThumbnailList.RefreshFilters(retainFile: CurrentFile);
     }
+
+    Task IRawDevelopMetadataRefreshSink.RefreshAfterSidecarWriteAsync(
+        IReadOnlyList<StorageItemId> storageIds, CancellationToken cancellationToken)
+        => RatingCoordinator.RefreshAfterSidecarWriteAsync(storageIds, cancellationToken);
 
     #endregion
 }

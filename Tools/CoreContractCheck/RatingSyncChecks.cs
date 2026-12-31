@@ -1988,8 +1988,17 @@ internal static class RatingSyncChecks
         public IAsyncEnumerable<IStorageItemRef> GetItemsAsync(CancellationToken cancellationToken = default) =>
             _inner.GetItemsAsync(cancellationToken);
 
-        public Task<IFileRef?> FindFileAsync(string name, CancellationToken cancellationToken = default) =>
-            _inner.FindFileAsync(name, cancellationToken);
+        public async Task<IFileRef?> FindFileAsync(string name, CancellationToken cancellationToken = default)
+        {
+            var found = await _inner.FindFileAsync(name, cancellationToken).ConfigureAwait(false);
+            if (found is not null && _throwOnSidecarRead
+                && string.Equals(System.IO.Path.GetExtension(found.Name), ".xmp", StringComparison.OrdinalIgnoreCase))
+            {
+                return new UnreadableFileRef(found);
+            }
+
+            return found;
+        }
 
         public Task<IFileRef> CreateFileAsync(string name, CancellationToken cancellationToken = default) =>
             _inner.CreateFileAsync(name, cancellationToken);

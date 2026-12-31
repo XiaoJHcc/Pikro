@@ -7,6 +7,7 @@ using PhotoViewer.Core.Exif;
 using PhotoViewer.Core.Identity;
 using PhotoViewer.Core.Platform;
 using PhotoViewer.Core.Storage;
+using PhotoViewer.Core.Storage.IO;
 
 namespace PhotoViewer.Core.Rating.Sync;
 
@@ -14,7 +15,7 @@ namespace PhotoViewer.Core.Rating.Sync;
 /// 矩阵同步执行器：只执行用户勾选的目标列，复用安全原位写底座，按目标目录介质画像限流。
 /// 取消只拦截尚未进入物理写入的下一项；已开始的单文件写入传入 <see cref="CancellationToken.None"/>，
 /// 完成提交/校验/恢复后再退出。写入前重新复核标准来源与目标来源未发生外部变化，
-/// 物理写入与失败真值重读纳入 <see cref="DiskWriteTracker"/> 不可取消区间。
+/// 预检、提交与回读由 STOR-09 物理写事务锁覆盖，物理写入与失败真值重读纳入 <see cref="DiskWriteTracker"/> 不可取消区间。
 /// </summary>
 public static class RatingSyncExecutor
 {
@@ -348,6 +349,9 @@ public static class RatingSyncExecutor
                         ?? throw new StorageException(StorageError.ObjectGone, Strings.Reason.FileNotFound);
                     touchedFile = file;
                     touchedSourceKind = XmpRatingSource.Embedded;
+                    using var physicalLock = await StorageWriteLock
+                        .AcquireAsync([file.StorageId], cancellationToken)
+                        .ConfigureAwait(false);
                     await VerifyEmbeddedTargetAsync(item, file, cancellationToken).ConfigureAwait(false);
 
                     var store = XmpRatingStoreFactory.Create(file);
@@ -386,6 +390,9 @@ public static class RatingSyncExecutor
                         ?? throw new StorageException(StorageError.ObjectGone, Strings.Rating.SidecarTargetMissing);
                     touchedFile = sidecar;
                     touchedSourceKind = XmpRatingSource.Sidecar;
+                    using var physicalLock = await StorageWriteLock
+                        .AcquireAsync([sidecar.StorageId], cancellationToken)
+                        .ConfigureAwait(false);
                     await VerifySidecarTargetAsync(item, sidecar, cancellationToken).ConfigureAwait(false);
 
                     var store = XmpRatingStoreFactory.CreateSidecar(sidecar);
@@ -427,11 +434,63 @@ public static class RatingSyncExecutor
                         throw new StorageException(StorageError.Unsupported, Strings.Sync.DetailNoCreateSidecarInDir);
 
                     string sidecarName = ResolveStem(item.Row, item.Column) + ".xmp";
+                    var expectedId = StorageWriteLock.GetChildStorageId(folder, sidecarName);
+                    using var physicalLock = await StorageWriteLock
+                        .AcquireAsync([expectedId], cancellationToken)
+                        .ConfigureAwait(false);
+
                     var existing = await XmpSidecarDiscovery
                         .FindInFolderForWriteAsync(folder, sidecarName, cancellationToken)
                         .ConfigureAwait(false);
-                    if (existing.Count > 0)
+                    if (existing.Count > 1)
                         throw StorageException.ChangedExternally(sidecarName);
+                    if (existing.Count == 1)
+                    {
+                        var existingSidecar = existing[0];
+                        touchedFile = existingSidecar;
+                        touchedSourceKind = XmpRatingSource.Sidecar;
+                        var existingState = await RatingSourceReader
+                            .ReadSidecarAsync(existingSidecar, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        var current = existingState.Snapshot.ValueOrNull;
+                        if (current == target)
+                        {
+                            after = existingState.Snapshot;
+                            writtenFile = existingSidecar;
+                            break;
+                        }
+
+                        if (!ShouldUpdateExistingSidecar(target, current, plan.Options.ConflictPolicy))
+                            throw StorageException.ChangedExternally(sidecarName);
+
+                        var store = XmpRatingStoreFactory.CreateSidecar(existingSidecar);
+                        var preparation = await store
+                            .PrepareAsync(target, safeMode, cancellationToken)
+                            .ConfigureAwait(false);
+                        if (cancellationToken.IsCancellationRequested)
+                            return FileItemResult.Canceled(item);
+
+                        writeScope = DiskWriteTracker.TryBegin();
+                        if (writeScope is null)
+                            return FileItemResult.Canceled(item);
+                        touchedDisk = true;
+
+                        var receipt = await store
+                            .CommitAsync(preparation, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        if (receipt.Failure != null)
+                        {
+                            LogChannel.LogError(
+                                "[RatingSync] rating write failed ({FileName}): {Reason}",
+                                existingSidecar.Name,
+                                receipt.Failure);
+                            throw new StorageException(StorageError.IoError, receipt.Failure);
+                        }
+
+                        after = receipt.After;
+                        writtenFile = existingSidecar;
+                        break;
+                    }
 
                     if (cancellationToken.IsCancellationRequested)
                         return FileItemResult.Canceled(item);
@@ -454,17 +513,38 @@ public static class RatingSyncExecutor
                     touchedFile = created;
                     pendingSidecarName = null;
                     pendingSidecarFolder = null;
-                    var readBack = await RatingSourceReader
-                        .ReadSidecarAsync(created, CancellationToken.None)
-                        .ConfigureAwait(false);
-                    if (readBack.Snapshot.ValueOrNull != target)
+
+                    StorageRevision? createdRevision = null;
+                    try
                     {
-                        throw new StorageException(
-                            StorageError.IoError,
-                            Strings.Rating.SidecarVerifyFailed(sidecarName));
+                        createdRevision = (await created
+                            .GetBasicPropertiesAsync(CancellationToken.None)
+                            .ConfigureAwait(false)).Revision;
+                        var readBack = await RatingSourceReader
+                            .ReadSidecarAsync(created, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        if (readBack.Snapshot.ValueOrNull != target)
+                        {
+                            throw new StorageException(
+                                StorageError.IoError,
+                                Strings.Rating.SidecarVerifyFailed(sidecarName));
+                        }
+
+                        after = readBack.Snapshot;
+                    }
+                    catch
+                    {
+                        bool deleted = await TryDeleteCreatedSidecarAsync(folder, sidecarName, createdRevision, bytes)
+                            .ConfigureAwait(false);
+                        if (deleted)
+                        {
+                            touchedFile = null;
+                            pendingSidecarName = sidecarName;
+                            pendingSidecarFolder = folder;
+                        }
+                        throw;
                     }
 
-                    after = readBack.Snapshot;
                     writtenFile = created;
                     createdSidecar = true;
                     break;
@@ -736,6 +816,57 @@ public static class RatingSyncExecutor
             .ConfigureAwait(false);
         if (cell is { } scanned && !SameRatingSnapshot(state.Snapshot, scanned.Snapshot))
             throw StorageException.ChangedExternally(sidecar.Name);
+    }
+
+    private static bool ShouldUpdateExistingSidecar(
+        int target,
+        int? current,
+        RatingSyncConflictPolicy policy) => policy switch
+    {
+        RatingSyncConflictPolicy.OverwriteTarget => true,
+        RatingSyncConflictPolicy.FillMissingOnly => (current is null or 0) && target != 0,
+        RatingSyncConflictPolicy.KeepHigherRating => current is { } value ? target > value : target > 0,
+        _ => false,
+    };
+
+    /// <summary>新建后回读/校验失败：经目录新句柄复核修订与完整字节均等于本次新建内容才删除，避免误删外部替代物。</summary>
+    private static async Task<bool> TryDeleteCreatedSidecarAsync(
+        IFolderRef folder,
+        string sidecarName,
+        StorageRevision? createdRevision,
+        byte[] expectedBytes)
+    {
+        try
+        {
+            var current = await folder.FindFileAsync(sidecarName, CancellationToken.None).ConfigureAwait(false);
+            if (current is null) return false;
+
+            var properties = await current.GetBasicPropertiesAsync(CancellationToken.None).ConfigureAwait(false);
+            if (!properties.Exists) return false;
+            if (createdRevision is { } revision
+                && (properties.Revision is not { } currentRevision || !revision.Matches(currentRevision)))
+            {
+                return false;
+            }
+
+            byte[] actualBytes;
+            await using (var stream = await current.OpenReadAsync(CancellationToken.None).ConfigureAwait(false))
+            {
+                using var buffer = new MemoryStream();
+                await stream.CopyToAsync(buffer, CancellationToken.None).ConfigureAwait(false);
+                actualBytes = buffer.ToArray();
+            }
+
+            if (!actualBytes.AsSpan().SequenceEqual(expectedBytes)) return false;
+
+            await current.DeleteAsync(CancellationToken.None).ConfigureAwait(false);
+            return true;
+        }
+        catch
+        {
+            // 清理失败不遮蔽原始新建/回读失败原因。
+            return false;
+        }
     }
 
     private static bool MatchesDatabaseCell(RatingSyncCell cell, PhotoRatingRecord? current)

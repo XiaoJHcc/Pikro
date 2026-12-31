@@ -47,10 +47,10 @@
 
 | 阶段 | 主题 | 核心交付 | 目标平台 | 状态 |
 |---|---|---|---|---|
-| **RD-M0** | 前置契约、合规与 UI 报审锁定 | 拍板 D1–D7 架构/规范/合规决策、单列窗口 UI 行为报审、修订 `SCOPE-05` 与 `Design/backend/`、补验 ACR 交互 Done 写回 | 共享规范 | 待启动 |
-| **RD-M1** | XMP 互通、指纹与并发底座 | 物理 `StorageId` 事务锁、纯 C# DCP/LCP 校验、`Core.Exif` 补丁式/安全序列化 XMP 读写器与完整新建基线、仓库内可复现测试集 | 共享纯 C# | 待启动 |
-| **RD-M2** | Rust Fork、F16 输出与双端准入 | 解决 GPL-3.0 两表合规、Sony `0x7037` 修复、CPU+GPU F16/P3 输出、全 `catch_unwind` C ABI、Windows DX12 准入 PoC、多品牌量化像素回归 | macOS（Windows 过 PoC 准入） | 待启动 |
-| **RD-M3** | 共享会话、内存纳管与无头闭环 | `IMemoryClient` 纳管（Apple `phys_footprint` 口径）、`IFileMaterializer` 衔接、编辑会话与导出队列、独立 VM 与无头集成测试 | 共享 B1–B3 | 待启动 |
+| **RD-M0** | 前置契约、合规与 UI 报审锁定 | 拍板 D1–D7 架构/规范/合规决策、单列窗口 UI 行为报审、修订 `SCOPE-05` 与 `Design/backend/`、补验 ACR 交互 Done 写回 | 共享规范 | 进行中：规范、新建基线 ACR 读取与合规实施已过，ACR Done 待收口 |
+| **RD-M1** | XMP 互通、指纹与并发底座 | 物理 `StorageId` 事务锁、纯 C# DCP/LCP 校验、`Core.Exif` 补丁式/安全序列化 XMP 读写器与完整新建基线、仓库内可复现测试集 | 共享纯 C# | 完成 |
+| **RD-M2** | Rust Fork、F16 输出与双端准入 | 解决 GPL-3.0 两表合规、Sony `0x7037` 修复、CPU+GPU F16/P3 输出、全 `catch_unwind` C ABI、Windows DX12 准入 PoC、多品牌量化像素回归 | macOS（Windows 过 PoC 准入） | 完成（macOS；Windows DX12 PoC 未实证） |
+| **RD-M3** | 共享会话、内存纳管与无头闭环 | `IMemoryClient` 纳管（Apple `phys_footprint` 口径）、`IFileMaterializer` 衔接、编辑会话与导出队列、独立 VM 与无头集成测试 | 共享 B1–B3 | 完成 |
 | **RD-M4** | 桌面端独立调色窗口 | macOS 独立原生窗（Windows 若过 `RD-M2` 门禁则并行，否则单列跟进）+ F16 广色域画布 + 设置页 Profile 导入；按 `M4a` → `M4b` 分批开放 | macOS（Windows 条件并行） | 待启动 |
 | **RD-M5** | 移动端延伸与高阶演进 | iPadOS / Android 真机内存与 Vulkan/SAF 验收、移动端全屏模态 UI 设计；按需评估共享纹理、局部蒙版、HDR、`.acr` 基底 | iPadOS / Android / 全端 | 待规划 |
 
@@ -63,11 +63,11 @@
 | 决策项 | 需拍板问题 | 推荐方向 |
 |---|---|---|
 | **D1：产品边界与 `SCOPE-05` 修订** | [SCOPE-05](../Design/spec/scope.md) 现规定“只浏览与评分，不提供导出与越界改文件”。引入独立调色窗口与导出是对产品边界的整体扩展。 | 正式修订 `SCOPE-05` 并新立 `SCOPE` 条目：主屏维持只浏览与评分；仅在独立调色窗口中用户显式触发时，允许创建/更新 RAW sidecar 及导出新副本（绝不修改原 RAW）。 |
-| **D2：Rating 播种与缺失冲突** | 新建 `.xmp` 时是否自动播种当前内嵌 Rating？遇到缺 Rating 的外部 ACR sidecar（实测 5/5 无法原位插入）如何协作？ | 新建 `.xmp` 在物理锁内播种当前内嵌 Rating，避免一调色即亮红三角；已有缺 Rating 的 ACR sidecar 在规范中明确“是否允许调色保存时一并补齐空白布局或保持冲突显式提示”。 |
-| **D3：XMP 写入策略与归属** | 写入器归 `Core.Exif` 后，采用何种写入方式确保不破坏既有评分原位写？ | 优先评估**区间补丁式编辑**（仅定位替换目标 `crs:` 属性区，其余字节与 `xmp:Rating` 邻域原封不动）；若采用受控 XML 序列化，强制在 `xmp:Rating` 后保留固定空白余量（≥2 空格）并以 `XmpRatingSpanLocator.TrySetValue` 做 `-1 ↔ 5` 双向预演为写前硬门禁。 |
+| **D2：Rating 播种与缺失冲突** | 新建 `.xmp` 时是否自动播种当前内嵌 Rating？遇到缺 Rating 的外部 ACR sidecar（实测 5/5 无法原位插入）如何协作？ | **已定**：新建 `.xmp` 在物理锁内播种当前内嵌 Rating；已有缺 Rating 的 ACR sidecar 在调色保存时保持缺失与冲突状态，不借整包序列化隐式补齐。 |
+| **D3：XMP 写入策略与归属** | 写入器归 `Core.Exif` 后，采用何种写入方式确保不破坏既有评分原位写？ | **已定**：采用保留未知节点语义、空白与处理指令的受控 XML 序列化；强制在 `xmp:Rating` 后保留固定空白余量（≥2 空格）并以 `XmpRatingSpanLocator.TrySetValue` 做 `-1 ↔ 5` 双向预演为写前硬门禁。评分仍只走既有最小区间原位写。 |
 | **D4：不支持 ACR 字段的编辑保护** | 遇到含 AI 蒙版、AI 移除、镜头模糊、未闭合 `.acr` 等“未渲染且影响画面”的 sidecar 时，是否允许直接覆盖保存？ | **默认以只读预览态进入**，屏蔽滑块修改；用户显式确认“已知部分 ACR 效果当前未渲染，保存时将原样保留”后才解锁编辑，防止盲调回 ACR 叠蒙版后画面跑偏。 |
-| **D5：新建 sidecar 完整基线与 `crs:Version`** | 新建照片 sidecar 缺字段会导致不同电脑的 ACR 套用各自默认配置，引发观感漂移。 | 新建 sidecar 必须写出完整确定性基线（`ProcessVersion="15.4"`、`HasSettings="True"`、`AlreadyApplied="False"`、`RawFileName`、显式 `CameraProfile`/`Look`、白平衡、基础滑块显式零值、镜头开关等）；实测 ACR 对省略/基线 `crs:Version` 的接受度，绝不冒充虚假 ACR 版本号。 |
-| **D6：GPL-3.0 合规收口（两张 DNG SDK 表与配置条款）** | `rawmakase-model` 含 `Adobe-DNG-SDK.txt`（§5/§8 与 GPL-3.0 §7 冲突风险）的 `temperature.rs` 与 `dng_tone.rs`；另需明确用户配置文件迁移的合规声明边界。 | ① 在 `RD-M2` 前二选一解决两张表：**净室替换**（Robertson 1968 公开数据 + 开源/DCP 自带曲线）或 **独立进程隔离 `pvrawdevelop`**；② 核查 Adobe 通用许可条款原文，产品侧仅提供中立的本地路径导入与用户自行备份工具。 |
+| **D5：新建 sidecar 完整基线与 `crs:Version`** | 新建照片 sidecar 缺字段会导致不同电脑的 ACR 套用各自默认配置，引发观感漂移。 | **已定**：新建 sidecar 写出完整确定性基线（`ProcessVersion="15.4"`、`HasSettings="True"`、`AlreadyApplied="False"`、`RawFileName`、显式 `CameraProfile`/`Look`、白平衡、基础滑块显式零值、镜头开关等），不写虚假 `crs:Version`。ACR 19 已正确读取 Adobe Color、5400 K/+14 与零值滑块；原生 Done 写回仍待交互环境验收。 |
+| **D6：GPL-3.0 合规收口（DNG SDK 衍生实现与配置条款）** | `rawmakase-model` 含 `Adobe-DNG-SDK.txt`（§5/§8 与 GPL-3.0 §7 冲突风险）的 `temperature.rs` 与 `dng_tone.rs`；纯 C# DCP 指纹原型同样逐块参考 DNG SDK 实现，需纳入同一审计；另需明确用户配置文件迁移的合规声明边界。 | **首选净室替换**：色温采用 BSD-3 Colour Developers Robertson 数据；默认影调使用 DCP 自带曲线，缺失时用公开 sRGB 曲线并标近似；DCP 指纹按 [净室实施计划](raw-develop-dcp-fingerprint-clean-room.md) 从公开格式与黑盒行为重建，不搬入既有原型。独立进程隔离 `pvrawdevelop` 作为后备。产品只提供中立的本地路径导入与用户自行备份工具。 |
 | **D7：首期格式与平台写范围** | 首期是否限定专有 RAW 的本地 `.xmp` sidecar，主屏不加任何调色标识与渲染，Android SAF 首期只读？ | 是。主屏零侵入、不改 `EXIF-05` 主屏像素缓存热路径；JPEG/DNG 内嵌 `crs:` 写入与 Android SAF 写回后置单列。 |
 
 ### 4.2 UI 行为改动报审清单（`RD-M0` 单独确认）
@@ -107,7 +107,7 @@
 ### `RD-M2`：Rust Fork、F16 输出与桌面双端准入
 - **前置准入门（Windows）**：在进入 Windows 正式开发前，先跑通 Windows `rawmakase-core`（`gpu-dx12`）最小冒烟 PoC（编译、DX12 渲染、热滑块延迟、内存释放）。若 Windows 未通过该门禁，`RD-M4` 首期收窄为仅交付 macOS。
 - **交付**：
-  1. **GPL-3.0 合规落地**：按 D6 决策完成两张 DNG SDK 表的净室替换或独立进程隔离，并补充完整第三方许可清单。
+  1. **GPL-3.0 合规落地**：按 D6 净室路线替换两张 DNG SDK 表并补充完整第三方许可清单；色温使用 BSD-3 Robertson 数据，缺失 DCP ToneCurve 的 sRGB 回退显式归类 `Approximated` 并做像素门禁。
   2. **可控 Fork 改造**：
      - 合入 Sony `0x7037` 重复末值填充修复（含回归 fixture）；
      - 改造 CPU 与 GPU 管线支持显式 `RenderOutputSpec`，输出 **线性 scRGB `Rgba16Float` / Display P3 16-bit**（在线性 sRGB 后、裁剪与传递编码前转换）。
@@ -116,9 +116,10 @@
      - **强制 FFI 异常安全**：所有 `extern "C"` 导出函数入口一律使用 `std::panic::catch_unwind` 拦截并映射为稳定 C 错误码，严禁任何 panic 穿过 FFI 边界；
      - Rust crate 构建统一 `opt-level >= 1`，显式释放序列为 `取消在途 → drop Renderer → drop Image → 帧 → Photo → Context`。
   4. **多品牌回归语料与工具入库**：在开源 CC0 语料（如 `raw.pixls.us`）上补齐 Sony、Canon、Nikon、Fujifilm（X-Trans）及含蒙版/AI 表样本的基线指标 JSON 与复跑工具（私有照片与 Adobe 文件不入库）。
+  5. **近似曲线边界**：缺失 `ProfileToneCurve` 的公开 sRGB 回退显式归类 `Approximated`；普通增亮曲线的 HDR 扩展返回不支持，保留 DNG 1.7 Overrange 与非增亮曲线，HDR 编辑归 `RD-M5` 评估。
 - **量化验收门禁**：
-  - **原厂对照像素门禁**（同 DCP/Look/镜头对齐条件）：
-    - 几何对齐样本（中位位移 ≤ 0.5 px）：默认与常规调色 **mean ΔE00 ≤ 1.5、p95 ΔE00 ≤ 3.0**（此线同时作为 `VerifiedAgainstACR` 标记的量化准入标准）；
+  - **原厂对照像素门禁**（同 DCP/Look/镜头对齐条件，仅 `Native` 曲线可标 `VerifiedAgainstACR`）：
+    - 几何对齐样本（中位位移 ≤ 0.5 px）：默认与常规调色 **mean ΔE00 ≤ 1.5、p95 ΔE00 ≤ 3.0**（此线同时作为 `VerifiedAgainstACR` 标记的量化准入标准）；`Approximated` 配置不标该能力，另记 ACR 实测差，不以 CPU/GPU 一致性冒充原厂一致性；
     - 含镜头重映射样本（如 Sony `0x7037` 补丁样本）：相对 ACR 中位几何位移 **≤ 1.5 px**，滑块增量线性 **MAE ≤ 0.015**；
     - 近似算子（Clarity / Dehaze / Texture 极值）：显式归类 `Approximated`，回归误差不劣于基线 +10%。
   - **F16 广色域与一致性**：线性 F16 保留 >1.0 高光与负值；CPU vs GPU 像素误差 **mean |Δ| ≤ 1e-3**。
@@ -126,6 +127,8 @@
     - macOS Metal / Windows DX12 Fit(2048) 热滑块中位延迟 **≤ 50 ms**；
     - 完整释放链执行后，macOS `phys_footprint` / Windows 进程工作集回落至初始基线 + 50 MiB 以内；
     - 人为触发 Rust 内部 panic 测试时，C ABI 稳定返回错误码、.NET 进程 0 崩溃。
+- **macOS 验收结果**：`Tools/RawDevelopNativeCheck` 在 Sony / Canon / Nikon / Fujifilm 真实 RAW 上均通过，三种输出均确认真实 GPU 参与；Fit(2048) 热滑块中位 19.41–23.94 ms，CPU/GPU mean |Δ| ≤ 2.97e-7，释放后 `phys_footprint` 增量 −0.27–0.92 MiB；上游色彩套件 23 PASS / 0 FAIL，项目双版契约与 Windows 类型检查通过。量化来源与指标入库 `Fixtures/rawdevelop/macos-m2-baseline.json`。Windows DX12 仍需 Windows 本机执行同一门禁。
+- **ACR 对照边界**：Adobe Color 的基础 DCP 未携带 `ProfileToneCurve`，按 D6 走 sRGB `Approximated`；实测默认与调色 sidecar 未达到 `VerifiedAgainstACR` 阈值，结果同基线 JSON 如实登记，不宣称通过原厂等价验收。
 
 ### `RD-M3`：共享会话层、内存纳管与缓存协同（B1–B3）
 - **交付**：
@@ -134,6 +137,7 @@
   3. **缓存失效扇出**：sidecar 落盘成功后失效 `SessionMetadataCache` / `IoMetadataCacheDatabase`，推进 `RatingSidecarIndex`，带代际守卫刷新主屏组来源状态。
   4. **独立视图模型与宿主端口（B3）**：`ViewModels.RawDevelop`（零反向依赖 `ViewModels.Main`）+ `IRawDevelopWindowPresenter`。
 - **验收门禁**：无头集成测试全通（开 ARW → 读 XMP → 只读检查 → 调参数 → F16 渲染 → 写回 XMP → 导出 → 关会话内存归零）；`CoreContractCheck` 双版 0 FAIL。
+- **验收结果**：双版契约 standard 4735 / AI 4771 PASS、0 FAIL，Windows 类型检查通过；生产原生会话双版 10 项全过。保存仅写打开后真实增量，原 `CameraProfile` 与全部非目标标量保留，无 XMP 标量映射的参数变更明确拒绝；无 sidecar 新建、取消关闭、FIFO 快照导出、真实物化只读与租约释放均通过。Full 与中心 64×48 Region mean |Δ| 2.384e-7；生产会话释放后 `phys_footprint` 增量 0.09–0.13 MiB。AI 开关关闭时默认 Amount 不阻断导出，启用时明确拒绝。
 
 ### `RD-M4`：桌面端独立调色窗口（UI 迭代落地）
 > 具体控件布局、令牌与交互规范在进入本阶段前补齐 `Design/spec/raw-develop.md` 后实施。
