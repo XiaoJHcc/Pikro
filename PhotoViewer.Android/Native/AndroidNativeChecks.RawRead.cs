@@ -34,6 +34,7 @@ internal static partial class AndroidNativeChecks
         await RunStepAsync("raw 工作内存：不重复产品账且不溢出", CheckRawWorkBytesEstimateAsync);
         await RunStepAsync("raw 读取租约：真实夹具共读一次", () => CheckRawFixtureSharedReadAsync(activity, rawFixtureDirectory));
         await RunStepAsync("raw 读取租约：两次 Full 逐字节一致", () => CheckRawIndependentFullMatchAsync(activity, rawFixtureDirectory));
+        await RunStepAsync("raw 多品牌 0EV 与子采样预览", () => CheckRawMultiBrandAndZeroEvAsync(activity, rawFixtureDirectory));
     }
 
     // ── 受控 fake 文件 ────────────────────────────────────────────────────────
@@ -451,12 +452,14 @@ internal static partial class AndroidNativeChecks
             counting.Opens == 1 && after.Reads - before.Reads == 1,
             $"{IOPath.GetFileName(raw)} opens={counting.Opens} reads+={after.Reads - before.Reads} "
             + $"shares+={after.Shares - before.Shares} bytes+={after.Bytes - before.Bytes}");
-        Check("raw 读取租约 真实夹具 内嵌预览出图", preview != null,
-            preview == null ? "预览为 null（无内嵌 JPEG 或解码失败）" : $"{preview.Width}x{preview.Height}");
-        Check("raw 读取租约 真实夹具 代理开发出图", proxySized,
+        Check("raw 读取租约 真实夹具 内嵌预览出图",
+            preview != null && preview.IsFallbackPreview && Math.Max(preview.Width, preview.Height) <= 2048,
+            preview == null ? "预览为 null（无内嵌 JPEG 或解码失败）" : $"{preview.Width}x{preview.Height} source={preview.DecodeSource}");
+        Check("raw 读取租约 真实夹具 代理开发出图",
+            proxySized && developed!.DecodeSource == DecodeSource.RawDeveloped && !developed.IsFallbackPreview,
             developed == null
                 ? "代理开发返回 null"
-                : $"{developed.Width}x{developed.Height} 源={developed.SourceWidth}x{developed.SourceHeight} 方向={developed.Orientation}");
+                : $"{developed.Width}x{developed.Height} 源={developed.SourceWidth}x{developed.SourceHeight} 方向={developed.Orientation} source={developed.DecodeSource}");
 
         preview?.Dispose();
         developed?.Dispose();
@@ -553,6 +556,66 @@ internal static partial class AndroidNativeChecks
         var settled = AndroidRawReadStats.Snapshot();
         Check("raw 两次 Full 对照 结束后无租约持留", settled.ActiveEntries == 0,
             $"active={settled.ActiveEntries}");
+    }
+
+    /// <summary>核对 0 EV 曝光增益基线（1.0）以及多品牌 RAW（含 &gt;2MP 全尺寸内嵌 JPEG）的子采样预览与正式开发。</summary>
+    private static async Task CheckRawMultiBrandAndZeroEvAsync(Activity activity, string? fixtureDirectory)
+    {
+        string folder = fixtureDirectory ?? IOPath.Combine(activity.FilesDir!.AbsolutePath, "pv-check-raw");
+        var raws = Directory.Exists(folder)
+            ? Directory.GetFiles(folder)
+                .Where(path => RawFormatCatalog.IsRawExtension(IOPath.GetExtension(path)))
+                .OrderBy(path => IOPath.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+                .ToArray()
+            : [];
+        if (raws.Length == 0)
+        {
+            Check("raw 多品牌矩阵 夹具存在", false, $"目录为空：{folder}");
+            return;
+        }
+
+        var target = AndroidDisplayCapabilities.PresentationColorSpace;
+        int developedOk = 0;
+        int previewSubsampledOk = 0;
+        int gainChecked = 0;
+        bool allZeroEv = true;
+        var summary = new System.Collections.Generic.List<string>();
+
+        foreach (string path in raws)
+        {
+            string name = IOPath.GetFileName(path);
+            var file = new AndroidFileRef(path);
+            using var scope = DecodeContext.Enter(DecodePriority.P0_Current);
+
+            using var preview = await Task.Run(() => AndroidRawDecoder.DecodeEmbeddedPreview(file, target, CancellationToken.None));
+            using var developed = await Task.Run(() => AndroidRawDecoder.Decode(file, RawReadCheckProxyLongEdge, target, CancellationToken.None));
+            double? gain = await Task.Run(() => AndroidRawDecoder.ProbeExposureGainForChecks(file, CancellationToken.None));
+
+            bool devPass = developed != null
+                && developed.DecodeSource == DecodeSource.RawDeveloped
+                && !developed.IsFallbackPreview
+                && developed.SourceWidth > 0 && developed.SourceHeight > 0;
+            if (devPass) developedOk++;
+
+            bool prevPass = preview == null
+                || (preview.IsFallbackPreview && Math.Max(preview.Width, preview.Height) <= 2048);
+            if (preview != null && prevPass) previewSubsampledOk++;
+
+            if (gain is { } g)
+            {
+                gainChecked++;
+                if (Math.Abs(g - 1.0) > 1e-6) allZeroEv = false;
+            }
+
+            summary.Add($"{name}:dev={(devPass ? $"{developed!.Width}x{developed.Height}/{developed.SourceWidth}x{developed.SourceHeight}" : "FAIL")},prev={(preview == null ? "none" : $"{preview.Width}x{preview.Height}")},gain={(gain?.ToString("0.###") ?? "null")}");
+            Check($"raw 样本 {name} 正式开发与预览子采样", devPass && prevPass && (gain == null || Math.Abs(gain.Value - 1.0) <= 1e-6),
+                summary[^1]);
+        }
+
+        Check("raw 0EV 恒定基线（bright=1.0）", gainChecked > 0 && allZeroEv,
+            $"checked={gainChecked}/{raws.Length} allZeroEv={allZeroEv}");
+        Check("raw 多品牌矩阵汇总", developedOk == raws.Length && previewSubsampledOk > 0,
+            $"developed={developedOk}/{raws.Length} previews={previewSubsampledOk}/{raws.Length}");
     }
 
     /// <summary>逐行比较有效像素（每行 Width*4 字节，不碰行距填充与池尾）。</summary>

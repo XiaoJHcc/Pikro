@@ -262,8 +262,9 @@ internal static partial class AndroidNativeChecks
                 && items[0].Name == "conflict.jpg" && items[0].Kind == "JPG" && items[0].Status == Strings.Format.StarCount(2)
                 && items[1].Name == "conflict.xmp" && items[1].Kind == "XMP" && items[1].Status == Strings.Format.StarCount(4)
                 && popup.ModeForChecks == RatingPopupMode.Sources;
-            // 打开浮窗不写评分、不切图：主图身份与两个来源的磁盘字节都必须原样保留。
-            bool unchanged = ReferenceEquals(main.CurrentFile, file) && file.Rating == 2
+            // 打开浮窗不写评分、不切图：主图身份与两个来源的磁盘字节都必须原样保留；
+            // RATING-01 默认取值顺序为外置 XMP 优先于常规内嵌，故当前显示值为 sidecar 的 4 星。
+            bool unchanged = ReferenceEquals(main.CurrentFile, file) && file.Rating == 4
                 && File.ReadAllBytes(path).SequenceEqual(embeddedBefore)
                 && File.ReadAllBytes(sidecarPath).SequenceEqual(sidecarBefore);
             bool anchored = SameRect(popup.AnchorRectForChecks, expectedAnchor);
@@ -359,7 +360,7 @@ internal static partial class AndroidNativeChecks
             var items = main.RatingSources.Items;
             Check("RATING-04 控制栏三角打开浮窗",
                 stillOpen && items.Count == 2 && items[0].Name == "conflict.jpg"
-                && ReferenceEquals(main.CurrentFile, file) && file.Rating == 2
+                && ReferenceEquals(main.CurrentFile, file) && file.Rating == 4
                 && popup.DirectionForChecks == DirectionText(RatingControlGeometry.PopupDirection(
                     root.Form, main.IsRowLayout, root.NotchOnLeft, RatingPopupAnchor.Control)),
                 $"open={stillOpen} sources={items.Count} current={main.CurrentFile?.Name} rating={file.Rating} "
@@ -403,7 +404,7 @@ internal static partial class AndroidNativeChecks
                 && (root.StatusTextForChecks ?? string.Empty).Contains(file.Name, StringComparison.Ordinal),
                 "写入失败提示条", 15000);
             bool kept = popup.IsOpen && main.RatingSources.IsOpen;
-            bool unchanged = file.HasRatingConflict && file.Rating == 2;
+            bool unchanged = file.HasRatingConflict && file.Rating == 4;
             Check("RATING-04 写入失败保留浮窗",
                 kept && unchanged,
                 $"popup={popup.IsOpen} shared={main.RatingSources.IsOpen} conflict={file.HasRatingConflict} "

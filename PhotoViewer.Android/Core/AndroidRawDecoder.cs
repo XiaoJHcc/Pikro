@@ -85,6 +85,9 @@ public static partial class AndroidRawDecoder
     private static partial void pv_raw_set_output_color(IntPtr handle, int outputColor);
 
     [LibraryImport(LibraryName)]
+    private static partial double pv_raw_exposure_gain(IntPtr handle);
+
+    [LibraryImport(LibraryName)]
     private static partial void pv_raw_cancel(IntPtr handle);
 
     [LibraryImport(LibraryName)]
@@ -485,6 +488,31 @@ public static partial class AndroidRawDecoder
         int sample = 1;
         while (longEdge / sample > MaxEmbeddedPreviewLongEdge) sample *= 2;
         return sample;
+    }
+
+    /// <summary>验收专用：探测 LibRaw 开发后的实际曝光增益（0 EV 恒定基线应为 1.0）。</summary>
+    internal static double? ProbeExposureGainForChecks(IFileRef file, CancellationToken ct)
+    {
+        using var read = AndroidRawReadHandle.Open(file, DecodePriority.P0_Current);
+        var fileBytes = read.TryGetBytes(ct, out int length, out _);
+        if (fileBytes == null) return null;
+        unsafe
+        {
+            fixed (byte* pinned = fileBytes)
+            {
+                IntPtr handle = pv_raw_open(pinned, length);
+                if (handle == IntPtr.Zero) return null;
+                try
+                {
+                    if (pv_raw_process(handle, 1, 0, out _) != LibRawSuccess) return null;
+                    return pv_raw_exposure_gain(handle);
+                }
+                finally
+                {
+                    pv_raw_close(handle);
+                }
+            }
+        }
     }
 
     /// <summary>LibRaw flip（dcraw 编码）→ EXIF 方向码。</summary>

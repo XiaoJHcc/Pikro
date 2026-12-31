@@ -402,14 +402,24 @@ internal static partial class AndroidNativeChecks
         sheet.ShowPageForChecks("exif");
         await Task.Delay(300);
         var exifRatingSection = sheet.ExifRatingSectionForChecks;
+        var exifRatingSourcesSection = sheet.ExifRatingSourcesSectionForChecks;
         var exifDisplaySection = sheet.ExifDisplaySectionForChecks;
         Check("EXIF/星级页顶部无小标题星级区块在 EXIF 显示分组之前",
-            exifRatingSection != null && exifDisplaySection != null
-            && exifRatingSection.Top < exifDisplaySection.Top
+            exifRatingSection != null && exifRatingSourcesSection != null && exifDisplaySection != null
+            && exifRatingSection.Top < exifRatingSourcesSection.Top
+            && exifRatingSourcesSection.Top < exifDisplaySection.Top
             && sheet.ExifRatingSectionTitleForChecks() == string.Empty
             && HasText(exifRatingSection, Strings.Settings.ExifShowRating)
+            && HasText(exifRatingSection, Strings.Settings.ExifAutoCreateXmp)
+            && HasText(exifRatingSourcesSection, Strings.Settings.ExifRatingSourcesGroup)
             && HasText(exifDisplaySection, Strings.Settings.ExifGroupTitle),
-            $"ratingTop={exifRatingSection?.Top} displayTop={exifDisplaySection?.Top} ratingTitle=\"{sheet.ExifRatingSectionTitleForChecks()}\"");
+            $"ratingTop={exifRatingSection?.Top} sourcesTop={exifRatingSourcesSection?.Top} displayTop={exifDisplaySection?.Top} ratingTitle=\"{sheet.ExifRatingSectionTitleForChecks()}\"");
+        var ratingSourceRow = sheet.RatingSourceRowLayoutForChecks(0);
+        Check("星级来源单行列表统一 48dp 最小行高与 16dp 勾选对齐",
+            ratingSourceRow is { } rsRow
+            && Math.Abs(rsRow.Height - compactRow) <= 1 && rsRow.MinHeight == compactRow
+            && Math.Abs(rsRow.CheckGlyphLeft - cardPadding) <= 1,
+            LayoutText(ratingSourceRow, $"{compactRow}px / left={cardPadding}px"));
         var exifRow = sheet.ExifRowLayoutForChecks(0);
         Check("EXIF 单行列表统一 48dp 最小行高",
             exifRow is { } exif && Math.Abs(exif.Height - compactRow) <= 1 && exif.MinHeight == compactRow,
