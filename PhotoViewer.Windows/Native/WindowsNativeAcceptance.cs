@@ -2947,10 +2947,19 @@ internal sealed partial class WindowsMainWindow
     {
         // 只读素材同样独占目录，避免落在单图素材的父目录里改变列表长度。
         var path = Path.Combine(SmokeOutputDirectory, "fixtures", "readonly", "readonly.jpg");
+        var sidecarPath = Path.ChangeExtension(path, ".xmp");
         await Task.Run(() =>
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.Copy(Path.Combine(SmokeOutputDirectory, "fixtures", "single", "checker.jpg"), path, true);
+            if (File.Exists(path)) File.SetAttributes(path, FileAttributes.Normal);
+            if (File.Exists(sidecarPath))
+            {
+                File.SetAttributes(sidecarPath, FileAttributes.Normal);
+                File.Delete(sidecarPath);
+            }
+            // 需携带内嵌 canonical XMP 包：按 RATING-03 缺包文件属稳定不支持并会由按需新建 .xmp 兜底；
+            // 有内嵌包且只读时预检必报权限失败，才能验证 FILM-06 写回失败提示。
+            CreateJpegWithEmbeddedRating(path, 0);
             File.SetAttributes(path, FileAttributes.ReadOnly);
         });
 
