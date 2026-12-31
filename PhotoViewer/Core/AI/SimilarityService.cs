@@ -85,7 +85,7 @@ public static class SimilarityService
                 var vector = await DinoFeatureCache.ReadAsync(fingerprint, token).ConfigureAwait(false);
                 if (vector == null) return;
 
-                var score = CosineToUnit(Cosine(anchor, vector));
+                var score = CalibrateCosine(Cosine(anchor, vector));
                 if (score >= threshold)
                 {
                     results.Add(new SimilarityItem(candidate, score));
@@ -126,8 +126,9 @@ public static class SimilarityService
         return dot;
     }
 
-    /// <summary>把 cosine ∈ [-1, 1] 映射到 [0, 1]；归一化向量的 cosine 理论上已非负，但留余量。</summary>
-    private static double CosineToUnit(double cos) => Math.Clamp((cos + 1.0) * 0.5, 0.0, 1.0);
+    /// <summary>按当前视觉模型规格的标定曲线将原始余弦映射到统一 [0, 1] 展示与阈值区间（AI-04 / SIM-08）。</summary>
+    internal static double CalibrateCosine(double rawCosine, ScoreCalibration? calibration = null)
+        => (calibration ?? VisionModelRegistry.ActiveSpec.Calibration).Map(rawCosine);
 
     /// <summary>拍摄时间差的绝对秒数；缺任一端视为无穷远，让 tiebreaker 不强行干预。</summary>
     private static double TimeDistanceSeconds(DateTimeOffset? anchor, DateTimeOffset? other)

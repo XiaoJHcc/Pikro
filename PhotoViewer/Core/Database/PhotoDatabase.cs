@@ -739,6 +739,56 @@ public static class PhotoDatabase
     }
 
     /// <summary>
+    /// 清理非当前活跃 <paramref name="activeModelId"/> 的历史视觉特征与 patch 行（AI-01 / DATA-04）。
+    /// 仅删除 <c>photo_features</c> 与 <c>photo_patches</c> 中 <c>model_id != activeModelId</c> 的记录，
+    /// 完整保留 <c>photos</c> 与当前模型记录。返回删除的总行数。
+    /// </summary>
+    public static async Task<int> PruneInactiveVisionModelsAsync(string activeModelId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(activeModelId);
+        Initialize();
+        if (_readOnly) return 0;
+
+        await _writeGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await using var conn = OpenConnectionInternal();
+            await using var tx = conn.BeginTransaction(System.Data.IsolationLevel.Serializable, deferred: false);
+            int deleted = 0;
+
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = "DELETE FROM photo_patches WHERE model_id <> $active;";
+                cmd.Parameters.AddWithValue("$active", activeModelId);
+                deleted += await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
+
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = "DELETE FROM photo_features WHERE model_id <> $active;";
+                cmd.Parameters.AddWithValue("$active", activeModelId);
+                deleted += await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
+
+            await tx.CommitAsync().ConfigureAwait(false);
+            if (deleted > 0)
+            {
+                await using var ckpt = conn.CreateCommand();
+                ckpt.CommandText = "PRAGMA wal_checkpoint(PASSIVE);";
+                await ckpt.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
+
+            return deleted;
+        }
+        finally
+        {
+            _writeGate.Release();
+        }
+    }
+
+    /// <summary>
     /// 分析栏单图 CV 回写：写入 cv_grid / spec 与实际解码尺寸，并补齐代表文件的基础身份列；
     /// 已有 EXIF 与 rating 经 WriteIndexed 的 COALESCE 路径保留。标准版与 AI 版均可用。
     /// </summary>

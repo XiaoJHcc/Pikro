@@ -398,6 +398,9 @@ public static class AppBootstrap
         var report = ValidateAssembly(CaptureSnapshot());
         if (PlatformFreezeGate.IsFrozen) return new AppPlatformAssemblyReport(report.Slots, frozen: true);
 
+#if PHOTOVIEWER_DINO && (DEBUG || PHOTOVIEWER_ACCEPTANCE)
+        VisionModelRegistry.TryLoadDevModelOverride();
+#endif
         PlatformFreezeGate.Freeze();
         AppLog.Freeze();
         var logger = AppLog.For(typeof(AppBootstrap));

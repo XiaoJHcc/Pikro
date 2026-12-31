@@ -227,7 +227,7 @@ public static class DinoFeatureCache
     private sealed class CacheMemoryClient : IMemoryClient
     {
         public string Name => "DinoFeatureCache";
-        public long FootprintBytes => (long)_memoryCache.Count * DinoModelResources.FeatureDim * sizeof(float);
+        public long FootprintBytes => (long)_memoryCache.Count * VisionModelRegistry.ActiveSpec.FeatureDim * sizeof(float);
         public void Trim(PressureLevel level)
         {
             if (level < PressureLevel.Warning) return;
@@ -320,12 +320,13 @@ public static class DinoFeatureCache
             return dbVector;
         }
 
+        var spec = VisionModelRegistry.ActiveSpec;
         DecodedImage? bitmap = null;
         AnalysisImageLease? lease = null;
         try
         {
             lease = await BitmapLoader
-                .AcquireAnalysisThumbnailAsync(file.File, FeaturingShortSide, ct)
+                .AcquireAnalysisThumbnailAsync(file.File, spec.DecodeShortSide, ct)
                 .ConfigureAwait(false);
             bitmap = lease.Image;
             if (bitmap == null)
@@ -344,7 +345,7 @@ public static class DinoFeatureCache
             try
             {
                 persisted = await PhotoDatabase
-                    .WriteFeatureAsync(input, fingerprint, DinoModelResources.ModelId, EncodeVector(vector), writeGeneration)
+                    .WriteFeatureAsync(input, fingerprint, spec.ModelId, EncodeVector(vector), writeGeneration)
                     .ConfigureAwait(false);
             }
             catch (Exception ex)
@@ -384,8 +385,9 @@ public static class DinoFeatureCache
     {
         try
         {
-            var blob = await PhotoDatabase.ReadFeatureAsync(fingerprint, DinoModelResources.ModelId).ConfigureAwait(false);
-            return blob == null ? null : DecodeVector(blob);
+            var spec = VisionModelRegistry.ActiveSpec;
+            var blob = await PhotoDatabase.ReadFeatureAsync(fingerprint, spec.ModelId).ConfigureAwait(false);
+            return blob == null ? null : DecodeVector(blob, spec.FeatureDim);
         }
         catch (Exception ex)
         {
@@ -406,11 +408,11 @@ public static class DinoFeatureCache
     }
 
     /// <summary>按小端 float32 解码;长度非整数倍或与期望维度不符时返回 null。</summary>
-    private static float[]? DecodeVector(byte[] blob)
+    private static float[]? DecodeVector(byte[] blob, int expectedDim)
     {
         if (blob.Length == 0 || blob.Length % sizeof(float) != 0) return null;
         int len = blob.Length / sizeof(float);
-        if (len != DinoModelResources.FeatureDim) return null;
+        if (len != expectedDim) return null;
 
         var vector = new float[len];
         for (int i = 0; i < len; i++)

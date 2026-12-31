@@ -43,6 +43,9 @@ public sealed class DinoDiagnosticPresenter : IDisposable
 
     private CancellationTokenSource? _cts;
     private float[]? _patchTokens;
+    private int _patchGridWidth;
+    private int _patchGridHeight;
+    private int _patchFeatureDim;
     private DecodedImage? _thumbnail;     // presenter 所有(抖动瓦片背景复用同一实例)
     private DecodedImage? _sharpness;
     private DecodedImage? _pca;
@@ -84,11 +87,21 @@ public sealed class DinoDiagnosticPresenter : IDisposable
     /// <summary>全局十字准星纵坐标(归一化 [0,1])。</summary>
     public double? CrosshairV { get; private set; }
 
-    /// <summary>cosine 参考 patch 的 x(0..31)。</summary>
-    public int RefGridX { get; private set; } = PatchGridPixels / 2;
+    /// <summary>当前特征的动态 patch 网格宽度（列数）；无 patch 数据时为 0。</summary>
+    public int PatchGridWidth => _patchGridWidth;
 
-    /// <summary>cosine 参考 patch 的 y(0..31)。</summary>
-    public int RefGridY { get; private set; } = PatchGridPixels / 2;
+    /// <summary>当前特征的动态 patch 网格高度（行数）；无 patch 数据时为 0。</summary>
+    public int PatchGridHeight => _patchGridHeight;
+
+    /// <summary>cosine 参考 patch 的 x（范围 0..PatchGridWidth-1）。</summary>
+    public int RefGridX { get; private set; } = VisionModelRegistry.ActiveSpec.HasPatches
+        ? VisionModelRegistry.ActiveSpec.PatchGridWidth / 2
+        : 0;
+
+    /// <summary>cosine 参考 patch 的 y（范围 0..PatchGridHeight-1）。</summary>
+    public int RefGridY { get; private set; } = VisionModelRegistry.ActiveSpec.HasPatches
+        ? VisionModelRegistry.ActiveSpec.PatchGridHeight / 2
+        : 0;
 
     /// <summary>刚体拟合的多行文本结果。</summary>
     public string RigidMotionText { get; private set; } = Strings.Tools.DiagStatusNotLoaded;
@@ -150,17 +163,17 @@ public sealed class DinoDiagnosticPresenter : IDisposable
         CrosshairV = v;
         CrosshairChanged?.Invoke();
 
-        if (_patchTokens == null) return;
-        int gx = Math.Clamp((int)(u * PatchGridPixels), 0, PatchGridPixels - 1);
-        int gy = Math.Clamp((int)(v * PatchGridPixels), 0, PatchGridPixels - 1);
+        if (_patchTokens == null || _patchGridWidth <= 0 || _patchGridHeight <= 0 || _patchFeatureDim <= 0) return;
+        int gx = Math.Clamp((int)(u * _patchGridWidth), 0, _patchGridWidth - 1);
+        int gy = Math.Clamp((int)(v * _patchGridHeight), 0, _patchGridHeight - 1);
         if (gx == RefGridX && gy == RefGridY && _cosineTile.Source != null) return;
 
         RefGridX = gx;
         RefGridY = gy;
 
-        var cos = PatchHeatmap.ComputeRefCosine(_patchTokens, gx, gy);
+        var cos = PatchHeatmap.ComputeRefCosine(_patchTokens, _patchGridWidth, _patchGridHeight, _patchFeatureDim, gx, gy);
         var old = _cosine;
-        _cosine = HeatmapBitmapBuilder.BuildViridis(cos, PatchGridPixels, PatchGridPixels);
+        _cosine = HeatmapBitmapBuilder.BuildViridis(cos, _patchGridWidth, _patchGridHeight);
         _cosineTile.Source = _cosine;
         _cosineTile.Caption = Strings.Tools.DiagTileCosine(gx, gy);
         old?.Dispose();
@@ -201,9 +214,10 @@ public sealed class DinoDiagnosticPresenter : IDisposable
         bool handedOff = false;
         try
         {
+            var spec = VisionModelRegistry.ActiveSpec;
             var cached = await AnalysisDataReader.TryReadAsync(file, ct).ConfigureAwait(false);
             bool hasCachedCv = cached.Cv != null && cached.CvImageWidth > 0 && cached.CvImageHeight > 0;
-            var dinoTaskDecode = ThumbnailService.GetThumbnailAsync(file.File, DinoShortSide);
+            var dinoTaskDecode = ThumbnailService.GetThumbnailAsync(file.File, spec.DecodeShortSide);
             if (hasCachedCv)
             {
                 dinoBitmap = await dinoTaskDecode.ConfigureAwait(false);
@@ -246,10 +260,19 @@ public sealed class DinoDiagnosticPresenter : IDisposable
             }
 
             float[]? patches = cached.Patches;
-            if (patches == null)
+            int patchW = cached.PatchGridWidth;
+            int patchH = cached.PatchGridHeight;
+            int patchDim = cached.PatchFeatureDim;
+            if (patches == null && spec.HasPatches)
             {
-                var (_, extracted) = await DinoFeatureExtractor.ExtractDualAsync(dinoBitmap, includePatches: true, ct).ConfigureAwait(false);
-                patches = extracted;
+                var extracted = await DinoFeatureExtractor.ExtractWithMetadataAsync(dinoBitmap, includePatches: true, ct: ct).ConfigureAwait(false);
+                if (extracted.HasPatches)
+                {
+                    patches = extracted.Patches;
+                    patchW = extracted.PatchGridWidth;
+                    patchH = extracted.PatchGridHeight;
+                    patchDim = extracted.FeatureDim;
+                }
             }
 
             ct.ThrowIfCancellationRequested();
@@ -260,12 +283,12 @@ public sealed class DinoDiagnosticPresenter : IDisposable
             var rigidFit = CvHeatmap.FitRigidMotion(shakeField);
             var rigidText = DiagnosticTextFormatter.FormatRigidMotion(rigidFit, diagonal);
 
-            int rx = PatchGridPixels / 2;
-            int ry = PatchGridPixels / 2;
-            if (patches != null)
+            int rx = patchW > 0 ? patchW / 2 : (spec.HasPatches ? spec.PatchGridWidth / 2 : 0);
+            int ry = patchH > 0 ? patchH / 2 : (spec.HasPatches ? spec.PatchGridHeight / 2 : 0);
+            if (patches != null && patchW > 0 && patchH > 0 && patchDim > 0)
             {
-                pca = HeatmapBitmapBuilder.BuildRgb(PatchHeatmap.ComputePcaRgb(patches), PatchGridPixels, PatchGridPixels);
-                cosine = HeatmapBitmapBuilder.BuildViridis(PatchHeatmap.ComputeRefCosine(patches, rx, ry), PatchGridPixels, PatchGridPixels);
+                pca = HeatmapBitmapBuilder.BuildRgb(PatchHeatmap.ComputePcaRgb(patches, patchW, patchH, patchDim), patchW, patchH);
+                cosine = HeatmapBitmapBuilder.BuildViridis(PatchHeatmap.ComputeRefCosine(patches, patchW, patchH, patchDim, rx, ry), patchW, patchH);
             }
 
             var thumbnail = dinoBitmap;
@@ -283,6 +306,9 @@ public sealed class DinoDiagnosticPresenter : IDisposable
                     return;
                 }
                 _patchTokens = patches;
+                _patchGridWidth = patches != null ? patchW : 0;
+                _patchGridHeight = patches != null ? patchH : 0;
+                _patchFeatureDim = patches != null ? patchDim : 0;
                 SwapThumbnail(thumbnail);
                 AspectRatio = ratio > 0 ? ratio : 1.0;
                 CrosshairU = null;
@@ -398,6 +424,9 @@ public sealed class DinoDiagnosticPresenter : IDisposable
         _hasLoadedFile = false;
         RigidMotionText = Strings.Tools.DiagStatusNotLoaded;
         _patchTokens = null;
+        _patchGridWidth = 0;
+        _patchGridHeight = 0;
+        _patchFeatureDim = 0;
         CrosshairU = null;
         CrosshairV = null;
         Status = status;

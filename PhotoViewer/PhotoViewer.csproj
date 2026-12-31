@@ -48,11 +48,13 @@
         <Compile Remove="Core/AI/DinoModelResources.cs" />
         <Compile Remove="Core/AI/FolderFeatureIndexer.cs" />
         <Compile Remove="Core/AI/FolderFeatureIndexSession.cs" />
+        <Compile Remove="Core/AI/IVisionEmbeddingEngine.cs" />
         <Compile Remove="Core/AI/OnnxInferenceRuntime.cs" />
         <Compile Remove="Core/AI/OnnxPriorityGate.cs" />
         <Compile Remove="Core/AI/OnnxSessionHost.cs" />
         <Compile Remove="Core/AI/PatchHeatmap.cs" />
         <Compile Remove="Core/AI/SimilarityService.cs" />
+        <Compile Remove="Core/AI/VisionModelSpec.cs" />
         <Compile Remove="ViewModels/Main/File/SimilarityPanelViewModel.cs" />
         <Compile Remove="ViewModels/Tools/DinoDebugViewModel.cs" />
     </ItemGroup>

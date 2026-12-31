@@ -25,7 +25,7 @@
  *   setHistogramSource(pixels, width, height)
  *   refresh() / invalidate() / removeCachedFeatures(photo)
  */
-import { PATCH_DIM } from "./types.js";
+import { GRID, PATCH_DIM } from "./types.js";
 import { cosine } from "./features.js";
 import { formatString, getString } from "../strings.g.js";
 
@@ -186,7 +186,7 @@ export class AnalysisPresenter {
     }
 
     patchGrid() {
-        return this.t("analysis.dino.patchGrid");
+        return this.dinoSide.render?.patchGrid ?? GRID;
     }
 
     centerCell() {

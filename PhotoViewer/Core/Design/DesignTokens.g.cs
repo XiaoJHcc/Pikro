@@ -33,8 +33,6 @@ public static class DesignTokens
     public const double AnalysisCrosshairArm = 12.0;
     /// <summary>analysis.diagnostic.longEdge（pt） ANALYSIS-01：诊断瓦片位图长边像素上限（网格最近邻放大到可读尺寸）。</summary>
     public const double AnalysisDiagnosticLongEdge = 512.0;
-    /// <summary>analysis.dino.patchGrid（count） ANALYSIS-08：DINO patch 网格边长（518/16 向下取整）；Cosine 参考点按该网格取整。</summary>
-    public const int AnalysisDinoPatchGrid = 32;
     /// <summary>analysis.highlight.thickness（pt） ANALYSIS-04：细节预览与主图联动的绿色框描边厚度。</summary>
     public const double AnalysisHighlightThickness = 3.0;
     /// <summary>analysis.histogram.sampleLongEdge（pt） ANALYSIS-01：直方图取样的长边像素上限（直方图形状与分辨率无关）。</summary>

@@ -30,8 +30,17 @@ public static class AnalysisDataReader
     /// </summary>
     public sealed class Result
     {
-        /// <summary>DINO patch token(1024 × 384 floats),null 表示未入库。</summary>
+        /// <summary>视觉空间 patch token（长度 = PatchGridWidth × PatchGridHeight × PatchFeatureDim），null 表示未入库或模型无 patch。</summary>
         public float[]? Patches { get; init; }
+
+        /// <summary>patch 网格宽度（列数）；无 patch 时为 0。</summary>
+        public int PatchGridWidth { get; init; }
+
+        /// <summary>patch 网格高度（行数）；无 patch 时为 0。</summary>
+        public int PatchGridHeight { get; init; }
+
+        /// <summary>每个 patch token 的特征维度；无 patch 时为 0。</summary>
+        public int PatchFeatureDim { get; init; }
 
         /// <summary>CV v5 七标量结果,null 表示未入库或版本不匹配。</summary>
         public CvGridResult? Cv { get; init; }
@@ -70,19 +79,30 @@ public static class AnalysisDataReader
         {
             ct.ThrowIfCancellationRequested();
             float[]? patches = null;
+            int patchW = 0;
+            int patchH = 0;
+            int patchDim = 0;
 #if PHOTOVIEWER_DINO
-            var patchTask = PhotoDatabase.ReadPatchesAsync(fingerprint, DinoModelResources.ModelId);
+            var spec = VisionModelRegistry.ActiveSpec;
             var cvTask = PhotoDatabase.ReadCvGridAsync(fingerprint);
-            await Task.WhenAll(patchTask, cvTask).ConfigureAwait(false);
-            if (patchTask.Result is byte[] pBlob)
+            if (spec.HasPatches)
             {
-                int total = DinoModelResources.PatchTokenCount * DinoModelResources.FeatureDim;
-                if (pBlob.Length == total * sizeof(float))
+                var patchTask = PhotoDatabase.ReadPatchesAsync(fingerprint, spec.ModelId);
+                await Task.WhenAll(patchTask, cvTask).ConfigureAwait(false);
+                if (patchTask.Result is byte[] pBlob)
                 {
-                    patches = new float[total];
-                    for (int i = 0; i < total; i++)
-                        patches[i] = BinaryPrimitives.ReadSingleLittleEndian(pBlob.AsSpan(i * sizeof(float), sizeof(float)));
+                    patches = spec.DecodePatches(pBlob);
+                    if (patches != null)
+                    {
+                        patchW = spec.PatchGridWidth;
+                        patchH = spec.PatchGridHeight;
+                        patchDim = spec.FeatureDim;
+                    }
                 }
+            }
+            else
+            {
+                await cvTask.ConfigureAwait(false);
             }
             var cvRecord = cvTask.Result;
 #else
@@ -101,7 +121,16 @@ public static class AnalysisDataReader
                 }
             }
 
-            return new Result { Patches = patches, Cv = cv, CvImageWidth = cvW, CvImageHeight = cvH };
+            return new Result
+            {
+                Patches = patches,
+                PatchGridWidth = patchW,
+                PatchGridHeight = patchH,
+                PatchFeatureDim = patchDim,
+                Cv = cv,
+                CvImageWidth = cvW,
+                CvImageHeight = cvH,
+            };
         }
         catch (OperationCanceledException)
         {

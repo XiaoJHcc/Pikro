@@ -34,10 +34,16 @@ public sealed class DinoDebugViewModel : ReactiveObject
     /// <summary>刚体拟合的多行文本结果。</summary>
     public string RigidMotionText => _presenter.RigidMotionText;
 
-    /// <summary>cosine 参考 patch 的 x(0..31)。</summary>
+    /// <summary>当前特征的动态 patch 网格宽度（列数）；无 patch 时为 0。</summary>
+    public int PatchGridWidth => _presenter.PatchGridWidth;
+
+    /// <summary>当前特征的动态 patch 网格高度（行数）；无 patch 时为 0。</summary>
+    public int PatchGridHeight => _presenter.PatchGridHeight;
+
+    /// <summary>cosine 参考 patch 的 x（范围 0..PatchGridWidth-1）。</summary>
     public int RefGridX => _presenter.RefGridX;
 
-    /// <summary>cosine 参考 patch 的 y(0..31)。</summary>
+    /// <summary>cosine 参考 patch 的 y（范围 0..PatchGridHeight-1）。</summary>
     public int RefGridY => _presenter.RefGridY;
 
     /// <summary>构造并桥接 presenter 变化。</summary>

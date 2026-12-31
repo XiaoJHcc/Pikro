@@ -1,6 +1,6 @@
 # AI 相似模型与抖动/失焦分析解耦重构计划
 
-> 状态：执行中 — M0、M1a 已完成，下一步 M1b / M2a / M3（2026-12-31）
+> 状态：执行中 — M0、M1a、M1b 已完成，下一步 M2a / M3（2026-12-31）
 > 关联规范：[Design/backend/06-ai-analysis.md](../Design/backend/06-ai-analysis.md) · [Design/backend/02-identity-db.md](../Design/backend/02-identity-db.md) · [Design/backend/05-memory.md](../Design/backend/05-memory.md) · [Design/spec/analysis.md](../Design/spec/analysis.md) · [Design/spec/tools.md](../Design/spec/tools.md) · [Design/spec/editions.md](../Design/spec/editions.md) · [Design/spec/similarity.md](../Design/spec/similarity.md) · [Design/spec/scope.md](../Design/spec/scope.md) · [分发包体积优化计划](distribution-package-size-optimization-plan.md)
 
 ## 1. 背景、目标与战略边界
@@ -212,10 +212,11 @@ flowchart LR
 - 已在 `PhotoViewer/Core/AI/` 落地 `OnnxPriorityGate`、`OnnxInferenceRuntime`（进程级共享优先级闸 + 冻结加速回调 + `OnnxBackendPolicy`）与可实例化的 `OnnxSessionHost`（每会话独立 GPU 回退、独立 `IMemoryClient`、批量作用域与修剪/卸载生命周期），并将 `DinoFeatureExtractor` 收敛为薄门面；三份 AI 专属文件纳入标准版 `Compile Remove`。
 - 已将四端加速 EP 注册收口至 `AppBootstrap.RegisterInferenceAccelerator(acceleration, configureSession)` 冻结装配，并新增 `OnnxSessionHostChecks` 与 `BootstrapAssemblyChecks` 冻结契约断言，双版 `CoreContractCheck` 及桌面/类型检查构建全部通过。
 
-### M1b：视觉模型规格化、动态网格与分数标定（仅 AI 版）
+### M1b：视觉模型规格化、动态网格与分数标定（仅 AI 版） *(已完成)*
 
-- 落地 `VisionModelSpec`（含 `ScoreCalibration`）、`IVisionEmbeddingEngine`、`OnnxVisionEmbeddingEngine`。
-- `PatchHeatmap`、`AnalysisComputer`、`AnalysisResultCache.Entry`、`AnalysisPresenter`、`DinoDiagnosticPresenter` 全面改为动态网格，支持 `photo_patches` FP16 存储；补齐 Debug 启动期 `dev-models/vision/` 单次加载与按非当前 `model_id` 清理能力。
+- 已落地 `VisionModelSpec`（含 `ScoreCalibration` 单调分段线性标定、`DinoV3VitS518` 与 `DinoV3VitS256Fp16` 预设、FP16/FP32 patch 编解码与 `dev-models/vision/spec.json` 解析）、`IVisionEmbeddingEngine`、`OnnxVisionEmbeddingEngine`（支持 `uint8` 图内归一化、`float32` 兼容与无 patch 优雅退化）及受冻结闸保护的 `VisionModelRegistry`。
+- `PatchHeatmap`、`AnalysisComputer`、`AnalysisDataReader`、`AnalysisResultCache.Entry`、`AnalysisPresenter`、`DinoDiagnosticPresenter`、`DinoDebugViewModel`、`SimilarityService`、`DinoFeatureCache` 与 `FolderFeatureIndexer` 全链路接入动态网格、分数标定与 FP16 patch 存库；`PhotoDatabase` 新增 `PruneInactiveVisionModelsAsync` 按非当前 `model_id` 清理实验数据。
+- 已从 `Design/tokens.json` 退役 `analysis.dino.patchGrid` 并同步 `PhotoViewer.Web/` 与生成产物；新增 `VisionModelSpecChecks` 契约自检并通过双版 `CoreContractCheck` 与全端编译验证。
 
 ### M2a：抖动/失焦解耦框架 + S1′ + 四端热力图收敛（纯 C#，不碰 ORT）
 

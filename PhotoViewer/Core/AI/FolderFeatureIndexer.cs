@@ -81,11 +81,13 @@ public sealed class FolderFeatureIndexer
         return FingerprintGrouping.GroupByFingerprintAsync(files, cancellationToken);
     }
 
-    /// <summary>查询某指纹三路数据齐备情况。</summary>
-    public static Task<MissingParts> EvaluateMissingPartsAsync(string fingerprint)
+    /// <summary>查询某指纹三路数据齐备情况（按当前活跃视觉模型规格决定是否需要 patch）。</summary>
+    public static async Task<MissingParts> EvaluateMissingPartsAsync(string fingerprint)
     {
-        return PhotoDatabase.EvaluateMissingPartsAsync(
-            fingerprint, DinoModelResources.ModelId, CvGridResult.CurrentVersion);
+        var spec = VisionModelRegistry.ActiveSpec;
+        var missing = await PhotoDatabase.EvaluateMissingPartsAsync(
+            fingerprint, spec.ModelId, CvGridResult.CurrentVersion).ConfigureAwait(false);
+        return spec.HasPatches ? missing : missing with { NeedPatches = false };
     }
 
     /// <summary>对 <paramref name="files"/> 中尚未入库的照片批量提取三类特征。进度按指纹组推进。</summary>
@@ -412,7 +414,7 @@ public sealed class FolderFeatureIndexer
                     try
                     {
                         lease = await BitmapLoader.AcquireAnalysisThumbnailAsync(
-                            file.File, FeaturingShortSide, ct).ConfigureAwait(false);
+                            file.File, VisionModelRegistry.ActiveSpec.DecodeShortSide, ct).ConfigureAwait(false);
                         if (lease != null) break;
                         Log.LogDebug($"[FolderFeatureIndexer] thumbnail miss {file.Name}");
                     }
@@ -472,15 +474,17 @@ public sealed class FolderFeatureIndexer
             var clock = Stopwatch.StartNew();
             try
             {
-                var (cls, patches) = await DinoFeatureExtractor.ExtractDualAsync(
-                    item.Lease.Image, includePatches: ticket.NeedPatches, ct: ct, background: true).ConfigureAwait(false);
+                var spec = VisionModelRegistry.ActiveSpec;
+                var output = await DinoFeatureExtractor.ExtractWithMetadataAsync(
+                    item.Lease.Image, includePatches: ticket.NeedPatches && spec.HasPatches, background: true, ct: ct).ConfigureAwait(false);
 
                 if (ticket.NeedCls)
                 {
-                    result.ClsBlob = EncodeFloatArray(cls);
-                    result.ClsVector = cls;
+                    result.ClsBlob = EncodeFloatArray(output.Cls);
+                    result.ClsVector = output.Cls;
                 }
-                if (ticket.NeedPatches && patches != null) result.PatchBlob = EncodeFloatArray(patches);
+                if (ticket.NeedPatches && output.Patches != null)
+                    result.PatchBlob = VisionModelSpec.EncodePatches(output.Patches, spec.PatchPrecision);
             }
             catch (OperationCanceledException)
             {
@@ -674,7 +678,7 @@ public sealed class FolderFeatureIndexer
             writeRequests.Add(new IndexedWriteRequest(
                 ticket.Group.Input,
                 ticket.Group.Fingerprint,
-                DinoModelResources.ModelId,
+                VisionModelRegistry.ActiveSpec.ModelId,
                 result.ClsBlob,
                 result.PatchBlob,
                 result.CvBlob,

@@ -127,6 +127,7 @@ export function featuresFor(photo, scope = "all") {
     if (wantDino) {
         out.cls = cls;
         out.patches = patches;
+        out.patchGrid = GRID;
         out.pca = pca;
     }
     if (wantCv) {

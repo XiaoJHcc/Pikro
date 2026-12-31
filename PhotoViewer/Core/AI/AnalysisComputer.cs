@@ -52,16 +52,49 @@ public static class AnalysisComputer
 
         DecodedImage? pcaBmp = null;
         DecodedImage? cosineBmp = null;
+        int patchW = 0;
+        int patchH = 0;
+        int patchDim = 0;
 #if PHOTOVIEWER_DINO
         if (data.Patches != null)
         {
-            var pcaRgb = PatchHeatmap.ComputePcaRgb(data.Patches);
-            pcaBmp = HeatmapBitmapBuilder.BuildRgb(pcaRgb, PatchGridPixels, PatchGridPixels);
+            patchW = data.PatchGridWidth;
+            patchH = data.PatchGridHeight;
+            patchDim = data.PatchFeatureDim;
+            if (patchW <= 0 || patchH <= 0 || patchDim <= 0)
+            {
+                var spec = VisionModelRegistry.ActiveSpec;
+                if (spec.HasPatches && data.Patches.Length == spec.ExpectedPatchElementCount)
+                {
+                    patchW = spec.PatchGridWidth;
+                    patchH = spec.PatchGridHeight;
+                    patchDim = spec.FeatureDim;
+                }
+                else if (data.Patches.Length == PatchHeatmap.Tokens * PatchHeatmap.Dim)
+                {
+                    patchW = PatchHeatmap.Grid;
+                    patchH = PatchHeatmap.Grid;
+                    patchDim = PatchHeatmap.Dim;
+                }
+            }
 
-            int rx = PatchGridPixels / 2;
-            int ry = PatchGridPixels / 2;
-            var cos = PatchHeatmap.ComputeRefCosine(data.Patches, rx, ry);
-            cosineBmp = HeatmapBitmapBuilder.BuildViridis(cos, PatchGridPixels, PatchGridPixels);
+            if (patchW > 0 && patchH > 0 && patchDim > 0
+                && data.Patches.Length == checked(patchW * patchH * patchDim))
+            {
+                var pcaRgb = PatchHeatmap.ComputePcaRgb(data.Patches, patchW, patchH, patchDim);
+                pcaBmp = HeatmapBitmapBuilder.BuildRgb(pcaRgb, patchW, patchH);
+
+                int rx = patchW / 2;
+                int ry = patchH / 2;
+                var cos = PatchHeatmap.ComputeRefCosine(data.Patches, patchW, patchH, patchDim, rx, ry);
+                cosineBmp = HeatmapBitmapBuilder.BuildViridis(cos, patchW, patchH);
+            }
+            else
+            {
+                patchW = 0;
+                patchH = 0;
+                patchDim = 0;
+            }
         }
 #endif
 
@@ -73,7 +106,10 @@ public static class AnalysisComputer
             SharpnessBmp = sharpnessBmp,
             ShakeField = shakeField,
             ShakeVerdict = shakeVerdict,
-            Patches = data.Patches,
+            Patches = patchW > 0 ? data.Patches : null,
+            PatchGridWidth = patchW,
+            PatchGridHeight = patchH,
+            PatchFeatureDim = patchDim,
         };
     }
 }

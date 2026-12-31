@@ -131,6 +131,7 @@ internal static class Program
             HeifHardwareChecks.Run(checks);
             AnalysisEditionChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             OnnxSessionHostChecks.RunAsync(checks).GetAwaiter().GetResult();
+            VisionModelSpecChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             PhotoIdentityChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             PhotoLibraryChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             RatingDatabaseIntegrationChecks.RunAsync(checks, root).GetAwaiter().GetResult();

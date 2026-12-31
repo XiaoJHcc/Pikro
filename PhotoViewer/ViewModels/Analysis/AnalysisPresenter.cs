@@ -65,6 +65,9 @@ public sealed class AnalysisPresenter : IDisposable
     /// <summary>当前文件指纹；特征写入通知据此过滤与本图无关的批量入库。</summary>
     private string? _currentFingerprint;
     private float[]? _patchTokens;
+    private int _patchGridWidth;
+    private int _patchGridHeight;
+    private int _patchFeatureDim;
     private ShakeVerdict? _lastShakeVerdict;
     private DecodedImage? _customCosine;   // 用户点击重算的 cosine 图(presenter 所有)
     private DecodedImage? _histogram;      // 当前显示的直方图(presenter 所有,通常也在缓存里)
@@ -114,10 +117,16 @@ public sealed class AnalysisPresenter : IDisposable
     /// <summary>诊断瓦片共享的归一化准星纵坐标;null 时不显示。</summary>
     public double? CrosshairV { get; private set; }
 
-    /// <summary>cosine 参考点 x(0..31)。</summary>
+    /// <summary>当前特征条目的动态 patch 网格宽度（列数）；无 patch 数据时为 0。</summary>
+    public int PatchGridWidth => _patchGridWidth;
+
+    /// <summary>当前特征条目的动态 patch 网格高度（行数）；无 patch 数据时为 0。</summary>
+    public int PatchGridHeight => _patchGridHeight;
+
+    /// <summary>cosine 参考点 x（范围 0..PatchGridWidth-1）。</summary>
     public int RefGridX { get; private set; } = PatchGridPixels / 2;
 
-    /// <summary>cosine 参考点 y(0..31)。</summary>
+    /// <summary>cosine 参考点 y（范围 0..PatchGridHeight-1）。</summary>
     public int RefGridY { get; private set; } = PatchGridPixels / 2;
 
     /// <summary>任一瓦片字段变化后触发;展示层据此重新同步全部瓦片(引用未变时可跳过重编码)。</summary>
@@ -249,17 +258,17 @@ public sealed class AnalysisPresenter : IDisposable
         CrosshairChanged?.Invoke();
 
 #if PHOTOVIEWER_DINO
-        if (_patchTokens == null) return;
-        int gx = Math.Clamp((int)(u * PatchGridPixels), 0, PatchGridPixels - 1);
-        int gy = Math.Clamp((int)(v * PatchGridPixels), 0, PatchGridPixels - 1);
+        if (_patchTokens == null || _patchGridWidth <= 0 || _patchGridHeight <= 0 || _patchFeatureDim <= 0) return;
+        int gx = Math.Clamp((int)(u * _patchGridWidth), 0, _patchGridWidth - 1);
+        int gy = Math.Clamp((int)(v * _patchGridHeight), 0, _patchGridHeight - 1);
         if (gx == RefGridX && gy == RefGridY && _cosineTile.Source != null) return;
 
         RefGridX = gx;
         RefGridY = gy;
 
-        var cos = PatchHeatmap.ComputeRefCosine(_patchTokens, gx, gy);
+        var cos = PatchHeatmap.ComputeRefCosine(_patchTokens, _patchGridWidth, _patchGridHeight, _patchFeatureDim, gx, gy);
         var old = _customCosine;
-        _customCosine = HeatmapBitmapBuilder.BuildViridis(cos, PatchGridPixels, PatchGridPixels);
+        _customCosine = HeatmapBitmapBuilder.BuildViridis(cos, _patchGridWidth, _patchGridHeight);
         _cosineTile.Source = _customCosine;
         _cosineTile.ShortLabel = FormatCosineLabel(gx, gy);
         old?.Dispose();
@@ -365,13 +374,16 @@ public sealed class AnalysisPresenter : IDisposable
         bool hasDino = EditionCapabilities.HasDino;
         if (hasDino)
         {
-            _patchTokens = entry.Patches;
+            _patchTokens = entry.HasPatches ? entry.Patches : null;
+            _patchGridWidth = entry.HasPatches ? entry.PatchGridWidth : 0;
+            _patchGridHeight = entry.HasPatches ? entry.PatchGridHeight : 0;
+            _patchFeatureDim = entry.HasPatches ? entry.PatchFeatureDim : 0;
             _pcaTile.Source = entry.PcaBmp;
             _pcaTile.Placeholder = entry.PcaBmp == null ? Strings.Analysis.StateNotExtracted : null;
             var oldCustom = _customCosine;
             _customCosine = null;
-            int rx = PatchGridPixels / 2;
-            int ry = PatchGridPixels / 2;
+            int rx = _patchGridWidth > 0 ? _patchGridWidth / 2 : DefaultPatchCenterWidth();
+            int ry = _patchGridHeight > 0 ? _patchGridHeight / 2 : DefaultPatchCenterHeight();
             RefGridX = rx;
             RefGridY = ry;
             _cosineTile.Source = entry.CenterCosineBmp;
@@ -417,16 +429,23 @@ public sealed class AnalysisPresenter : IDisposable
     }
 
     private static AnalysisResultCache.Entry MergeEntries(
-        AnalysisResultCache.Entry baseline, AnalysisResultCache.Entry computed, double aspect) => new()
+        AnalysisResultCache.Entry baseline, AnalysisResultCache.Entry computed, double aspect)
     {
-        AspectRatio = aspect,
-        PcaBmp = computed.Patches != null ? computed.PcaBmp : baseline.PcaBmp,
-        CenterCosineBmp = computed.Patches != null ? computed.CenterCosineBmp : baseline.CenterCosineBmp,
-        SharpnessBmp = computed.SharpnessBmp ?? baseline.SharpnessBmp,
-        ShakeField = computed.ShakeField ?? baseline.ShakeField,
-        ShakeVerdict = computed.ShakeField != null ? computed.ShakeVerdict : baseline.ShakeVerdict,
-        Patches = computed.Patches ?? baseline.Patches,
-    };
+        bool useComputedPatches = computed.HasPatches;
+        return new AnalysisResultCache.Entry
+        {
+            AspectRatio = aspect,
+            PcaBmp = useComputedPatches ? computed.PcaBmp : baseline.PcaBmp,
+            CenterCosineBmp = useComputedPatches ? computed.CenterCosineBmp : baseline.CenterCosineBmp,
+            SharpnessBmp = computed.SharpnessBmp ?? baseline.SharpnessBmp,
+            ShakeField = computed.ShakeField ?? baseline.ShakeField,
+            ShakeVerdict = computed.ShakeField != null ? computed.ShakeVerdict : baseline.ShakeVerdict,
+            Patches = useComputedPatches ? computed.Patches : baseline.Patches,
+            PatchGridWidth = useComputedPatches ? computed.PatchGridWidth : baseline.PatchGridWidth,
+            PatchGridHeight = useComputedPatches ? computed.PatchGridHeight : baseline.PatchGridHeight,
+            PatchFeatureDim = useComputedPatches ? computed.PatchFeatureDim : baseline.PatchFeatureDim,
+        };
+    }
 
     private async Task RunImmediateAsync(ImageFile file, string cacheKey,
         AnalysisResultCache.Entry baseline, AnalysisResultCache.Entry immediate,
@@ -512,15 +531,20 @@ public sealed class AnalysisPresenter : IDisposable
             }
         }
 #if PHOTOVIEWER_DINO
-        if (dino)
+        if (dino && VisionModelRegistry.ActiveSpec.HasPatches)
         {
             try
             {
-                var (_, patches) = await DinoFeatureExtractor.ExtractDualAsync(analysis, includePatches: true, ct).ConfigureAwait(false);
-                if (patches == null) throw new InvalidOperationException("DINO patch 输出为空");
+                var output = await DinoFeatureExtractor.ExtractWithMetadataAsync(analysis, includePatches: true, ct: ct).ConfigureAwait(false);
+                if (!output.HasPatches) throw new InvalidOperationException("DINO patch 输出为空");
                 var computed = AnalysisComputer.Compute(new AnalysisDataReader.Result
                 {
-                    Patches = patches, CvImageWidth = analysis.Width, CvImageHeight = analysis.Height,
+                    Patches = output.Patches,
+                    PatchGridWidth = output.PatchGridWidth,
+                    PatchGridHeight = output.PatchGridHeight,
+                    PatchFeatureDim = output.FeatureDim,
+                    CvImageWidth = analysis.Width,
+                    CvImageHeight = analysis.Height,
                 });
                 successful = MergeEntries(successful, computed, aspect);
             }
@@ -823,7 +847,13 @@ public sealed class AnalysisPresenter : IDisposable
     {
         Volatile.Write(ref _currentFingerprint, null);
         bool hasDino = EditionCapabilities.HasDino;
-        if (hasDino) _patchTokens = null;
+        if (hasDino)
+        {
+            _patchTokens = null;
+            _patchGridWidth = 0;
+            _patchGridHeight = 0;
+            _patchFeatureDim = 0;
+        }
         CrosshairU = null;
         CrosshairV = null;
         _sharpnessTile.Source = null;
@@ -884,6 +914,9 @@ public sealed class AnalysisPresenter : IDisposable
         if (dino && EditionCapabilities.HasDino)
         {
             _patchTokens = null;
+            _patchGridWidth = 0;
+            _patchGridHeight = 0;
+            _patchFeatureDim = 0;
             _pcaTile.Source = null;
             _cosineTile.Source = null;
             _customCosine?.Dispose();
@@ -990,6 +1023,26 @@ public sealed class AnalysisPresenter : IDisposable
 
     /// <summary>cosine 角标格式:省略"参考点"前缀,只留坐标,与"中心"/"对焦点"风格对齐。</summary>
     private static string FormatCosineLabel(int x, int y) => Strings.Analysis.TileCosine(x, y);
+
+    private static int DefaultPatchCenterWidth()
+    {
+#if PHOTOVIEWER_DINO
+        var spec = VisionModelRegistry.ActiveSpec;
+        return spec.HasPatches ? spec.PatchGridWidth / 2 : 0;
+#else
+        return PatchGridPixels / 2;
+#endif
+    }
+
+    private static int DefaultPatchCenterHeight()
+    {
+#if PHOTOVIEWER_DINO
+        var spec = VisionModelRegistry.ActiveSpec;
+        return spec.HasPatches ? spec.PatchGridHeight / 2 : 0;
+#else
+        return PatchGridPixels / 2;
+#endif
+    }
 
     /// <summary>取消在途任务并释放 presenter 持有的位图(含直方图缓存)。</summary>
     public void Dispose()

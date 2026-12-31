@@ -475,6 +475,7 @@ internal sealed partial class WindowsMainWindow
             "PhotoViewer.Core.AI.FolderFeatureIndexer",
             "PhotoViewer.Core.AI.OnnxSessionHost",
             "PhotoViewer.Core.AI.SimilarityService",
+            "PhotoViewer.Core.AI.VisionModelSpec",
             "PhotoViewer.ViewModels.Main.File.SimilarityPanelViewModel",
             "PhotoViewer.ViewModels.Tools.DinoDebugViewModel",
         ];

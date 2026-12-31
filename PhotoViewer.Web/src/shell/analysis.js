@@ -5,6 +5,7 @@
  */
 import { el, place, setText, touches } from "./dom.js";
 import { colorToCss } from "../core/tokens.js";
+import { GRID } from "../core/types.js";
 import { rectToStored } from "../render/procedural.js";
 import { getString } from "../strings.g.js";
 
@@ -180,7 +181,7 @@ export function mountAnalysis(host, ctx) {
     }
 
     function drawShake(context, rect, features, surface, photo) {
-        const size = Math.max(1, Math.round(t("analysis.dino.patchGrid")));
+        const size = Math.max(1, Math.round(features.patchGrid ?? GRID));
         // ANALYSIS-02：原图缩略图按 analysis.background.alpha 压暗作底，矢量线画在其上。
         drawThumbnail(context, rect, surface, photo, t("analysis.background.alpha"));
         const shake = features.shake;
@@ -335,7 +336,7 @@ export function mountAnalysis(host, ctx) {
         const rect = fitRect(cssW, cssH, displayAspect(photo));
         node.geom = { rect };
         const context = prepareCanvas(node, cssW, cssH, dpr);
-        const size = Math.max(1, Math.round(t("analysis.dino.patchGrid")));
+        const size = Math.max(1, Math.round(features.patchGrid ?? GRID));
         if (tile.kind === "pca") drawGrid(context, rect, size, features.pca, "pca");
         else if (tile.kind === "sharpness") drawGrid(context, rect, size, features.sharpness, "sharpness");
         else if (tile.kind === "cosine") {

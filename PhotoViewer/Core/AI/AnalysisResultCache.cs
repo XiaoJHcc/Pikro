@@ -60,8 +60,20 @@ public static class AnalysisResultCache
             ? ShakeClassifier.FormatLabel(verdict)
             : Strings.Analysis.TileShake;
 
-        /// <summary>patch token(1024×384),null 表示未提取;用于 cosine 切参考点时重算。</summary>
+        /// <summary>视觉空间 patch token，null 表示未提取或当前模型不输出 patch；用于 cosine 切参考点时重算。</summary>
         public float[]? Patches { get; init; }
+
+        /// <summary>patch 网格宽度（列数）；无 patch 时为 0。</summary>
+        public int PatchGridWidth { get; init; }
+
+        /// <summary>patch 网格高度（行数）；无 patch 时为 0。</summary>
+        public int PatchGridHeight { get; init; }
+
+        /// <summary>每个 patch token 的特征维度；无 patch 时为 0。</summary>
+        public int PatchFeatureDim { get; init; }
+
+        /// <summary>条目是否携带有效的动态网格 patch 数据。</summary>
+        public bool HasPatches => Patches != null && PatchGridWidth > 0 && PatchGridHeight > 0 && PatchFeatureDim > 0;
     }
 
     private static readonly object _lock = new();
