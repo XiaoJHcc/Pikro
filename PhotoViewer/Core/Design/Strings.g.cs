@@ -1015,6 +1015,16 @@ public static partial class Strings
 
     public static class Tools
     {
+        /// <summary>tools.sync.title (TOOLS-07)：星级同步工具名</summary>
+        public static string SyncTitle => StringCatalog.Get("tools.sync.title");
+        /// <summary>tools.sync.sectionFolders (TOOLS-07)：星级同步：目录分区标题</summary>
+        public static string SyncSectionFolders => StringCatalog.Get("tools.sync.sectionFolders");
+        /// <summary>tools.sync.sectionColumns (TOOLS-07)：星级同步：来源与目标分区标题</summary>
+        public static string SyncSectionColumns => StringCatalog.Get("tools.sync.sectionColumns");
+        /// <summary>tools.sync.sectionOptions (TOOLS-07)：星级同步：策略与过滤分区标题</summary>
+        public static string SyncSectionOptions => StringCatalog.Get("tools.sync.sectionOptions");
+        /// <summary>tools.sync.sectionPreview (TOOLS-07)：星级同步：预览与执行分区标题</summary>
+        public static string SyncSectionPreview => StringCatalog.Get("tools.sync.sectionPreview");
         /// <summary>tools.sync.addFolder (TOOLS-07)：添加同步目录按钮</summary>
         public static string SyncAddFolder => StringCatalog.Get("tools.sync.addFolder");
         /// <summary>tools.sync.refresh (TOOLS-07)：刷新同步目录按钮</summary>
@@ -1893,6 +1903,10 @@ internal static class GeneratedStringTables
                 ["tools.sync.resultFailedSuffix"] = "，失败{count}项",
                 ["tools.sync.scanFailed"] = "扫描失败：{reason}",
                 ["tools.sync.scanning"] = "扫描中…",
+                ["tools.sync.sectionColumns"] = "来源与目标",
+                ["tools.sync.sectionFolders"] = "目录",
+                ["tools.sync.sectionOptions"] = "策略与过滤",
+                ["tools.sync.sectionPreview"] = "预览与执行",
                 ["tools.sync.selectFolder"] = "选择同步目录",
                 ["tools.sync.selectFolderFailed"] = "选择目录失败：{reason}",
                 ["tools.sync.standard"] = "标准",
@@ -1901,6 +1915,7 @@ internal static class GeneratedStringTables
                 ["tools.sync.summaryWrite"] = "待写{count}",
                 ["tools.sync.summaryWriteWithSidecars"] = "待写{count}（含+XMP {sidecars}）",
                 ["tools.sync.target"] = "目标",
+                ["tools.sync.title"] = "星级同步",
                 ["tools.title"] = "工具",
                 ["window.close"] = "关闭",
                 ["window.exitFullScreen"] = "退出全屏",
@@ -2487,6 +2502,10 @@ internal static class GeneratedStringTables
                 ["tools.sync.resultFailedSuffix"] = "; {count} failed",
                 ["tools.sync.scanFailed"] = "Scan failed: {reason}",
                 ["tools.sync.scanning"] = "Scanning…",
+                ["tools.sync.sectionColumns"] = "Source & Target",
+                ["tools.sync.sectionFolders"] = "Folders",
+                ["tools.sync.sectionOptions"] = "Policy & Filter",
+                ["tools.sync.sectionPreview"] = "Preview & Execute",
                 ["tools.sync.selectFolder"] = "Choose Folder",
                 ["tools.sync.selectFolderFailed"] = "Unable to choose folder: {reason}",
                 ["tools.sync.standard"] = "Source",
@@ -2495,6 +2514,7 @@ internal static class GeneratedStringTables
                 ["tools.sync.summaryWrite"] = "{count} to write",
                 ["tools.sync.summaryWriteWithSidecars"] = "{count} to write (+{sidecars} .xmp)",
                 ["tools.sync.target"] = "Target",
+                ["tools.sync.title"] = "Rating Sync",
                 ["tools.title"] = "Tools",
                 ["window.close"] = "Close",
                 ["window.exitFullScreen"] = "Exit Full Screen",

@@ -186,22 +186,35 @@ public sealed class RatingSyncViewModel : ViewModelBase, IDisposable
 
     public bool CanExecute => !IsBusy && Plan is { Summary.TotalExecutableCount: > 0 };
 
-    /// <summary>首次进入页：默认带入主屏当前目录并扫描；没有目录时只扫描数据库矩阵。</summary>
+    /// <summary>首次进入页：默认带入主屏当前目录并扫描；若首次扫描曾被取消导致工作区为空，再次进入时自动补扫。</summary>
     public async Task EnsureInitializedAsync()
     {
         if (_disposed) return;
+        bool firstInit = false;
         lock (_initGate)
         {
-            if (_initialized) return;
-            _initialized = true;
+            if (!_initialized)
+            {
+                _initialized = true;
+                firstInit = true;
+            }
         }
 
-        if (_host.CurrentFolder is { } currentFolder)
+        if (firstInit)
         {
-            lock (_folderGate) AddFolderLocked(currentFolder);
+            if (_host.CurrentFolder is { } currentFolder)
+            {
+                lock (_folderGate) AddFolderLocked(currentFolder);
+            }
+
+            await RefreshAsync();
+            return;
         }
 
-        await RefreshAsync();
+        if (_workspace is null && !IsBusy)
+        {
+            await RefreshAsync();
+        }
     }
 
     /// <summary>通过系统目录选择器添加一个同步目录；取消静默返回。</summary>

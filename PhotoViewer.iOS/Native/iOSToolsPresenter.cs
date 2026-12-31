@@ -13,7 +13,7 @@ namespace PhotoViewer.iOS.Native;
 /// <summary>
 /// iOS / iPadOS 原生工具页宿主：以设置同款 <see cref="UIModalPresentationStyle.PageSheet"/> 承载
 /// <see cref="UINavigationController"/>，根页为原生 <see cref="UITableViewStyle.InsetGrouped"/> 工具列表
-/// （EXIF 详情 / 当前发行版诊断工具），子页为 EXIF 详情与诊断页。
+/// （EXIF 详情 / 当前发行版诊断工具 / 星级同步），子页为 EXIF 详情、诊断页与星级同步页。
 /// 导航状态以共享 <see cref="ToolsViewModel"/> 为准，关闭后页面对象保留可重开。
 /// </summary>
 internal sealed class iOSNativeToolsPresenter
@@ -23,6 +23,7 @@ internal sealed class iOSNativeToolsPresenter
     private iOSNativeToolsListViewController? _list;
     private iOSExifDetailView? _exif;
     private iOSDinoDiagnosticView? _diagnostic;
+    private iOSRatingSyncView? _ratingSync;
 
     /// <summary>当前进程里的工具页宿主（验收读取真实导航栈与页面）。</summary>
     internal static iOSNativeToolsPresenter? Current { get; private set; }
@@ -47,6 +48,9 @@ internal sealed class iOSNativeToolsPresenter
 
     /// <summary>发行版诊断页（AI 版 DINO 诊断、标准版 CV 诊断）；尚未创建时为 null。</summary>
     internal iOSDinoDiagnosticView? DiagnosticPage => _diagnostic;
+
+    /// <summary>星级同步页；尚未创建时为 null。</summary>
+    internal iOSRatingSyncView? RatingSyncPage => _ratingSync;
 
     /// <summary>打开或前置工具页；已在展示时只做内容同步。</summary>
     /// <param name="tools">共享工具壳 ViewModel。</param>
@@ -169,6 +173,15 @@ internal sealed class iOSNativeToolsPresenter
         _navigation.PushViewController(_diagnostic, true);
     }
 
+    /// <summary>列表页点击：进入星级同步页（共享状态先行，再懒创建并压入页面）。</summary>
+    internal void OpenRatingSync()
+    {
+        if (_tools == null || _navigation == null) return;
+        _tools.OpenRatingSync();
+        _ratingSync ??= new iOSRatingSyncView(_tools.RatingSync, Dismiss);
+        _navigation.PushViewController(_ratingSync, true);
+    }
+
     /// <summary>返回列表首页（系统返回按钮/滑动返回后由列表页调用）。</summary>
     internal void BackToList() => _tools?.ShowList();
 
@@ -182,6 +195,7 @@ internal sealed class iOSNativeToolsPresenter
             return;
         }
         if (ReferenceEquals(_tools.CurrentTool, _tools.DiagnosticDebug)) _diagnostic?.Sync();
+        if (ReferenceEquals(_tools.CurrentTool, _tools.RatingSync)) _ratingSync?.Sync();
     }
 
     private void OnToolsChanged(object? sender, PropertyChangedEventArgs args)
@@ -247,7 +261,7 @@ internal sealed class iOSNativeToolsNavigationController : UINavigationControlle
 
 /// <summary>
 /// 工具列表首页：原生 <see cref="UITableViewStyle.InsetGrouped"/> 分组列表，
-/// 承载 EXIF 详情与当前发行版诊断工具两个入口。
+/// 承载 EXIF 详情、当前发行版诊断工具与星级同步三个入口。
 /// </summary>
 internal sealed class iOSNativeToolsListViewController : UITableViewController
 {
@@ -256,7 +270,8 @@ internal sealed class iOSNativeToolsListViewController : UITableViewController
     private readonly ToolsViewModel _tools;
     private readonly iOSNativeToolsPresenter _owner;
 
-    internal static IReadOnlyList<string> Titles => [Strings.Tools.ExifTitle, iOSAppCapabilities.DiagnosticName];
+    internal static IReadOnlyList<string> Titles =>
+        [Strings.Tools.ExifTitle, iOSAppCapabilities.DiagnosticName, Strings.Tools.SyncTitle];
     internal IReadOnlyList<string> Entries => Titles;
 
     internal iOSNativeToolsListViewController(ToolsViewModel tools, iOSNativeToolsPresenter owner)
@@ -286,23 +301,37 @@ internal sealed class iOSNativeToolsListViewController : UITableViewController
 
     public override nint NumberOfSections(UITableView tableView) => 1;
 
-    public override nint RowsInSection(UITableView tableView, nint section) => 2;
+    public override nint RowsInSection(UITableView tableView, nint section) => Entries.Count;
 
     public override UITableViewCell GetCell(UITableView tableView, NSIndexPath indexPath)
     {
         var cell = tableView.DequeueReusableCell(CellReuseId)
             ?? new UITableViewCell(UITableViewCellStyle.Default, CellReuseId);
 
-        bool isExif = indexPath.Row == 0;
+        int row = (int)indexPath.Row;
+        bool isExif = row == 0;
         bool enabled = !isExif || _tools.IsExifDetailEnabled;
 
         var config = UIListContentConfiguration.CellConfiguration;
-        config.Text = Entries[(int)indexPath.Row];
+        config.Text = Entries[row];
         config.TextProperties.Color = enabled ? UIColor.Label : UIColor.TertiaryLabel;
-        string symbol = isExif
-            ? AppleSymbolNames.ForBadge(AppleSymbolNames.Tools.Exif)
-            : iOSAppCapabilities.DiagnosticSymbol;
-        var badgeColor = isExif ? UIColor.SystemOrange : iOSAppCapabilities.DiagnosticBadgeColor;
+        string symbol;
+        UIColor badgeColor;
+        if (row == 0)
+        {
+            symbol = AppleSymbolNames.ForBadge(AppleSymbolNames.Tools.Exif);
+            badgeColor = UIColor.SystemOrange;
+        }
+        else if (row == 1)
+        {
+            symbol = iOSAppCapabilities.DiagnosticSymbol;
+            badgeColor = iOSAppCapabilities.DiagnosticBadgeColor;
+        }
+        else
+        {
+            symbol = "arrow.triangle.2.circlepath";
+            badgeColor = UIColor.SystemTeal;
+        }
         config.Image = iOSCategoryIconBadge.Create(symbol, badgeColor, enabled);
         config.ImageProperties.ReservedLayoutSize = new CGSize(iOSCategoryIconBadge.Size, iOSCategoryIconBadge.Size);
         cell.ContentConfiguration = config;
@@ -325,9 +354,13 @@ internal sealed class iOSNativeToolsListViewController : UITableViewController
         {
             if (_tools.IsExifDetailEnabled) _owner.OpenExif();
         }
-        else
+        else if (indexPath.Row == 1)
         {
             _owner.OpenDiagnostic();
+        }
+        else
+        {
+            _owner.OpenRatingSync();
         }
     }
 }

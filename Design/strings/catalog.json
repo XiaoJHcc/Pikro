@@ -2601,6 +2601,15 @@
       "spec": "SETTINGS-18",
       "desc": "关于品牌弹窗 GitHub 链接按钮文案"
     },
+    "tools.sync.title": {
+      "group": "tools",
+      "spec": "TOOLS-07",
+      "desc": "星级同步工具名"
+    },
+    "tools.sync.sectionFolders": { "group": "tools", "spec": "TOOLS-07", "desc": "星级同步：目录分区标题" },
+    "tools.sync.sectionColumns": { "group": "tools", "spec": "TOOLS-07", "desc": "星级同步：来源与目标分区标题" },
+    "tools.sync.sectionOptions": { "group": "tools", "spec": "TOOLS-07", "desc": "星级同步：策略与过滤分区标题" },
+    "tools.sync.sectionPreview": { "group": "tools", "spec": "TOOLS-07", "desc": "星级同步：预览与执行分区标题" },
     "tools.sync.addFolder": { "group": "tools", "spec": "TOOLS-07", "desc": "添加同步目录按钮" },
     "tools.sync.refresh": { "group": "tools", "spec": "TOOLS-07", "desc": "刷新同步目录按钮" },
     "tools.sync.filterDifferences": { "group": "tools", "spec": "TOOLS-07", "desc": "仅显示差异筛选项" },
