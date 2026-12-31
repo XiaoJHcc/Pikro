@@ -110,6 +110,28 @@ internal static class PhotoMenuCatalogChecks
         var mobileDisabled = mobileEmpty.Where(item => !item.Enabled).Select(item => item.Id).ToArray();
         c.Equal("无照片时分享与雾天增强置灰", "Share/Enhance", string.Join("/", mobileDisabled));
 
+        // 相机能力平台：连接相机… 位于打开文件夹正下方、分享正上方，任何状态均可用。
+        var mobileCamera = PhotoMenuCatalog.Build(phoneState,
+            includeOpenFile: false, includeExif: true, includeShare: true, includeConnectCamera: true);
+        c.Equal("启用连接相机后共 10 项且顺序固定",
+            "打开文件夹…/连接相机…/分享/胶片栏/分析栏/控制栏/EXIF/雾天增强/工具…/设置…",
+            string.Join("/", mobileCamera.Select(item => item.Text)));
+        c.Equal("连接相机与打开文件夹、分享同属打开组", "0/0/0/1/1/1/1/2/3/3",
+            string.Join("/", mobileCamera.Select(item => item.Group)));
+        c.Equal("连接相机命令标识位于打开文件夹与分享之间",
+            "OpenFolder/ConnectCamera/Share",
+            string.Join("/", mobileCamera.Where(item => item.Group == PhotoMenuCatalog.OpenGroup).Select(item => item.Id)));
+        var connectCameraItem = mobileCamera.Single(item => item.Id == PhotoMenuItemId.ConnectCamera);
+        c.True("连接相机为常规可用项且不参与勾选",
+            connectCameraItem is { Group: PhotoMenuCatalog.OpenGroup, IsCheck: false, Enabled: true },
+            connectCameraItem.ToString() ?? string.Empty);
+
+        var mobileCameraEmpty = PhotoMenuCatalog.Build(new PhotoMenuState(false, true, true, true, false),
+            includeOpenFile: false, includeExif: true, includeShare: true, includeConnectCamera: true);
+        c.True("无照片时连接相机仍可用且未勾选",
+            mobileCameraEmpty.Single(item => item.Id == PhotoMenuItemId.ConnectCamera)
+                is { Group: PhotoMenuCatalog.OpenGroup, IsCheck: false, Enabled: true });
+
         // 移动端宽形态 AI 版：栏位组中「相似聚类」紧跟「胶片栏」下一行；胶片栏隐藏时置灰且保留勾选态。
         var wideAiState = new PhotoMenuState(true, true, false, true, false, ExifVisible: false, SimilarityVisible: true);
         var wideAi = PhotoMenuCatalog.Build(wideAiState, includeOpenFile: false, includeExif: false, includeShare: true, includeSimilarity: true);

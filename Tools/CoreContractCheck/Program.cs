@@ -135,6 +135,7 @@ internal static class Program
             RatingDatabaseIntegrationChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             RatingSyncChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             RemoteProtocolPipelineChecks.RunAsync(checks, root).GetAwaiter().GetResult();
+            PtpRemoteIntegrationChecks.RunAsync(checks, root).GetAwaiter().GetResult();
             BootstrapAssemblyChecks.Run(checks, root);
             assemblyGateRan = true;
         }

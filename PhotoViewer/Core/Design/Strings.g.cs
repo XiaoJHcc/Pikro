@@ -553,6 +553,8 @@ public static partial class Strings
         public static string OpenFile => StringCatalog.Get("menu.openFile");
         /// <summary>menu.openFolder (MENU-06)：主图菜单：打开文件夹…</summary>
         public static string OpenFolder => StringCatalog.Get("menu.openFolder");
+        /// <summary>menu.connectCamera (MENU-06)：主图菜单：连接相机…</summary>
+        public static string ConnectCamera => StringCatalog.Get("menu.connectCamera");
         /// <summary>menu.share (MENU-06)：主图菜单：分享</summary>
         public static string Share => StringCatalog.Get("menu.share");
         /// <summary>menu.convertJpg (MENU-06)：分享二级菜单：转换JPG</summary>
@@ -1210,6 +1212,70 @@ public static partial class Strings
         /// <summary>input.key.numPad (INPUT-01)：小键盘按键显示名</summary>
         public static string KeyNumPad(string key) => StringCatalog.Format("input.key.numPad", ("key", key));
     }
+
+    public static class Camera
+    {
+        /// <summary>camera.title (CAM-01)：相机连接浮窗标题</summary>
+        public static string Title => StringCatalog.Get("camera.title");
+        /// <summary>camera.sony (CAM-01)：相机品牌入口：Sony</summary>
+        public static string Sony => StringCatalog.Get("camera.sony");
+        /// <summary>camera.hotspot (CAM-01)：连接引导：相机热点</summary>
+        public static string Hotspot => StringCatalog.Get("camera.hotspot");
+        /// <summary>camera.manualHost (CAM-01)：连接引导：手动输入 IP</summary>
+        public static string ManualHost => StringCatalog.Get("camera.manualHost");
+        /// <summary>camera.connect (CAM-01)：连接操作</summary>
+        public static string Connect => StringCatalog.Get("camera.connect");
+        /// <summary>camera.disconnect (CAM-01)：断开连接操作</summary>
+        public static string Disconnect => StringCatalog.Get("camera.disconnect");
+        /// <summary>camera.discover (CAM-01)：搜索附近的相机</summary>
+        public static string Discover => StringCatalog.Get("camera.discover");
+        /// <summary>camera.connected (CAM-01)：相机已连接状态</summary>
+        public static string Connected => StringCatalog.Get("camera.connected");
+        /// <summary>camera.recentCameras (CAM-01)：历史相机列表标题</summary>
+        public static string RecentCameras => StringCatalog.Get("camera.recentCameras");
+        /// <summary>camera.credentials (CAM-01)：SSH 凭据页标题</summary>
+        public static string Credentials => StringCatalog.Get("camera.credentials");
+        /// <summary>camera.username (CAM-01)：SSH 凭据：用户名</summary>
+        public static string Username => StringCatalog.Get("camera.username");
+        /// <summary>camera.password (CAM-01)：SSH 凭据：密码</summary>
+        public static string Password => StringCatalog.Get("camera.password");
+        /// <summary>camera.hostKey (CAM-01)：SSH 主机指纹核对标题</summary>
+        public static string HostKey => StringCatalog.Get("camera.hostKey");
+        /// <summary>camera.hostKeyChanged (CAM-01)：SSH 主机指纹变更警示</summary>
+        public static string HostKeyChanged => StringCatalog.Get("camera.hostKeyChanged");
+        /// <summary>camera.trust (CAM-01)：信任并继续连接</summary>
+        public static string Trust => StringCatalog.Get("camera.trust");
+        /// <summary>camera.reject (CAM-01)：拒绝主机指纹</summary>
+        public static string Reject => StringCatalog.Get("camera.reject");
+        /// <summary>camera.pairing (CAM-01)：等待相机屏幕确认配对</summary>
+        public static string Pairing => StringCatalog.Get("camera.pairing");
+        /// <summary>camera.cancel (CAM-01)：取消相机操作</summary>
+        public static string Cancel => StringCatalog.Get("camera.cancel");
+        /// <summary>camera.retry (CAM-01)：重试相机操作</summary>
+        public static string Retry => StringCatalog.Get("camera.retry");
+        /// <summary>camera.connecting (CAM-01)：正在连接相机</summary>
+        public static string Connecting => StringCatalog.Get("camera.connecting");
+        /// <summary>camera.slots (CAM-01)：存储卡槽分段标题</summary>
+        public static string Slots => StringCatalog.Get("camera.slots");
+        /// <summary>camera.allPhotos (CAM-01)：全部照片范围</summary>
+        public static string AllPhotos => StringCatalog.Get("camera.allPhotos");
+        /// <summary>camera.dates (CAM-01)：拍摄日期列表标题</summary>
+        public static string Dates => StringCatalog.Get("camera.dates");
+        /// <summary>camera.emptySlot (CAM-01)：空卡槽提示</summary>
+        public static string EmptySlot => StringCatalog.Get("camera.emptySlot");
+        /// <summary>camera.selectScope (CAM-01)：选择照片范围标题</summary>
+        public static string SelectScope => StringCatalog.Get("camera.selectScope");
+        /// <summary>camera.back (CAM-01)：返回上一页</summary>
+        public static string Back => StringCatalog.Get("camera.back");
+        /// <summary>camera.switchScope (CAM-01)：切换照片范围</summary>
+        public static string SwitchScope => StringCatalog.Get("camera.switchScope");
+        /// <summary>camera.switchCamera (CAM-01)：切换历史相机</summary>
+        public static string SwitchCamera => StringCatalog.Get("camera.switchCamera");
+        /// <summary>camera.connectFailed (CAM-01)：无法连接相机</summary>
+        public static string ConnectFailed => StringCatalog.Get("camera.connectFailed");
+        /// <summary>camera.slot (CAM-01)：卡槽显示名</summary>
+        public static string Slot(int slot) => StringCatalog.Format("camera.slot", ("slot", slot.ToString(CultureInfo.InvariantCulture)));
+    }
 }
 
 internal static class GeneratedStringTables
@@ -1268,6 +1334,36 @@ internal static class GeneratedStringTables
                 ["analysis.tile.sharpness"] = "锐度",
                 ["app.name.ai"] = "Pikro AI",
                 ["app.name.standard"] = "Pikro",
+                ["camera.allPhotos"] = "全部照片",
+                ["camera.back"] = "返回",
+                ["camera.cancel"] = "取消",
+                ["camera.connect"] = "连接",
+                ["camera.connectFailed"] = "无法连接相机",
+                ["camera.connected"] = "已连接",
+                ["camera.connecting"] = "正在连接…",
+                ["camera.credentials"] = "SSH凭据",
+                ["camera.dates"] = "拍摄日期",
+                ["camera.disconnect"] = "断开",
+                ["camera.discover"] = "搜索相机",
+                ["camera.emptySlot"] = "此卡槽没有照片",
+                ["camera.hostKey"] = "主机指纹",
+                ["camera.hostKeyChanged"] = "主机指纹已变化",
+                ["camera.hotspot"] = "相机热点",
+                ["camera.manualHost"] = "手动IP",
+                ["camera.pairing"] = "请在相机屏幕上确认配对",
+                ["camera.password"] = "密码",
+                ["camera.recentCameras"] = "历史相机",
+                ["camera.reject"] = "拒绝",
+                ["camera.retry"] = "重试",
+                ["camera.selectScope"] = "选择照片范围",
+                ["camera.slot"] = "卡槽{slot}",
+                ["camera.slots"] = "存储卡槽",
+                ["camera.sony"] = "Sony",
+                ["camera.switchCamera"] = "切换相机",
+                ["camera.switchScope"] = "切换范围",
+                ["camera.title"] = "连接相机",
+                ["camera.trust"] = "信任并连接",
+                ["camera.username"] = "用户名",
                 ["command.bindingSeparator"] = " / ",
                 ["command.exchange"] = "切换上一张",
                 ["command.fit"] = "缩放适应",
@@ -1366,6 +1462,7 @@ internal static class GeneratedStringTables
                 ["input.mouse.xButton1"] = "侧键1",
                 ["input.mouse.xButton2"] = "侧键2",
                 ["menu.analysis"] = "分析栏",
+                ["menu.connectCamera"] = "连接相机…",
                 ["menu.controlBar"] = "控制栏",
                 ["menu.convertJpg"] = "转换JPG",
                 ["menu.enhance"] = "雾天增强",
@@ -1819,6 +1916,36 @@ internal static class GeneratedStringTables
                 ["analysis.tile.sharpness"] = "Sharpness",
                 ["app.name.ai"] = "Pikro AI",
                 ["app.name.standard"] = "Pikro",
+                ["camera.allPhotos"] = "All Photos",
+                ["camera.back"] = "Back",
+                ["camera.cancel"] = "Cancel",
+                ["camera.connect"] = "Connect",
+                ["camera.connectFailed"] = "Unable to connect to the camera",
+                ["camera.connected"] = "Connected",
+                ["camera.connecting"] = "Connecting…",
+                ["camera.credentials"] = "SSH Credentials",
+                ["camera.dates"] = "Capture Dates",
+                ["camera.disconnect"] = "Disconnect",
+                ["camera.discover"] = "Search Cameras",
+                ["camera.emptySlot"] = "No photos on this slot",
+                ["camera.hostKey"] = "Host Key",
+                ["camera.hostKeyChanged"] = "Host key changed",
+                ["camera.hotspot"] = "Camera Hotspot",
+                ["camera.manualHost"] = "Manual IP",
+                ["camera.pairing"] = "Confirm pairing on the camera",
+                ["camera.password"] = "Password",
+                ["camera.recentCameras"] = "Recent Cameras",
+                ["camera.reject"] = "Reject",
+                ["camera.retry"] = "Retry",
+                ["camera.selectScope"] = "Choose Photos",
+                ["camera.slot"] = "Slot {slot}",
+                ["camera.slots"] = "Memory Slots",
+                ["camera.sony"] = "Sony",
+                ["camera.switchCamera"] = "Change Camera",
+                ["camera.switchScope"] = "Change Range",
+                ["camera.title"] = "Connect Camera",
+                ["camera.trust"] = "Trust and Connect",
+                ["camera.username"] = "Username",
                 ["command.bindingSeparator"] = " / ",
                 ["command.exchange"] = "Last Viewed",
                 ["command.fit"] = "Fit",
@@ -1917,6 +2044,7 @@ internal static class GeneratedStringTables
                 ["input.mouse.xButton1"] = "Side 1",
                 ["input.mouse.xButton2"] = "Side 2",
                 ["menu.analysis"] = "Analysis",
+                ["menu.connectCamera"] = "Connect Camera…",
                 ["menu.controlBar"] = "Toolbar",
                 ["menu.convertJpg"] = "Convert to JPG",
                 ["menu.enhance"] = "Dehaze",

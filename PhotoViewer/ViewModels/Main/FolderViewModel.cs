@@ -35,6 +35,7 @@ public partial class FolderViewModel : ReactiveObject, IDisposable, IFolderSourc
     public IReadOnlyList<ImageFile> AllFiles => _allFiles;
 
     private IFolderRef? _currentFolder;
+    private IFolderRef? _pendingSupersededRemoteFolder;
     /// <summary>当前已提交的图片目录;单图模式为 null。</summary>
     public IFolderRef? CurrentFolder => _currentFolder;
 
@@ -311,6 +312,7 @@ public partial class FolderViewModel : ReactiveObject, IDisposable, IFolderSourc
         bool clearThumbnails,
         bool retireSuperseded)
     {
+        IFolderRef? previousFolder = _currentFolder;
         _allFiles = files;
         _currentFolder = folder;
         FolderName = folderName;
@@ -327,7 +329,59 @@ public partial class FolderViewModel : ReactiveObject, IDisposable, IFolderSourc
         session.MarkCommitted();
         AllFilesChanged?.Invoke();
 
-        if (retireSuperseded) DisposeSupersededSessions(session);
+        if (retireSuperseded)
+        {
+            if (_pendingSupersededRemoteFolder is { } pending
+                && !IsSameRemoteSession(pending, folder))
+            {
+                RequestRemoteSessionRelease(pending);
+            }
+
+            if (previousFolder is not null
+                && !ReferenceEquals(previousFolder, folder)
+                && !IsSameRemoteSession(previousFolder, folder))
+            {
+                RequestRemoteSessionRelease(previousFolder);
+            }
+
+            _pendingSupersededRemoteFolder = null;
+            DisposeSupersededSessions(session);
+        }
+        else if (previousFolder is not null
+            && previousFolder is IRemoteFolderSession
+            && !IsSameRemoteSession(previousFolder, folder))
+        {
+            _pendingSupersededRemoteFolder = previousFolder;
+        }
+    }
+
+    private static bool IsSameRemoteSession(IFolderRef previous, IFolderRef? next)
+    {
+        if (next is not IRemoteFolderSession nextRemote) return false;
+        if (previous is not IRemoteFolderSession previousRemote) return false;
+        string? previousIdentity = previousRemote.RemoteSessionIdentity;
+        string? nextIdentity = nextRemote.RemoteSessionIdentity;
+        if (!string.IsNullOrEmpty(previousIdentity) && !string.IsNullOrEmpty(nextIdentity))
+            return string.Equals(previousIdentity, nextIdentity, StringComparison.Ordinal);
+        return ReferenceEquals(previous, next);
+    }
+
+    private static void RequestRemoteSessionRelease(IFolderRef folder)
+    {
+        if (folder is not IRemoteFolderSession remote) return;
+        _ = ReleaseRemoteSessionAsync(remote);
+    }
+
+    private static async Task ReleaseRemoteSessionAsync(IRemoteFolderSession remote)
+    {
+        try
+        {
+            await remote.ReleaseAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            Log.LogWarning(exception, "[Folder] 释放远端相机会话失败");
+        }
     }
 
     /// <summary>

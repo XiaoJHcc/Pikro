@@ -27,7 +27,7 @@
 | [StorageAccessSession.cs](StorageAccessSession.cs) | `IStorageAccessSession`、`IStorageAccessSessionFactory` | 打开会话权限租约契约，随会话释放附加项访问权。 |
 | [StorageWriteSession.cs](StorageWriteSession.cs) | `StorageAccessMode`、`IStorageRandomAccessSession` | 定长随机读写、调整长度与刷盘会话契约。 |
 | [FileMaterializer.cs](FileMaterializer.cs) | `IFileMaterializer`、`IMaterializedFile` | 远端只读文件本地落地与防回收租约契约。 |
-| [RemoteStorageExtensions.cs](RemoteStorageExtensions.cs) | `IRemoteFolderSession`、`ILogicalPhotoGroupProvider` | 远端目录会话断线重连与逻辑照片分组键可选契约。 |
+| [RemoteStorageExtensions.cs](RemoteStorageExtensions.cs) | `IRemoteFolderSession`、`ILogicalPhotoGroupProvider`、`IFileRefWrapper` | 远端目录会话断线重连、会话身份/释放与逻辑照片分组键可选契约。 |
 | [PrefetchedMetadata.cs](PrefetchedMetadata.cs) | `PhotoPixelSize`、`PrefetchedRating`、`PrefetchedPhotoMetadata`、`IPrefetchedMetadataProvider` | 枚举阶段已知元数据与协议星级纯值载体（不依赖 Exif 评分模型）。 |
 | [EmbeddedThumbnail.cs](EmbeddedThumbnail.cs) | `EmbeddedThumbnailTier`、`IEmbeddedThumbnailProvider` | 协议源列表图/顶替预览图直出缩略流可选能力。 |
 | [FilePickerService.cs](FilePickerService.cs) | `FilePickFilter`、`IFilePickerService`、`FilePicker` | 文件/目录选择器契约与启动期注入门面（`PreferFolderPicker`）。 |

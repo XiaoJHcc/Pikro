@@ -11,6 +11,7 @@ public static class AppleSymbolNames
     {
         public static string OpenFile => IconCatalog.Apple(IconCatalog.MenuOpenFile);
         public static string OpenFolder => IconCatalog.Apple(IconCatalog.CommandOpen);
+        public static string ConnectCamera => IconCatalog.Apple(IconCatalog.MenuConnectCamera);
         public static string Share => IconCatalog.Apple(IconCatalog.MenuShare);
         public static string SharePhoto => IconCatalog.Apple(IconCatalog.CommonPhotoPlaceholder);
         public static string ShareConvertJpg => IconCatalog.Apple(IconCatalog.MenuShareConvertJpg);

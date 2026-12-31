@@ -13,6 +13,18 @@ public interface IRemoteFolderSession
 
     /// <summary>尝试重新建立远端会话；成功返回 true。</summary>
     Task<bool> TryReconnectAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 同一相机或同一远端会话下不同目录共享的稳定标识；未知时返回 null。
+    /// 切目录时据此区分为同会话内的范围切换还是切离该相机会话。
+    /// </summary>
+    string? RemoteSessionIdentity => null;
+
+    /// <summary>
+    /// 目录被其他来源快照取代后释放其所属远端相机会话；默认无操作。
+    /// 只有新目录成功提交后才调用，打开失败时保留原会话。
+    /// </summary>
+    Task ReleaseAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
 /// <summary>

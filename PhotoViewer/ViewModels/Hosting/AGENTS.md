@@ -20,6 +20,7 @@
 |---|---|
 | [OpenRequestChannel.cs](OpenRequestChannel.cs) | 外部打开请求通道：无句柄同目标 pending 去重合并、单消费者按序处理、异常隔离与就绪前排队。 |
 | [NativeWindowPresenter.cs](NativeWindowPresenter.cs) | 原生窗口展示器端口 `INativeWindowPresenter` 与静态门面 `NativeWindowPresenter`：设置窗与工具单例窗（前置保留当前页 / 切到 EXIF）。 |
+| [NativeCameraConnectPresenter.cs](NativeCameraConnectPresenter.cs) | 原生相机连接浮窗展示器端口 `INativeCameraConnectPresenter` 与静态门面 `NativeCameraConnectPresenter`（`IsSupported` / `Initialize` / `Show`）。 |
 | [NativeSettingsPresenter.cs](NativeSettingsPresenter.cs) | 原生设置展示器端口 `INativeSettingsPresenter`：四端各自实现原生弹窗/窗口，调用方直接持有实例。 |
 | [NativeSettingsSession.cs](NativeSettingsSession.cs) | 原生设置工作会话：从 live `SettingsViewModel` 建草稿副本，编辑期不写盘，关闭时 `ApplyAsync` 一次提交，`Dispose` 释放。 |
 

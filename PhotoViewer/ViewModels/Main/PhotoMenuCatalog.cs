@@ -12,6 +12,8 @@ public enum PhotoMenuItemId
     OpenFile,
     /// <summary>打开文件夹…。</summary>
     OpenFolder,
+    /// <summary>连接相机…（仅启用相机能力的平台；打开文件夹下方、分享上方）。</summary>
+    ConnectCamera,
     /// <summary>分享（仅移动端；无当前照片时置灰，多选项时为二级菜单入口）。</summary>
     Share,
     /// <summary>胶片栏显隐（勾选）。</summary>
@@ -211,17 +213,20 @@ public static class PhotoMenuCatalog
     /// <param name="includeExif">是否包含 EXIF 开关（只有手机形态为 true）。</param>
     /// <param name="includeShare">是否包含「分享」（仅移动端为 true，位于打开文件夹下方）。</param>
     /// <param name="includeSimilarity">是否包含「相似聚类」（仅移动端宽形态 AI 版为 true，位于胶片栏下一行；胶片栏隐藏时置灰）。</param>
+    /// <param name="includeConnectCamera">是否包含「连接相机…」（启用相机能力的平台为 true，位于打开文件夹下方、分享上方）。</param>
     /// <returns>按显示顺序排列的菜单项。</returns>
     public static IReadOnlyList<PhotoMenuItem> Build(
         PhotoMenuState state,
         bool includeOpenFile,
         bool includeExif = false,
         bool includeShare = false,
-        bool includeSimilarity = false)
+        bool includeSimilarity = false,
+        bool includeConnectCamera = false)
     {
-        var items = new List<PhotoMenuItem>(11);
+        var items = new List<PhotoMenuItem>(12);
         if (includeOpenFile) items.Add(new PhotoMenuItem(PhotoMenuItemId.OpenFile, Strings.Menu.OpenFile, OpenGroup, false, false, true));
         items.Add(new PhotoMenuItem(PhotoMenuItemId.OpenFolder, Strings.Menu.OpenFolder, OpenGroup, false, false, true));
+        if (includeConnectCamera) items.Add(new PhotoMenuItem(PhotoMenuItemId.ConnectCamera, Strings.Menu.ConnectCamera, OpenGroup, false, false, true));
         if (includeShare) items.Add(new PhotoMenuItem(PhotoMenuItemId.Share, Strings.Menu.Share, OpenGroup, false, false, state.HasPhoto));
         items.Add(new PhotoMenuItem(PhotoMenuItemId.Filmstrip, Strings.Menu.Filmstrip, PaneGroup, true, state.FilmVisible, true));
         if (includeSimilarity) items.Add(new PhotoMenuItem(PhotoMenuItemId.Similarity, Strings.Menu.Similarity, PaneGroup, true, state.SimilarityVisible, state.FilmVisible));

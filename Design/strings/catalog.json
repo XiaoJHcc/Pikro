@@ -1431,6 +1431,11 @@
       "spec": "MENU-06",
       "desc": "主图菜单：打开文件夹…"
     },
+    "menu.connectCamera": {
+      "group": "menu",
+      "spec": "MENU-06",
+      "desc": "主图菜单：连接相机…"
+    },
     "menu.share": {
       "group": "menu",
       "spec": "MENU-06",
@@ -3036,6 +3041,159 @@
       "desc": "小键盘按键显示名",
       "params": {
         "key": "string"
+      }
+    },
+    "camera.title": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "相机连接浮窗标题"
+    },
+    "camera.sony": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "相机品牌入口：Sony"
+    },
+    "camera.hotspot": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "连接引导：相机热点"
+    },
+    "camera.manualHost": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "连接引导：手动输入 IP"
+    },
+    "camera.connect": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "连接操作"
+    },
+    "camera.disconnect": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "断开连接操作"
+    },
+    "camera.discover": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "搜索附近的相机"
+    },
+    "camera.connected": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "相机已连接状态"
+    },
+    "camera.recentCameras": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "历史相机列表标题"
+    },
+    "camera.credentials": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "SSH 凭据页标题"
+    },
+    "camera.username": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "SSH 凭据：用户名"
+    },
+    "camera.password": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "SSH 凭据：密码"
+    },
+    "camera.hostKey": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "SSH 主机指纹核对标题"
+    },
+    "camera.hostKeyChanged": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "SSH 主机指纹变更警示"
+    },
+    "camera.trust": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "信任并继续连接"
+    },
+    "camera.reject": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "拒绝主机指纹"
+    },
+    "camera.pairing": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "等待相机屏幕确认配对"
+    },
+    "camera.cancel": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "取消相机操作"
+    },
+    "camera.retry": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "重试相机操作"
+    },
+    "camera.connecting": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "正在连接相机"
+    },
+    "camera.slots": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "存储卡槽分段标题"
+    },
+    "camera.allPhotos": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "全部照片范围"
+    },
+    "camera.dates": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "拍摄日期列表标题"
+    },
+    "camera.emptySlot": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "空卡槽提示"
+    },
+    "camera.selectScope": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "选择照片范围标题"
+    },
+    "camera.back": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "返回上一页"
+    },
+    "camera.switchScope": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "切换照片范围"
+    },
+    "camera.switchCamera": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "切换历史相机"
+    },
+    "camera.connectFailed": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "无法连接相机"
+    },
+    "camera.slot": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "卡槽显示名",
+      "params": {
+        "slot": "int"
       }
     }
   }
