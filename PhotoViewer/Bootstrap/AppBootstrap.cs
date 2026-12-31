@@ -6,6 +6,7 @@ using PhotoViewer.Core.Diagnostics;
 using PhotoViewer.Core.Image;
 using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Platform;
+using PhotoViewer.Core.Remote;
 using PhotoViewer.Core.Settings;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.Core.Storage.IO;
@@ -46,6 +47,8 @@ public static class AppBootstrap
     [
         .. RequiredSlots,
         AppPlatformSlot.InferenceAccelerator,
+        AppPlatformSlot.FileMaterializer,
+        AppPlatformSlot.CameraConnectionManager,
     ];
 
     private static readonly object StateGate = new();
@@ -54,6 +57,8 @@ public static class AppBootstrap
     private static IViewStateStore? _viewStateStore;
     private static ExternalOpenBridge? _externalOpenBridge;
     private static InferenceAcceleration? _inferenceAccelerator;
+    private static IFileMaterializer? _fileMaterializer;
+    private static ICameraConnectionManager? _cameraConnectionManager;
     private static bool _layoutCapabilitiesConfigured;
 
     /// <summary>
@@ -229,6 +234,24 @@ public static class AppBootstrap
             _inferenceAccelerator = acceleration;
     }
 
+    /// <summary>登记远端文件物化缓存（可选；未注入时由默认懒初始化兜底）。</summary>
+    /// <param name="materializer">物化缓存实现。</param>
+    public static void RegisterFileMaterializer(IFileMaterializer materializer)
+    {
+        ArgumentNullException.ThrowIfNull(materializer);
+        if (PlatformFreezeGate.GuardReplace("FileMaterializer", _fileMaterializer, materializer))
+            _fileMaterializer = materializer;
+    }
+
+    /// <summary>登记相机连接管理器（可选；未注入表示该平台不支持相机能力）。</summary>
+    /// <param name="manager">相机连接管理器实现。</param>
+    public static void RegisterCameraConnectionManager(ICameraConnectionManager manager)
+    {
+        ArgumentNullException.ThrowIfNull(manager);
+        if (PlatformFreezeGate.GuardReplace("CameraConnectionManager", _cameraConnectionManager, manager))
+            _cameraConnectionManager = manager;
+    }
+
     // ---- 强类型只读查询 ----
 
     /// <summary>当前卷画像探测。</summary>
@@ -284,6 +307,12 @@ public static class AppBootstrap
     /// <summary>当前推理加速提供器；未注入表示按 CPU 运行。</summary>
     public static InferenceAcceleration? InferenceAccelerator => _inferenceAccelerator;
 
+    /// <summary>当前远端文件物化缓存；未注入时由默认懒初始化兜底。</summary>
+    public static IFileMaterializer? FileMaterializer => _fileMaterializer;
+
+    /// <summary>当前相机连接管理器；未注入表示该平台不支持相机能力。</summary>
+    public static ICameraConnectionManager? CameraConnectionManager => _cameraConnectionManager;
+
     /// <summary>
     /// 打开验收/压测隔离窗口：仅允许已注入覆盖数据根的隔离运行使用，窗口关闭后装配再次生效冻结。
     /// </summary>
@@ -317,7 +346,9 @@ public static class AppBootstrap
         AppResourceProvider: AppResources.CurrentOrNull,
         FilePicker: StorageFilePicker.CurrentOrNull,
         ExternalOpenBridge: _externalOpenBridge,
-        InferenceAccelerator: _inferenceAccelerator);
+        InferenceAccelerator: _inferenceAccelerator,
+        FileMaterializer: _fileMaterializer,
+        CameraConnectionManager: _cameraConnectionManager);
 
     /// <summary>
     /// 纯校验：按 APP-05 必需性核对端口快照，缺项一次性列出并抛出 <see cref="AppAssemblyIncompleteException"/>。
@@ -375,9 +406,10 @@ public static class AppBootstrap
         foreach (var slot in report.OptionalFallbacks)
         {
             logger.LogInformation(
-                "{EntryPoint} 可选平台能力 {Slot} 未注入，按登记回退契约运行（推理加速缺省 CPU）",
+                "{EntryPoint} 可选平台能力 {Slot} 未注入，按登记回退契约运行（{Fallback}）",
                 entryPoint,
-                slot);
+                slot,
+                DescribeOptionalFallback(slot));
         }
 
         return new AppPlatformAssemblyReport(report.Slots, frozen: true);
@@ -406,6 +438,17 @@ public static class AppBootstrap
         AppPlatformSlot.FilePicker => snapshot.FilePicker?.GetType().FullName,
         AppPlatformSlot.ExternalOpenBridge => snapshot.ExternalOpenBridge?.GetType().FullName,
         AppPlatformSlot.InferenceAccelerator => snapshot.InferenceAccelerator?.GetType().FullName,
+        AppPlatformSlot.FileMaterializer => snapshot.FileMaterializer?.GetType().FullName,
+        AppPlatformSlot.CameraConnectionManager => snapshot.CameraConnectionManager?.GetType().FullName,
         _ => null,
+    };
+
+    /// <summary>可选槽位未注入时的登记回退契约说明（诊断日志用）。</summary>
+    private static string DescribeOptionalFallback(AppPlatformSlot slot) => slot switch
+    {
+        AppPlatformSlot.InferenceAccelerator => "推理加速缺省 CPU",
+        AppPlatformSlot.FileMaterializer => "物化缓存默认懒初始化落盘",
+        AppPlatformSlot.CameraConnectionManager => "相机能力不可用",
+        _ => "按登记回退契约运行",
     };
 }

@@ -26,10 +26,12 @@ flowchart TD
 | | `Core.Platform` | 平台端口与进程级纯原语 | `IUiDispatcher`、`IPerformanceBudget`、`IAppResourceProvider`、数据根原语（`ARCH-08`）、`PlatformFreezeGate`、统一应用活跃闸与不可取消写盘追踪（`APP-06`）、`UserFacingException`、`StatusMessages` |
 | | `Core.Diagnostics` | 日志门面与私有滚动输出端（`ARCH-07`） | `AppLog`、`AppLogFactory`、`RollingLogFile` |
 | | `Core.Storage` | 存储纯契约 | `StorageItemId`、`IFileRef`、`IFolderRef`、`StorageCapabilities`、`StorageProfile`、`StorageRevision`、`IStorageAccessSession`、`IMaterializedFile`、`StorageException`、协议源扩展接口、文件选择端口 |
+| | `Core.Remote` | 相机连接纯契约与不可变值模型 | `ICameraConnectionManager`、`ICameraCredentialStore`、`CameraBrand`、`CameraConnectionState`、`SavedCameraProfile`、`CameraConnectionInfo` |
 | | `Core.Identity` | 确定性身份与兼容指纹 | `PhotoIdentityProbe`、`PhotoIdentityText`、`PhotoIdentityMatcher`、`PhotoFingerprint` |
 | | `Core.Imaging` | 像素载体与纯几何（零 I/O） | `DecodedImage`、`PixelEncoding`、`ImageColorSpace`、`PixelTransform`、`ImageSizeClass`、`ImageOrientationInfo`、`ProxyFitBox`、`ZoomPresets`、`DecodeSizeHint` |
 | | `Core.Input` | 平台中立手势模型与无状态键盘映射 | `GestureKey`、`GestureModifiers`、`AppGesture`、`AppleMappingConfig`、`AppleKeyboardMapping` |
 | **B1** | `Core.Storage.IO` | 存储实现与流 | `LocalFileRef`、`LocalFolderRef`、本地卷画像探测槽、`LocalStorageAccessSessionFactory`、`BufferedHeaderStream`、`MaterializedFileCache` |
+| | `Core.Remote.Ptp` | Sony PTP 3 相机适配实现 | `PtpCameraConnectionService`、`PtpCameraFolderRef`、`PtpCameraFileRef`、`PtpContentReadStream`、`SavedCameraStore` |
 | | `Core.Memory` | 内存治理、缓冲池与准入票面 | `MemoryGovernor`、`IMemoryClient`、`IMemoryBudgetProvider`、`PressureLevel`、`DecodePriority`、`DecodeContext`、分析作用域（`BatchAnalysisContext`）、`MemoryAdmissionException`、`ImageBufferPool`、`PerfTrace` |
 | | `Core.Database` | 三库门面 | `PhotoLibraryDatabase`、`PhotoDatabase`、`IoMetadataCacheDatabase` |
 | | `Core.Settings` | 设置模型、持久化与命令目录 | `AppSettings`、`SettingsDocumentCodec`、`SettingsRepository`、`SettingsSession`、`ISettingsStore`、`IViewStateStore`、`SettingsCatalog`、`LayoutCapabilities` |
@@ -43,6 +45,7 @@ flowchart TD
 | **B3** | `ViewModels.*` | 状态投影、命令绑定、打开与目录加载编排 | `MainViewModel`、`FolderViewModel`、`FolderLoadSession`、`OpenCoordinator`、`PhotoListProjection`、`SettingsViewModel`、`ToolsViewModel` |
 | | `ViewModels.Analysis` | 跨端分析栏与诊断页展示状态机及宿主端口 | `AnalysisPresenter`、`DinoDiagnosticPresenter`、`CvDiagnosticPresenter`、`IAnalysisHost`、`AnalysisTile` |
 | | `ViewModels.Hosting` | 由 B4 实现的宿主端口 | `OpenRequestChannel`、原生设置展示器接口与 `NativeSettingsSession`、原生窗口展示器端口 |
+| | `ViewModels.Camera` | 相机连接引导状态机与列表投影 | `CameraConnectionViewModel` |
 | | `Bootstrap` | 强类型跨层启动装配与完整性校验 | `AppBootstrap`、`AppPlatformSlot`、`AppPlatformAssemblyReport`、`AppAssemblyIncompleteException`、`ExternalOpenBridge`、`PlatformLayoutCapabilities`、`InferenceAcceleration` |
 | **B4** | 四端头工程、`PhotoViewer.Apple` | 原生解码/渲染/卷探测/权限租约/外部打开实现与启动装配 | — |
 | | `PhotoViewer.Shared` | 跨壳共享源（只链接进头工程）：纯几何、布局与输入命令派发 | `InputCommandMap`、各布局几何 |

@@ -1,0 +1,7 @@
+<Project>
+  <!-- 还原图遍历外部 PtpRemote 工程时，把其产物与中间目录重定向到本仓库 obj/ptp-remote，
+       避免读写平级 PtpRemote 仓库的 bin/obj；本仓库工程经 Directory.Build.props 忽略该全局布局。 -->
+  <PropertyGroup Condition="'$(PtpRemoteArtifactsPath)' != '' And '$(_GenerateRestoreGraphProjectEntryInputProperties)' != ''">
+    <_GenerateRestoreGraphProjectEntryInputProperties>$(_GenerateRestoreGraphProjectEntryInputProperties);PtpRemoteArtifactsIsolation=true;UseArtifactsOutput=true;ArtifactsPath=$(PtpRemoteArtifactsPath)</_GenerateRestoreGraphProjectEntryInputProperties>
+  </PropertyGroup>
+</Project>

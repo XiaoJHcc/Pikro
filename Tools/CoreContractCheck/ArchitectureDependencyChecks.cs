@@ -33,11 +33,13 @@ internal static class ArchitectureDependencyChecks
         new("PhotoViewer.Core.Platform", Layer.B0),
         new("PhotoViewer.Core.Diagnostics", Layer.B0),
         new("PhotoViewer.Core.Storage", Layer.B0),
+        new("PhotoViewer.Core.Remote", Layer.B0),
         new("PhotoViewer.Core.Identity", Layer.B0),
         new("PhotoViewer.Core.Imaging", Layer.B0),
         new("PhotoViewer.Core.Input", Layer.B0),
 
         new("PhotoViewer.Core.Storage.IO", Layer.B1),
+        new("PhotoViewer.Core.Remote.Ptp", Layer.B1),
         new("PhotoViewer.Core.Memory", Layer.B1),
         new("PhotoViewer.Core.Database", Layer.B1),
         new("PhotoViewer.Core.Settings", Layer.B1),
@@ -55,6 +57,7 @@ internal static class ArchitectureDependencyChecks
         new("PhotoViewer.Bootstrap", Layer.B3),
         new("PhotoViewer.ViewModels", Layer.B3),
         new("PhotoViewer.ViewModels.Analysis", Layer.B3),
+        new("PhotoViewer.ViewModels.Camera", Layer.B3),
         new("PhotoViewer.ViewModels.Hosting", Layer.B3),
 
         new("PhotoViewer.Apple", Layer.B4),
@@ -201,11 +204,17 @@ internal static class ArchitectureDependencyChecks
     private static void ViewModelNamespaceEdgeChecks(Checks c, ScanResult scan)
     {
         c.Section("APP-03 主屏命名空间反向边");
-        foreach (var source in new[] { "PhotoViewer.ViewModels.Main.File", "PhotoViewer.ViewModels.Tools" })
+        foreach (var source in new[]
+        {
+            "PhotoViewer.ViewModels.Main.File",
+            "PhotoViewer.ViewModels.Tools",
+            "PhotoViewer.ViewModels.Camera",
+        })
         {
             var edges = scan.Edges
                 .Where(edge => edge.SourceNamespace == source
-                    && edge.TargetNamespace == "PhotoViewer.ViewModels.Main")
+                    && (edge.TargetNamespace == "PhotoViewer.ViewModels.Main"
+                        || edge.TargetNamespace.StartsWith("PhotoViewer.ViewModels.Main.", StringComparison.Ordinal)))
                 .Select(edge => $"{edge.SourceType} → {edge.TargetType}")
                 .Distinct(StringComparer.Ordinal)
                 .ToArray();

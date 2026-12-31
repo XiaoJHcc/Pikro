@@ -1,5 +1,10 @@
-<Project TreatAsLocalProperty="PhotoViewerEnableDino">
+<Project TreatAsLocalProperty="PhotoViewerEnableDino;UseArtifactsOutput;ArtifactsPath">
   <PropertyGroup>
+    <!-- 仅外部 PtpRemote 工程（不导入本文件）在还原/构建时经工程引用使用本仓库 obj/ptp-remote 产物目录；
+         本仓库工程保持各自既有的分版输出目录，不采用 artifacts 输出布局。 -->
+    <UseArtifactsOutput Condition="'$(PtpRemoteArtifactsIsolation)' == 'true'">false</UseArtifactsOutput>
+    <ArtifactsPath Condition="'$(PtpRemoteArtifactsIsolation)' == 'true'"></ArtifactsPath>
+
     <!-- 市场版本全平台统一；此构建号用于 macOS、Android 与普通本地构建。 -->
     <!-- TestFlight 由 publish-testflight.sh 按产品独立指定或递增构建号。 -->
     <AppVersion>1.0.0</AppVersion>
@@ -59,4 +64,21 @@
     <BaseOutputPath Condition="'$(BaseOutputPath)' == ''">bin/$(PhotoViewerEdition)/</BaseOutputPath>
     <BaseIntermediateOutputPath Condition="'$(BaseIntermediateOutputPath)' == ''">obj/$(PhotoViewerEdition)/</BaseIntermediateOutputPath>
   </PropertyGroup>
+
+  <!-- 外部协议库 PtpRemote 与本仓库平级；worktree 位于多一层目录，因此按优先级自动解析。显式传入的
+       -p:PtpRemoteRoot=<路径> 或环境变量保持原值，不被本地探测覆盖。 -->
+  <PropertyGroup>
+    <PtpRemoteRoot Condition="'$(PtpRemoteRoot)' == '' And Exists('$(MSBuildThisFileDirectory)../PtpRemote/src/PtpRemote.Sdi/PtpRemote.Sdi.csproj')">$(MSBuildThisFileDirectory)../PtpRemote</PtpRemoteRoot>
+    <PtpRemoteRoot Condition="'$(PtpRemoteRoot)' == '' And Exists('$(MSBuildThisFileDirectory)../../PtpRemote/src/PtpRemote.Sdi/PtpRemote.Sdi.csproj')">$(MSBuildThisFileDirectory)../../PtpRemote</PtpRemoteRoot>
+    <PtpRemoteRoot Condition="'$(PtpRemoteRoot)' == ''">$(MSBuildThisFileDirectory)../PtpRemote</PtpRemoteRoot>
+    <PtpRemoteArtifactsPath>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)obj/ptp-remote'))</PtpRemoteArtifactsPath>
+  </PropertyGroup>
+
+  <!-- 本仓库工程对外的工程引用统一带上外部隔离布局属性；本仓库工程自身按上方标记忽略该布局，
+       外部 PtpRemote 工程（不导入本文件）则落到本仓库 obj/ptp-remote。 -->
+  <ItemDefinitionGroup Condition="'$(PtpRemoteArtifactsPath)' != ''">
+    <ProjectReference>
+      <AdditionalProperties>PtpRemoteArtifactsIsolation=true;UseArtifactsOutput=true;ArtifactsPath=$(PtpRemoteArtifactsPath)</AdditionalProperties>
+    </ProjectReference>
+  </ItemDefinitionGroup>
 </Project>

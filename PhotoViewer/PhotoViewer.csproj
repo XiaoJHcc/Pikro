@@ -16,6 +16,15 @@
                Text="构建共享工程必须显式指定发行版本：-p:PhotoViewerEdition=standard（标准版）或 -p:PhotoViewerEdition=ai（AI 版）。头工程与工具工程通过 ProjectReference 的 AdditionalProperties 传入版别，运行命令见 DEV.md。" />
     </Target>
 
+    <Target Name="_RequirePtpRemoteProjects"
+            BeforeTargets="Restore;PrepareForBuild"
+            Condition="'$(DesignTimeBuild)' != 'true'">
+        <Error Condition="!Exists('$(PtpRemoteRoot)/src/PtpRemote.Sdi/PtpRemote.Sdi.csproj')"
+               Text="找不到外部协议库工程：$(PtpRemoteRoot)/src/PtpRemote.Sdi/PtpRemote.Sdi.csproj（当前解析的 PtpRemoteRoot 为“$(PtpRemoteRoot)”）。请将 PtpRemote 克隆到仓库同级目录，或使用 -p:PtpRemoteRoot=&lt;PtpRemote 仓库路径&gt; 显式指定。" />
+        <Error Condition="!Exists('$(PtpRemoteRoot)/src/PtpRemote.Transport.Ssh/PtpRemote.Transport.Ssh.csproj')"
+               Text="找不到外部协议库工程：$(PtpRemoteRoot)/src/PtpRemote.Transport.Ssh/PtpRemote.Transport.Ssh.csproj（当前解析的 PtpRemoteRoot 为“$(PtpRemoteRoot)”）。请将 PtpRemote 克隆到仓库同级目录，或使用 -p:PtpRemoteRoot=&lt;PtpRemote 仓库路径&gt; 显式指定。" />
+    </Target>
+
     <ItemGroup>
         <InternalsVisibleTo Include="CoreContractCheck" />
         <InternalsVisibleTo Include="WindowsTypeCheck" />
@@ -39,6 +48,12 @@
     <ItemGroup Condition="'$(PhotoViewerEdition)' == 'ai'">
         <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" />
         <PackageReference Include="MathNet.Numerics" />
+    </ItemGroup>
+
+    <!-- 仅引用无线相机所需的 Sdi 与 SSH 传输工程；Sdi 传递引用 Abstractions 与 Ptp，不引入 USB/WPD。 -->
+    <ItemGroup>
+        <ProjectReference Include="$(PtpRemoteRoot)/src/PtpRemote.Sdi/PtpRemote.Sdi.csproj" />
+        <ProjectReference Include="$(PtpRemoteRoot)/src/PtpRemote.Transport.Ssh/PtpRemote.Transport.Ssh.csproj" />
     </ItemGroup>
 
     <ItemGroup Condition="'$(PhotoViewerEdition)' == 'standard'">

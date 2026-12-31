@@ -10,6 +10,7 @@ using PhotoViewer.Core.Image;
 using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Platform;
+using PhotoViewer.Core.Remote;
 using PhotoViewer.Core.Settings;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.ViewModels.Main;
@@ -152,7 +153,11 @@ internal static class BootstrapAssemblyChecks
 
         var report = AppBootstrap.ValidateAssembly(FullSnapshot());
         c.Equal("必需端口齐全时校验通过", 0, report.MissingRequired.Count);
-        c.Equal("推理加速缺失按可选回退登记", AppPlatformSlot.InferenceAccelerator, report.OptionalFallbacks[0]);
+        var fallbacks = report.OptionalFallbacks;
+        c.Equal("未注入的可选槽全部按可选回退登记", 3, fallbacks.Count);
+        c.True("推理加速缺失按可选回退登记", fallbacks.Contains(AppPlatformSlot.InferenceAccelerator));
+        c.True("物化缓存缺失按可选回退登记", fallbacks.Contains(AppPlatformSlot.FileMaterializer));
+        c.True("相机连接缺失按可选回退登记", fallbacks.Contains(AppPlatformSlot.CameraConnectionManager));
         c.Equal("逐槽结论覆盖全部注册端口", Enum.GetValues<AppPlatformSlot>().Length, report.Slots.Count);
         c.True("必需端口清单包含外部打开桥接", required.Contains(AppPlatformSlot.ExternalOpenBridge));
         c.True("必需端口清单是只读视图", required is not AppPlatformSlot[]);
@@ -229,6 +234,16 @@ internal static class BootstrapAssemblyChecks
         var bridge = AppBootstrap.ExternalOpenBridge;
         c.True("外部打开桥接已登记", bridge is { Inbox: not null });
         c.True("外部打开桥接描述可追溯", bridge is { Platform.Length: > 0, Wiring.Length: > 0 });
+
+        c.True("冻结后物化缓存拒绝替换", ThrowsInvalidOperation(
+            () => AppBootstrap.RegisterFileMaterializer(new MarkerFileMaterializer())));
+        c.True("物化缓存拒绝后保持未注入", AppBootstrap.FileMaterializer is null
+            && AppBootstrap.CaptureSnapshot().FileMaterializer is null);
+
+        c.True("冻结后相机连接管理器拒绝替换", ThrowsInvalidOperation(
+            () => AppBootstrap.RegisterCameraConnectionManager(new MarkerCameraConnectionManager())));
+        c.True("相机连接管理器拒绝后保持未注入", AppBootstrap.CameraConnectionManager is null
+            && AppBootstrap.CaptureSnapshot().CameraConnectionManager is null);
     }
 
     private static void RunReentryIdempotencyChecks(Checks c)
@@ -893,7 +908,7 @@ internal static class BootstrapAssemblyChecks
         ExternalOpenBridge: null,
         InferenceAccelerator: null);
 
-    /// <summary>必需端口齐全、推理加速缺省的可选回退快照。</summary>
+    /// <summary>必需端口齐全、全部可选槽缺省的快照。</summary>
     private static AppPlatformSnapshot FullSnapshot() => new(
         StorageProfileProbe: TestPlatform.LocalFastProbe,
         StorageAccessSessionFactory: TestPlatform.StorageAccessFactory,
@@ -1023,6 +1038,77 @@ internal static class BootstrapAssemblyChecks
 
         public Task<IFileRef?> PickFileAsync(string title, IReadOnlyList<FilePickFilter> filters)
             => Task.FromResult<IFileRef?>(null);
+    }
+
+    private sealed class MarkerFileMaterializer : IFileMaterializer
+    {
+        public Task<IMaterializedFile> MaterializeAsync(IFileRef file, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
+
+    private sealed class MarkerCameraConnectionManager : ICameraConnectionManager
+    {
+        public CameraConnectionState State => CameraConnectionState.Disconnected;
+
+        public CameraConnectionInfo? CurrentConnection => null;
+
+        public CameraHostKeyChallenge? PendingHostKeyChallenge => null;
+
+        public event EventHandler<CameraConnectionStateChangedEventArgs>? StateChanged
+        {
+            add { }
+            remove { }
+        }
+
+        public Task<IReadOnlyList<SavedCameraProfile>> GetSavedProfilesAsync(
+            CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<SavedCameraProfile>>([]);
+
+        public Task SaveProfileAsync(SavedCameraProfile profile, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task DeleteProfileAsync(string profileId, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task<CameraDiscoveredDevice?> ProbeUnicastAsync(
+            string host,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult<CameraDiscoveredDevice?>(null);
+
+        public Task<IReadOnlyList<CameraDiscoveredDevice>> DiscoverAsync(
+            TimeSpan timeout,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<CameraDiscoveredDevice>>([]);
+
+        public Task<CameraConnectionInfo> ConnectAsync(
+            SavedCameraProfile profile,
+            CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+
+        public Task SubmitSshCredentialsAsync(
+            CameraSshCredentials credentials,
+            CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task ResolveHostKeyChallengeAsync(bool trust, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task DisconnectAsync(CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task<IReadOnlyList<CameraSlotInfo>> GetSlotsAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<CameraSlotInfo>>([]);
+
+        public Task<IReadOnlyList<CameraDateBucket>> GetDateBucketsAsync(
+            uint slotId,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<CameraDateBucket>>([]);
+
+        public Task<IFolderRef> OpenFolderAsync(
+            uint slotId,
+            CameraDateBucket? dateBucket = null,
+            CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
     }
 
     private sealed class MarkerFolder : IFolderRef

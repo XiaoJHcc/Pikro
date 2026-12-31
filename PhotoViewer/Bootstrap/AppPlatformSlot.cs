@@ -4,6 +4,7 @@ using System.Linq;
 using PhotoViewer.Core.Decoding;
 using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Platform;
+using PhotoViewer.Core.Remote;
 using PhotoViewer.Core.Settings;
 using PhotoViewer.Core.Storage;
 
@@ -64,6 +65,12 @@ public enum AppPlatformSlot
 
     /// <summary>推理加速提供器（仅 AI 版，可选；缺省按 CPU 运行）。</summary>
     InferenceAccelerator,
+
+    /// <summary>远端文件物化缓存（可选；未注入时由默认懒初始化兜底）。</summary>
+    FileMaterializer,
+
+    /// <summary>相机连接管理器（可选；未注入表示该平台不支持相机能力）。</summary>
+    CameraConnectionManager,
 }
 
 /// <summary>APP-05 外部打开与单实例桥接登记：平台名、接线实现与共享请求通道实例。</summary>
@@ -119,7 +126,9 @@ public sealed class AppPlatformAssemblyReport
     public IReadOnlyList<AppPlatformSlot> Present =>
         Slots.Where(status => status.Present).Select(status => status.Slot).ToArray();
 
-    /// <summary>按登记回退契约运行的可选能力（当前仅推理加速：缺省 CPU）。</summary>
+    /// <summary>
+    /// 按登记回退契约运行的可选能力：推理加速缺省 CPU、物化缓存默认懒初始化、相机能力不可用。
+    /// </summary>
     public IReadOnlyList<AppPlatformSlot> OptionalFallbacks =>
         Slots.Where(status => !status.Required && !status.Present).Select(status => status.Slot).ToArray();
 }
@@ -162,4 +171,6 @@ public sealed record AppPlatformSnapshot(
     IAppResourceProvider? AppResourceProvider,
     IFilePickerService? FilePicker,
     ExternalOpenBridge? ExternalOpenBridge,
-    InferenceAcceleration? InferenceAccelerator);
+    InferenceAcceleration? InferenceAccelerator,
+    IFileMaterializer? FileMaterializer = null,
+    ICameraConnectionManager? CameraConnectionManager = null);
