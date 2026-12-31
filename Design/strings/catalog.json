@@ -2016,6 +2016,31 @@
       "spec": "ANALYSIS-10",
       "desc": "分析瓦片失败占位"
     },
+    "analysis.blur.badge.insufficient": {
+      "group": "analysis",
+      "spec": "ANALYSIS-02",
+      "desc": "抖动/失焦瓦片角标：信息不足"
+    },
+    "analysis.blur.badge.sharp": {
+      "group": "analysis",
+      "spec": "ANALYSIS-02",
+      "desc": "抖动/失焦瓦片角标：清晰"
+    },
+    "analysis.blur.badge.motion": {
+      "group": "analysis",
+      "spec": "ANALYSIS-02",
+      "desc": "抖动/失焦瓦片角标：抖动"
+    },
+    "analysis.blur.badge.defocus": {
+      "group": "analysis",
+      "spec": "ANALYSIS-02",
+      "desc": "抖动/失焦瓦片角标：失焦"
+    },
+    "analysis.blur.badge.uncertain": {
+      "group": "analysis",
+      "spec": "ANALYSIS-02",
+      "desc": "抖动/失焦瓦片角标：不确定"
+    },
     "analysis.previewLabel": {
       "group": "analysis",
       "spec": "ANALYSIS-06",
@@ -2851,6 +2876,92 @@
       "params": {
         "label": "string"
       }
+    },
+    "tools.diag.blur.validCells": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊分析指标：有效区域格数与占比",
+      "params": {
+        "valid": "int",
+        "total": "int",
+        "percent": "string"
+      }
+    },
+    "tools.diag.blur.sharpness": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊分析指标：清晰度占比",
+      "params": {
+        "percent": "string"
+      }
+    },
+    "tools.diag.blur.motion": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊分析指标：运动抖动占比",
+      "params": {
+        "percent": "string"
+      }
+    },
+    "tools.diag.blur.defocus": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊分析指标：散焦虚化占比",
+      "params": {
+        "percent": "string"
+      }
+    },
+    "tools.diag.blur.consistency": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊分析指标：全局方向一致性",
+      "params": {
+        "value": "string"
+      }
+    },
+    "tools.diag.blur.shutter": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊分析指标：快门参考（仅展示）",
+      "params": {
+        "value": "string"
+      }
+    },
+    "tools.diag.blur.engine": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊分析指标：分析引擎标识",
+      "params": {
+        "engine": "string"
+      }
+    },
+    "tools.diag.blur.verdict": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊分析指标：综合判定结果",
+      "params": {
+        "label": "string"
+      }
+    },
+    "tools.diag.verdict.sharp": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊判定：清晰"
+    },
+    "tools.diag.verdict.motionBlur": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊判定：运动抖动"
+    },
+    "tools.diag.verdict.defocus": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊判定：失焦"
+    },
+    "tools.diag.verdict.uncertain": {
+      "group": "tools",
+      "spec": "TOOLS-05",
+      "desc": "模糊判定：不确定"
     },
     "tools.diag.verdict.insufficient": {
       "group": "tools",

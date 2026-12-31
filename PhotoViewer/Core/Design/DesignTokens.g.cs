@@ -57,6 +57,14 @@ public static class DesignTokens
     public const uint ColorAnalysisBadgeBackground = 0x88000000u;
     /// <summary>color.analysis.badge.foreground（color） ANALYSIS-02：瓦片左上角圆角矩形标签文字色。</summary>
     public const uint ColorAnalysisBadgeForeground = 0xAAFFFFFFu;
+    /// <summary>color.analysis.blur.defocus（color） ANALYSIS-02：抖动/失焦热力图散焦虚化状态色（蓝色，暗底高辨识且与清晰绿、运动红橙明显区分）。</summary>
+    public const uint ColorAnalysisBlurDefocus = 0xFF3A86FFu;
+    /// <summary>color.analysis.blur.invalid（color） ANALYSIS-02：抖动/失焦热力图无效或低纹理区域状态色（暗灰，用于跳过纯平天空、水面与死黑阴影）。</summary>
+    public const uint ColorAnalysisBlurInvalid = 0xFF2C2C2Eu;
+    /// <summary>color.analysis.blur.motion（color） ANALYSIS-02：抖动/失焦热力图运动抖动状态色（红橙，暗底高辨识）。</summary>
+    public const uint ColorAnalysisBlurMotion = 0xFFE74C3Cu;
+    /// <summary>color.analysis.blur.sharp（color） ANALYSIS-02：抖动/失焦热力图清晰状态色（绿色，暗底高辨识且区分于主图联动荧光绿框）。</summary>
+    public const uint ColorAnalysisBlurSharp = 0xFF2ECC71u;
     /// <summary>color.analysis.caption（color） ANALYSIS-01：瓦片底部说明文字色。</summary>
     public const uint ColorAnalysisCaption = 0xFF888888u;
     /// <summary>color.analysis.crosshair（color） ANALYSIS-01：诊断瓦片准星线条色。</summary>

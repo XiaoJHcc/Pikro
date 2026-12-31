@@ -75,7 +75,7 @@
 | 数据库 | 门面 | 内容 | 生命周期 |
 |---|---|---|---|
 | `library.db` | `PhotoLibraryDatabase` | **永久用户资产**：`photo_assets`、`photo_identities`、`photo_name_aliases`、`asset_ratings`（`Missing`/`Rated`/`Rejected` + 修订号 + 来源标记）、`rating_sync_log` | 永久保留，只做向前增量迁移；没有任何删库或重建路径 |
-| `features.db` | `PhotoDatabase` | **可重建特征缓存**：`photos`（指纹、训练评分快照、EXIF 4 列、`cv_grid`）、`photo_features`、`photo_patches` | 可因算法/schema 不兼容或显式清除而整库重建 |
+| `features.db` | `PhotoDatabase` | **可重建特征缓存**：`photos`（指纹、训练评分快照、EXIF 4 列及历史训练兼容列 `cv_grid`）、`photo_features`、`photo_patches`、`photo_blur`（主键 `(fingerprint, engine_id)`） | 可因算法/schema 不兼容或显式清除而整库重建 |
 | `io_cache.db` | `IoMetadataCacheDatabase` | **可重建 I/O 加速缓存**：`io_metadata_cache`（主键 `(storage_id, size, mtime_ticks)` + payload） | 版本不符或损坏时整库重建 |
 
   - 三库路径只从数据根原语取得（`ARCH-08`）。
@@ -88,7 +88,7 @@
 - **规则**：
   - `library.db` 以 `PRAGMA user_version` 在单事务内按版本顺序向前迁移。执行迁移前必须先以 SQLite 在线备份在同目录生成带源版本号的备份文件，备份失败则中止迁移，按下一项的不可打开状态处理。`photo_identities.capture_wall_time` 允许 `NULL`，以承载仅凭 L1 识别的资产。
   - `library.db` 的 `user_version` 高于当前支持版本时拒绝打开：星级数据库相关能力整体不可用并经 `UserFacingException` 报告，浏览与文件评分不受影响，库文件保持原样。
-  - `features.db` 以 `model_id` 与 `cv_grid_spec` 承载算法版本，不匹配即缓存未命中。
+  - `features.db` 以 `model_id` 与 `engine_id`（及历史 `cv_grid_spec`）承载算法版本，不匹配即缓存未命中；新增表采用 `CREATE TABLE IF NOT EXISTS` 向前增量建表。
   - `io_cache.db` 以 `PRAGMA user_version` 校验，不一致或读取失败时删库重建。
 - **禁止与故障**：
   - 禁止对 `library.db` 使用「缺列即删库重建」的逻辑。
@@ -108,7 +108,7 @@
 - **意图**：特征库清除或重建期间不出现句柄占用失败，也不出现删库后在途任务的幽灵回写；该安全性由门面自身保证，不依赖调用方自觉。
 - **规则**：
   - `PhotoDatabase` 维护写入代际：每个写入任务开始时取得当前代际，提交时在门面内复核，代际已变化则丢弃本次写入。批量索引、单图 CLS 回写与评分快照更新全部经此门控（`AI-03`、`DATA-06`）。
-  - `DeleteDatabaseAsync` 先校验路径安全（拒绝 `library.db`、`io_cache.db`、`-wal`/`-shm`/`-journal` 侧文件、目录及非法路径），再经写闸与读租约协调执行：推进写入代际 → 排空门面内活跃读租约 → 对兼容 schema 的存活库优先在单次 `IMMEDIATE` 事务内清空三张特征表（避免对存活库或 POSIX 活跃读者 `unlink` 主库或误删 `-wal`/`-shm` 造成库分裂），随后执行 `PRAGMA wal_checkpoint(TRUNCATE)` 并检查 `busy` 返回值，空闲时回收物理空间、忙时安全保留 WAL 交由后续自动收口；仅当库损坏或 schema 不兼容无法事务清空时才清连接池并先删主库，且仅在主库确实删除后才清理侧文件 → 释放锁后发布库重置事件。
+  - `DeleteDatabaseAsync` 先校验路径安全（拒绝 `library.db`、`io_cache.db`、`-wal`/`-shm`/`-journal` 侧文件、目录及非法路径），再经写闸与读租约协调执行：推进写入代际 → 排空门面内活跃读租约 → 对兼容 schema 的存活库优先在单次 `IMMEDIATE` 事务内清空全部特征表（`photo_features`、`photo_patches`、`photo_blur`、`photos`；避免对存活库或 POSIX 活跃读者 `unlink` 主库或误删 `-wal`/`-shm` 造成库分裂），随后执行 `PRAGMA wal_checkpoint(TRUNCATE)` 并检查 `busy` 返回值，空闲时回收物理空间、忙时安全保留 WAL 交由后续自动收口；仅当库损坏或 schema 不兼容无法事务清空时才清连接池并先删主库，且仅在主库确实删除后才清理侧文件 → 释放锁后发布库重置事件。
   - 进程内派生缓存（`DinoFeatureCache`、`ShakeFlagService`、`AnalysisResultCache`）订阅库重置事件并全量失效；编排方在清库前取消在途批量索引只为节省无效计算。
 - **禁止与故障**：
   - 清除入口不得触碰 `library.db` 与 `io_cache.db`；门面不得直接调用 B2 缓存（`ARCH-01`）。
@@ -134,7 +134,7 @@
 
 - **意图**：在各版别独立数据根（`ARCH-06`）的前提下，约束标准版对特征库的读写面（产品边界见 [editions.md](../spec/editions.md) EDITION-05）。
 - **规则**：
-  - 标准版读写 `features.db` 的通用列与 CV 数据（写入只经单图 CV 回写，`AI-03`），不写入 DINO 表。
+  - 标准版读写 `features.db` 的通用列与 `photo_blur`（写入只经单图模糊分析回写，`AI-03`），不写入 `photo_features` 与 `photo_patches`。
   - 通用损坏或版本重建在两版遵循同一规则（`DATA-02`）。
 - **禁止与故障**：
   - 标准版不得因自身无 DINO 能力而删除、清空或重建 `features.db`、`photo_features` 或 `photo_patches`。

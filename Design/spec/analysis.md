@@ -29,11 +29,11 @@
 - 每张瓦片是正方形外框：底色 `color.analysis.tile.background`（30% 纯黑，`#4D000000`，仅填充外描边内侧的内容区、不外溢进透明描边位，且不得在子层重复铺底加浓）；外围保留 `analysis.tile.border.width`外描边占位，常态描边颜色取全透明 `color.analysis.tile.border`（`#00000000`），细节预览处于活动态（悬停/按下）时切为 `color.analysis.highlight`（`#00FF00`），整体仍落入瓦片自身 `analysis.tile.size` 布局盒内、不越界侵占间距。内容区圆角与对应主屏形态的 EXIF 区域圆角一致，按主屏形态（SHELL-07）分两档：大布局（宽形态，含桌面与平板宽形态及工具窗口诊断页）内容区圆角 `analysis.tile.innerCornerRadius`（12，同 `toolbar.exif.cornerRadius`）、外轮廓圆角 `analysis.tile.cornerRadius`（13 = 12 + 1）；小布局（手机形态）内容区圆角 `analysis.tile.compact.innerCornerRadius`（10，同 `toolbar.exif.compact.cornerRadius`）、外轮廓圆角 `analysis.tile.compact.cornerRadius`（11 = 10 + 1）。
 - 内容不带自己的圆角；圆角只由外框**一层**裁切产生。不得出现“卡里套卡”的双层圆角，也不得以内容自己的内圆角伪造裁切。紧贴 1 点外描边内侧、半径为当前档位内容区圆角（12 / 10）的同心内容裁切属于同一层圆框，允许。
 - 诊断瓦片（AI 版 DINO PCA / Cosine / 锐度 / 抖动拖影，标准版锐度 / 抖动拖影）按当前照片对应网格的宽高比居中置入（letterbox），不裁切、不拉伸；细节预览与直方图固定 1:1 铺满。
-- 诊断图（热力图 / PCA-RGB）不插值放大（最近邻），保留逐格可读；抖动拖影瓦片把原图缩略图以 `analysis.background.alpha`压暗作底，矢量线画在其上。
+- 诊断图（热力图 / PCA-RGB）不插值放大（最近邻），保留逐格可读；锐度瓦片呈现逐格清晰度概率热力图，抖动拖影瓦片以四态热力图呈现（清晰 `color.analysis.blur.sharp`、散焦 `color.analysis.blur.defocus`、运动抖动 `color.analysis.blur.motion`、无效/低纹理区域 `color.analysis.blur.invalid`）。
 - 左上角标签：位于 1 点外描边内侧（内容区内），采用固定高度（文字垂直居中）与四角统一圆角 `analysis.badge.cornerRadius`，底色 `color.analysis.badge.background`、文字 `color.analysis.badge.foreground`，按主屏形态（SHELL-07）分两档并与瓦片外框三级严格同心：
   - **大布局（宽形态及工具窗口诊断页）**：定高 `analysis.badge.height`（20，圆角 8 保留圆角矩形）、距内容区上/左边缘间距 `analysis.badge.inset`（4，距瓦片外缘 5 点，右侧保留同宽边距防贴边，`8 + 4 = 12`，`12 + 1 = 13`）、字号 `analysis.badge.fontSize`、左右内边距 `analysis.badge.paddingX`。
   - **小布局（手机形态）**：定高 `analysis.badge.compact.height`（16，圆角 8 等于半高直接呈全圆角胶囊）、距内容区上/左边缘间距 `analysis.badge.compact.inset`（2，距瓦片外缘 3 点，右侧保留同宽边距防贴边，`8 + 2 = 10`，`10 + 1 = 11`）、字号 `analysis.badge.compact.fontSize`、左右内边距 `analysis.badge.compact.paddingX`。
-  - 对焦点/中心写名称，Cosine 写坐标，抖动拖影写判定文字，过长尾部截断。占位文字（未提取 / 计算中… / 分析失败）沿用当前档位的标签字号。
+  - 对焦点/中心写名称，Cosine 写坐标，抖动拖影写简洁判定标签（信息不足 / 清晰 / 抖动 / 失焦 / 不确定），过长尾部截断。占位文字（未提取 / 计算中… / 分析失败）沿用当前档位的标签字号。
 - 说明文字（caption，字号 `analysis.caption.fontSize` 12）只在工具窗口的 DINO/CV 诊断页使用；分析栏瓦片不加额外说明行（见 [tools](tools.md)）。
 
 ## ANALYSIS-03 等边长与几何 · 必须
@@ -81,10 +81,10 @@
 ## ANALYSIS-08 共享准星与 cosine 参考点 · 必须
 
 - AI 版四张诊断瓦片（PCA / Cosine / 锐度 / 抖动拖影）共享同一准星；标准版只在锐度与抖动拖影之间共享。直方图与细节预览不显示准星。
-- AI 版点按诊断瓦片内容区：准星落到该归一化位置，并把该点映射到 `analysis.dino.patchGrid`× 32 的 patch 网格重算 cosine，Cosine 瓦片角标改为 `Cosine x,y`；重复点同一格不重算。没有 patch 数据时只移动准星，不改 cosine 参考点与角标。
+- AI 版点按诊断瓦片内容区：准星落到该归一化位置，并把该点映射到当前视觉特征结果携带的动态 patch 网格（W × H，范围 0..(W−1) / 0..(H−1)）重算 cosine，Cosine 瓦片角标改为 `Cosine x,y`；重复点同一格不重算。没有 patch 数据时只移动准星，不改 cosine 参考点与角标，Cosine 瓦片保持既有「未提取」占位。
 - 标准版点按诊断瓦片只移动准星，不建立 cosine 参考点、不重算热力图，也不显示参考点坐标（EDITION-03）。
 - 只有瓦片内容矩形内的点按落准星；点按内边距、角标或 letterbox 空白按面板空白处理：清除准星，AI 版 cosine 参考点保留当前值。
-- 切图保留准星的归一化位置；AI 版 cosine 参考点回到中心（`Cosine 16,16`）。面板隐藏或无当前照片时准星清空。
+- 切图保留准星的归一化位置；AI 版 cosine 参考点回到当前特征网格中心（`(W/2, H/2)`）。面板隐藏或无当前照片时准星清空。
 - 准星为 1 点白线（`color.analysis.crosshair`），单臂 `analysis.crosshair.arm`；坐标映射按 letterbox 之后的内容矩形，不按瓦片外框。
 
 ## ANALYSIS-09 数据来源与即时计算门控 · 必须
@@ -92,7 +92,7 @@
 - DINO 与 CV 分别按「只读库 → 对应即时计算开启时的雾天增强联动或未提取回退」路由，不再用一个组合开关同时门控。只读库始终可用；标准版只读写 CV，不读取或派生 DINO patch（EDITION-03/05）。
 - 「即时计算 DINO」只门控 PCA-RGB / Cosine，「即时计算 CV」只门控锐度 / 抖动拖影，默认均关闭，设置项归属见 [settings](settings.md)。一侧关闭时该侧缺失结果保持「未提取」，不得随另一侧现算顺带生成。
 - 未提取回退：对应能力先延迟 `motion.analysis.fallback.delay`，再让位等待主图已上屏且缩略图通道空闲，最长 `motion.analysis.fallback.yieldTimeout`；只有实际现算的能力瓦片显示"计算中…"，不保留上一张，也不让另一侧显示虚假计算状态。快速翻页在延迟内即取消，零推理开销。
-- 回退与雾天增强重算只对当前展示图计算。CV 未提取回退在全分辨率原图上完成时写入特征库（SCOPE-03），该照片的抖动徽标随之更新；DINO 未提取回退与两侧雾天增强重算的产物只进进程内即时缓存、不写库；原片与雾天增强图分别缓存。两侧同时开启可以共享展示图解码，但不得合并为无法独立启停的任务。关闭雾天增强或关闭对应即时计算，该侧即回到只读库路径。
+- 回退与雾天增强重算只对当前展示图计算。锐度与抖动拖影即时计算仅在源分辨率原图就绪后执行，直接复用分析栏已加载的全分辨率位图；代理过渡期不抢跑计算，待 Full 到达自动重路由；永久无法取得源分辨率时保持「未提取」。全分辨率原图上的模糊未提取回退完成时写入特征库 `photo_blur`（SCOPE-03），该照片的缩略图徽标随之更新；DINO 未提取回退与两侧雾天增强重算的产物只进进程内即时缓存、不写库；原片与雾天增强图分别缓存。两侧同时开启可以共享展示图解码，但不得合并为无法独立启停的任务。关闭雾天增强或关闭对应即时计算，该侧即回到只读库路径。
 - 当前照片无法计算指纹时视为无结果，走同一回退或占位逻辑（回退结果不写库），不把"无法识别"报成计算失败。
 - 只读库路径的派生结果可按指纹缓存复用；切到已缓存照片时直接换图，不重算、不闪烁。切图、缩放、悬停在即时计算关闭时不得触发 DINO/CV 现算（[scope](scope.md) SCOPE-02）。
 

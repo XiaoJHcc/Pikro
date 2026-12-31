@@ -1,6 +1,6 @@
 # AI 相似模型与抖动/失焦分析解耦重构计划
 
-> 状态：修订定稿待确认（2026-12-31）
+> 状态：执行中 — M0 已完成，下一步 M1a（2026-12-31）
 > 关联规范：[Design/backend/06-ai-analysis.md](../Design/backend/06-ai-analysis.md) · [Design/backend/02-identity-db.md](../Design/backend/02-identity-db.md) · [Design/backend/05-memory.md](../Design/backend/05-memory.md) · [Design/spec/analysis.md](../Design/spec/analysis.md) · [Design/spec/tools.md](../Design/spec/tools.md) · [Design/spec/editions.md](../Design/spec/editions.md) · [Design/spec/similarity.md](../Design/spec/similarity.md) · [Design/spec/scope.md](../Design/spec/scope.md) · [分发包体积优化计划](distribution-package-size-optimization-plan.md)
 
 ## 1. 背景、目标与战略边界
@@ -200,11 +200,12 @@ flowchart LR
   M2b --> M4
 ```
 
-### M0：规范真源与门禁准备
+### M0：规范真源与门禁准备 *(已完成)*
 
-- 修订 [Design/backend/06-ai-analysis.md](../Design/backend/06-ai-analysis.md)、[Design/backend/02-identity-db.md](../Design/backend/02-identity-db.md)（`DATA-04` 特征表增列 `photo_blur`）与 [Design/backend/05-memory.md](../Design/backend/05-memory.md)（`MEM-05` 双 ONNX 会话修剪行）。
-- 修订 [Design/spec/analysis.md](../Design/spec/analysis.md)、[Design/spec/tools.md](../Design/spec/tools.md)、[Design/platforms.md](../Design/platforms.md) 与 [Design/tokens.json](../Design/tokens.json)（退役 `analysis.dino.patchGrid`，新增抖动热力图色彩令牌并重新生成 `DesignTokens.g.cs` / Web `tokens.g.js`）。
-- 固化许可证白名单、静态 shape ONNX 协议与算力上限（视觉 ≤ 7 GMACs、抖动 ≤ 5 GMACs）。
+- 已修订 [Design/backend/06-ai-analysis.md](../Design/backend/06-ai-analysis.md)、[Design/backend/02-identity-db.md](../Design/backend/02-identity-db.md)（`DATA-04` 特征表增列 `photo_blur`）与 [Design/backend/05-memory.md](../Design/backend/05-memory.md)（`MEM-05` 双 ONNX 会话修剪行）。
+- 已修订 [Design/spec/analysis.md](../Design/spec/analysis.md)、[Design/spec/tools.md](../Design/spec/tools.md)、[Design/spec/film.md](../Design/spec/film.md)、[Design/spec/similarity.md](../Design/spec/similarity.md)、[Design/spec/scope.md](../Design/spec/scope.md)、[Design/spec/editions.md](../Design/spec/editions.md)、[Design/platforms.md](../Design/platforms.md) 与 [Design/status.md](../Design/status.md)。
+- 已在 [Design/tokens.json](../Design/tokens.json) 新增 `color.analysis.blur.{sharp,defocus,motion,invalid}` 色彩令牌，并在 `Design/strings/` 新增新模糊诊断与四态角标双语文案令牌，同步重生成 `DesignTokens.g.cs`、`Strings.g.cs` 与 Web `tokens.g.js` / `strings.g.js`。（既有 `analysis.dino.patchGrid` 与 `analysis.background.alpha` 待 M1b / M2a 移除最后消费方时一并从 `tokens.json` 删清，确保 M0/M1a 期间全仓编译与契约门禁 100% 绿灯。）
+- 已固化许可证白名单、静态 shape ONNX 协议与算力上限（视觉 ≤ 7 GMACs、抖动 ≤ 5 GMACs）。
 
 ### M1a：ONNX 宿主基础设施重构（零行为变化，独立验收）
 

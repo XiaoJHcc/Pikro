@@ -789,6 +789,16 @@ public static partial class Strings
         public static string StateNotExtracted => StringCatalog.Get("analysis.state.notExtracted");
         /// <summary>analysis.state.failed (ANALYSIS-10)：分析瓦片失败占位</summary>
         public static string StateFailed => StringCatalog.Get("analysis.state.failed");
+        /// <summary>analysis.blur.badge.insufficient (ANALYSIS-02)：抖动/失焦瓦片角标：信息不足</summary>
+        public static string BlurBadgeInsufficient => StringCatalog.Get("analysis.blur.badge.insufficient");
+        /// <summary>analysis.blur.badge.sharp (ANALYSIS-02)：抖动/失焦瓦片角标：清晰</summary>
+        public static string BlurBadgeSharp => StringCatalog.Get("analysis.blur.badge.sharp");
+        /// <summary>analysis.blur.badge.motion (ANALYSIS-02)：抖动/失焦瓦片角标：抖动</summary>
+        public static string BlurBadgeMotion => StringCatalog.Get("analysis.blur.badge.motion");
+        /// <summary>analysis.blur.badge.defocus (ANALYSIS-02)：抖动/失焦瓦片角标：失焦</summary>
+        public static string BlurBadgeDefocus => StringCatalog.Get("analysis.blur.badge.defocus");
+        /// <summary>analysis.blur.badge.uncertain (ANALYSIS-02)：抖动/失焦瓦片角标：不确定</summary>
+        public static string BlurBadgeUncertain => StringCatalog.Get("analysis.blur.badge.uncertain");
         /// <summary>analysis.previewLabel (ANALYSIS-06)：细节预览瓦片读屏名</summary>
         public static string PreviewLabel(string label) => StringCatalog.Format("analysis.previewLabel", ("label", label));
         /// <summary>analysis.greenFrame.hidden (ANALYSIS-04)：绿框未显示读屏状态</summary>
@@ -1135,6 +1145,30 @@ public static partial class Strings
         public static string DiagRigidConsistencyLocal(string value) => StringCatalog.Format("tools.diag.rigid.consistencyLocal", ("value", value));
         /// <summary>tools.diag.rigid.verdict (TOOLS-05)：抖动分析指标：判定结果</summary>
         public static string DiagRigidVerdict(string label) => StringCatalog.Format("tools.diag.rigid.verdict", ("label", label));
+        /// <summary>tools.diag.blur.validCells (TOOLS-05)：模糊分析指标：有效区域格数与占比</summary>
+        public static string DiagBlurValidCells(int valid, int total, string percent) => StringCatalog.Format("tools.diag.blur.validCells", ("valid", valid.ToString(CultureInfo.InvariantCulture)), ("total", total.ToString(CultureInfo.InvariantCulture)), ("percent", percent));
+        /// <summary>tools.diag.blur.sharpness (TOOLS-05)：模糊分析指标：清晰度占比</summary>
+        public static string DiagBlurSharpness(string percent) => StringCatalog.Format("tools.diag.blur.sharpness", ("percent", percent));
+        /// <summary>tools.diag.blur.motion (TOOLS-05)：模糊分析指标：运动抖动占比</summary>
+        public static string DiagBlurMotion(string percent) => StringCatalog.Format("tools.diag.blur.motion", ("percent", percent));
+        /// <summary>tools.diag.blur.defocus (TOOLS-05)：模糊分析指标：散焦虚化占比</summary>
+        public static string DiagBlurDefocus(string percent) => StringCatalog.Format("tools.diag.blur.defocus", ("percent", percent));
+        /// <summary>tools.diag.blur.consistency (TOOLS-05)：模糊分析指标：全局方向一致性</summary>
+        public static string DiagBlurConsistency(string value) => StringCatalog.Format("tools.diag.blur.consistency", ("value", value));
+        /// <summary>tools.diag.blur.shutter (TOOLS-05)：模糊分析指标：快门参考（仅展示）</summary>
+        public static string DiagBlurShutter(string value) => StringCatalog.Format("tools.diag.blur.shutter", ("value", value));
+        /// <summary>tools.diag.blur.engine (TOOLS-05)：模糊分析指标：分析引擎标识</summary>
+        public static string DiagBlurEngine(string engine) => StringCatalog.Format("tools.diag.blur.engine", ("engine", engine));
+        /// <summary>tools.diag.blur.verdict (TOOLS-05)：模糊分析指标：综合判定结果</summary>
+        public static string DiagBlurVerdict(string label) => StringCatalog.Format("tools.diag.blur.verdict", ("label", label));
+        /// <summary>tools.diag.verdict.sharp (TOOLS-05)：模糊判定：清晰</summary>
+        public static string DiagVerdictSharp => StringCatalog.Get("tools.diag.verdict.sharp");
+        /// <summary>tools.diag.verdict.motionBlur (TOOLS-05)：模糊判定：运动抖动</summary>
+        public static string DiagVerdictMotionBlur => StringCatalog.Get("tools.diag.verdict.motionBlur");
+        /// <summary>tools.diag.verdict.defocus (TOOLS-05)：模糊判定：失焦</summary>
+        public static string DiagVerdictDefocus => StringCatalog.Get("tools.diag.verdict.defocus");
+        /// <summary>tools.diag.verdict.uncertain (TOOLS-05)：模糊判定：不确定</summary>
+        public static string DiagVerdictUncertain => StringCatalog.Get("tools.diag.verdict.uncertain");
         /// <summary>tools.diag.verdict.insufficient (TOOLS-05)：抖动判定：信息不足</summary>
         public static string DiagVerdictInsufficient => StringCatalog.Get("tools.diag.verdict.insufficient");
         /// <summary>tools.diag.verdict.stationary (TOOLS-05)：抖动判定：静止纹理</summary>
@@ -1245,6 +1279,11 @@ internal static class GeneratedStringTables
                 ["advice.partialRatingInconsistentCheck"] = "部分文件未能恢复，相关文件星级可能不一致，请检查后再试",
                 ["advice.reselect"] = "请重新选择",
                 ["advice.retry"] = "请重试",
+                ["analysis.blur.badge.defocus"] = "失焦",
+                ["analysis.blur.badge.insufficient"] = "信息不足",
+                ["analysis.blur.badge.motion"] = "抖动",
+                ["analysis.blur.badge.sharp"] = "清晰",
+                ["analysis.blur.badge.uncertain"] = "不确定",
                 ["analysis.greenFrame.helpClear"] = "按Enter或空格清除绿框，Esc也可清除",
                 ["analysis.greenFrame.helpShow"] = "按Enter或空格显示绿框",
                 ["analysis.greenFrame.helpToggle"] = "按Enter或空格显示绿框，再按一次或Esc清除",
@@ -1691,6 +1730,14 @@ internal static class GeneratedStringTables
                 ["toolbar.previousNext"] = "上一张/下一张",
                 ["toolbar.region"] = "控制栏",
                 ["toolbar.toolsTooltip"] = "工具",
+                ["tools.diag.blur.consistency"] = "全局方向一致性：{value}",
+                ["tools.diag.blur.defocus"] = "散焦虚化：{percent}%",
+                ["tools.diag.blur.engine"] = "分析引擎：{engine}",
+                ["tools.diag.blur.motion"] = "运动抖动：{percent}%",
+                ["tools.diag.blur.sharpness"] = "清晰度：{percent}%",
+                ["tools.diag.blur.shutter"] = "快门参考：{value}",
+                ["tools.diag.blur.validCells"] = "有效区域：{valid}/{total}（{percent}%）",
+                ["tools.diag.blur.verdict"] = "综合判定：{label}",
                 ["tools.diag.cvGridHeader"] = "CV网格诊断",
                 ["tools.diag.cvTitle"] = "CV诊断",
                 ["tools.diag.dinoGridHeader"] = "DINO特征网格（点击任意图设定参考点）",
@@ -1714,11 +1761,15 @@ internal static class GeneratedStringTables
                 ["tools.diag.tileSharpness"] = "锐度",
                 ["tools.diag.tileThumbnail"] = "原图缩略图",
                 ["tools.diag.verdict.chaotic"] = "混乱场景",
+                ["tools.diag.verdict.defocus"] = "失焦",
                 ["tools.diag.verdict.insufficient"] = "信息不足",
+                ["tools.diag.verdict.motionBlur"] = "运动抖动",
                 ["tools.diag.verdict.rotation"] = "旋转抖动",
+                ["tools.diag.verdict.sharp"] = "清晰",
                 ["tools.diag.verdict.stationary"] = "静止纹理",
                 ["tools.diag.verdict.strongRotation"] = "强旋转抖动",
                 ["tools.diag.verdict.translation"] = "平移抖动",
+                ["tools.diag.verdict.uncertain"] = "不确定",
                 ["tools.diag.verdict.unknown"] = "未知",
                 ["tools.diag.verdict.weak"] = "弱信号/难判",
                 ["tools.exif.copyHint"] = "长按可拷贝标签值或名称",
@@ -1794,6 +1845,11 @@ internal static class GeneratedStringTables
                 ["advice.partialRatingInconsistentCheck"] = "some files could not be restored and their ratings may differ; check them and try again",
                 ["advice.reselect"] = "choose another",
                 ["advice.retry"] = "try again",
+                ["analysis.blur.badge.defocus"] = "Defocus",
+                ["analysis.blur.badge.insufficient"] = "Insufficient",
+                ["analysis.blur.badge.motion"] = "Shake",
+                ["analysis.blur.badge.sharp"] = "Sharp",
+                ["analysis.blur.badge.uncertain"] = "Uncertain",
                 ["analysis.greenFrame.helpClear"] = "Press Enter, Space, or Esc to clear the green frame",
                 ["analysis.greenFrame.helpShow"] = "Press Enter or Space to show the green frame",
                 ["analysis.greenFrame.helpToggle"] = "Press Enter or Space to show the green frame; press again or Esc to clear",
@@ -2240,6 +2296,14 @@ internal static class GeneratedStringTables
                 ["toolbar.previousNext"] = "Previous / Next",
                 ["toolbar.region"] = "Toolbar",
                 ["toolbar.toolsTooltip"] = "Tools",
+                ["tools.diag.blur.consistency"] = "Global direction consistency: {value}",
+                ["tools.diag.blur.defocus"] = "Defocus: {percent}%",
+                ["tools.diag.blur.engine"] = "Engine: {engine}",
+                ["tools.diag.blur.motion"] = "Motion blur: {percent}%",
+                ["tools.diag.blur.sharpness"] = "Sharpness: {percent}%",
+                ["tools.diag.blur.shutter"] = "Shutter reference: {value}",
+                ["tools.diag.blur.validCells"] = "Valid cells: {valid}/{total} ({percent}%)",
+                ["tools.diag.blur.verdict"] = "Result: {label}",
                 ["tools.diag.cvGridHeader"] = "CV Grid Diagnostics",
                 ["tools.diag.cvTitle"] = "CV Diagnostics",
                 ["tools.diag.dinoGridHeader"] = "DINO Feature Grid (click any tile to set reference)",
@@ -2263,11 +2327,15 @@ internal static class GeneratedStringTables
                 ["tools.diag.tileSharpness"] = "Sharpness",
                 ["tools.diag.tileThumbnail"] = "Thumbnail",
                 ["tools.diag.verdict.chaotic"] = "Complex Scene",
+                ["tools.diag.verdict.defocus"] = "Defocus",
                 ["tools.diag.verdict.insufficient"] = "Insufficient Data",
+                ["tools.diag.verdict.motionBlur"] = "Motion Blur",
                 ["tools.diag.verdict.rotation"] = "Rotational Shake",
+                ["tools.diag.verdict.sharp"] = "Sharp",
                 ["tools.diag.verdict.stationary"] = "Stationary Texture",
                 ["tools.diag.verdict.strongRotation"] = "Strong Rotational Shake",
                 ["tools.diag.verdict.translation"] = "Translational Shake",
+                ["tools.diag.verdict.uncertain"] = "Uncertain",
                 ["tools.diag.verdict.unknown"] = "Unknown",
                 ["tools.diag.verdict.weak"] = "Weak Signal",
                 ["tools.exif.copyHint"] = "Hold to copy a value or tag name",

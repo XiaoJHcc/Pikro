@@ -231,7 +231,7 @@ Web 参考壳（[PhotoViewer.Web](../PhotoViewer.Web/AGENTS.md)）的几何与�
 - **ANALYSIS-07**：直方图由当前上屏图现算，入口在同一瓦片宿主。
 - **ANALYSIS-08**：准星与 cosine 参考点。四端点按内容矩形落准星；letterbox/角标等同面板空白（macOS 在 `PhotoViewer.Mac/Native/MacDiagnosticTile.cs` 与 `MacAnalysisPanel.cs` 的空白命中里清准星、保留 cosine 参考点）。
   - 直方图不显示准星（Windows `SyncCrosshair` 只同步四张诊断瓦片；Android 只对 `Diagnostic` 画准星），四端一致；直方图点按吞掉事件、不改准星。
-- **ANALYSIS-09**：推理提供器 macOS=CoreML、Windows=DirectML、Android=NNAPI、iOS=CPU；编排共享 `AnalysisPresenter`。
+- **ANALYSIS-09**：推理加速提供器 macOS=CoreML、Windows=DirectML、iOS/Android=CPU（加速失败或不支持时统一回退 CPU，保持同一算法与数值语义，详见 `AI-07` 与 `APP-05`）；编排共享 `AnalysisPresenter`。
 - **ANALYSIS-10、ANALYSIS-11**：状态与输入由各端瓦片宿主承担。
 
 ## toolbar
@@ -413,7 +413,7 @@ Web 参考壳（[PhotoViewer.Web](../PhotoViewer.Web/AGENTS.md)）的几何与�
 - **TOOLS-03、TOOLS-04**：EXIF 详情。macOS 为虚拟化 `NSTableView`（`PhotoViewer.Mac/Native/MacExifDetailView.cs`）：标签行自绘文本，点击时才在该文本上放置可选中文本框，行高按列宽缓存；iOS 为原生 `UITableViewController(InsetGrouped)`；Windows 7 列 `Grid`；Android 线性行 4 个内容列。
   - **TOOLS-03@ios**：采用原生 `UITableViewController(InsetGrouped)` 键值行（左列中文名 + 英文名/Tag ID，右列值最多 3 行尾部截断，AutoLayout 自适应行高 + 动态字体，保留系统默认卡片背景与发丝分隔线），多格式切换用原生 `UISegmentedControl`，长按行通过系统 `UIContextMenuConfiguration` 提供「拷贝值 / 拷贝名称 / 拷贝整行」。
   - **TOOLS-03@android**：4 个内容列承载 7 列几何，手机与平板同口径。
-- **TOOLS-05**：DINO 五瓦片。共享 `PhotoViewer/ViewModels/Analysis/DinoDiagnosticPresenter.cs`；五瓦片 3+2，第六格留空，刚体拟合文本以整宽块置于网格下方（四端统一）。
+- **TOOLS-05**：DINO 五瓦片（标准版三瓦片）。共享 `PhotoViewer/ViewModels/Analysis/DinoDiagnosticPresenter.cs`；五瓦片 3+2（第六格留空），锐度与抖动拖影均以统一热力图呈现，结构化模糊分析文本以整宽块置于网格下方（四端统一）。
 - **TOOLS-06**：计算时机。共享 presenter 先读库；离开页面或关闭窗口即取消在途任务（`ToolsViewModel.Deactivate()`，由 macOS `MacToolsWindow`、iOS `iOSToolsPresenter`、Windows `WindowsToolsWindow`、Android `AndroidToolsPresenter` 在离页与关闭时调用）。
 - **TOOLS-07**：星级同步矩阵。共享引擎与视图模型在 `PhotoViewer/Core/Rating/Sync/`（`RatingSyncWorkspaceBuilder` / `RatingSyncPlanner` / `RatingSyncExecutor` / `MinimalXmpSidecarBuilder`）与 `PhotoViewer/ViewModels/Tools/RatingSyncViewModel.cs`。macOS 在 `PhotoViewer.Mac/Native/MacRatingSyncView.cs` 以顶部两行作用域/策略栏、与 `NSTableView.RectForColumn` 像素对齐的横向同步表头、虚拟化 `NSTableView` 及底部执行栏承载，并挂入 `MacToolsUI.swift` 三分类侧栏与系统「工具」菜单；Windows / iOS / Android 待接入。
 - **TOOLS-01@web**：不实现工具窗口。
