@@ -19,6 +19,7 @@ internal sealed class FolderAvailabilityMonitor : IDisposable
     private static readonly ILogger Log = AppLog.For<FolderAvailabilityMonitor>();
 
     private readonly IFolderRef _folder;
+    private readonly IRemoteFolderSession? _remote;
     private readonly StorageProfile _profile;
     private readonly Action _onUnavailable;
     private readonly CancellationTokenSource _probeLifetime = new();
@@ -35,10 +36,12 @@ internal sealed class FolderAvailabilityMonitor : IDisposable
     public FolderAvailabilityMonitor(IFolderRef folder, Action onUnavailable)
     {
         _folder = folder ?? throw new ArgumentNullException(nameof(folder));
+        _remote = folder as IRemoteFolderSession;
         _profile = folder.Profile;
         _onUnavailable = onUnavailable ?? throw new ArgumentNullException(nameof(onUnavailable));
         // 构造期缓存令牌：Dispose 释放令牌源后，在途 CheckAsync 仍能安全读取取消状态而不是触碰已释放的源。
         _probeToken = _probeLifetime.Token;
+        if (_remote != null) _remote.Disconnected += OnRemoteDisconnected;
     }
 
     /// <summary>目录访问令牌：照片对象与打开会话共享，目录判定不可用或文件源释放即取消。</summary>
@@ -123,6 +126,20 @@ internal sealed class FolderAvailabilityMonitor : IDisposable
         }).ConfigureAwait(false);
     }
 
+    private void OnRemoteDisconnected() => _ = HandleRemoteDisconnectedAsync();
+
+    private async Task HandleRemoteDisconnectedAsync()
+    {
+        try
+        {
+            await MarkUnavailableAsync(_probeToken).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            Log.LogWarning(error, "[Folder] 远端会话断线收口失败：");
+        }
+    }
+
     /// <summary>立即取消共享访问令牌：目录判定不可用或文件源释放时调用。</summary>
     public void CancelAccess()
     {
@@ -138,6 +155,7 @@ internal sealed class FolderAvailabilityMonitor : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        if (_remote != null) _remote.Disconnected -= OnRemoteDisconnected;
         _probeLifetime.Cancel();
         _probeLifetime.Dispose();
         _access.Dispose();

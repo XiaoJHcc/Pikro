@@ -12,6 +12,7 @@ public enum StorageError
     ObjectGone,
     ChangedExternally,
     InvalidName,
+    Disconnected,
     IoError,
 }
 
@@ -38,7 +39,7 @@ public sealed class StorageException : IOException
     internal static bool IsAvailabilityFailure(Exception exception) => exception switch
     {
         StorageException storage => storage.Error is StorageError.AccessDenied or StorageError.AccessRevoked
-            or StorageError.ObjectGone or StorageError.IoError,
+            or StorageError.ObjectGone or StorageError.Disconnected or StorageError.IoError,
         EndOfStreamException or PathTooLongException => false,
         IOException or UnauthorizedAccessException => true,
         _ => false,

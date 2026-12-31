@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using PhotoViewer.Core.Diagnostics;
+using PhotoViewer.Core.Design;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -20,6 +21,9 @@ public partial class FolderViewModel
 
     /// <summary>STATE-05：当前已提交目录不可访问；选择新来源成功后才恢复。</summary>
     public bool IsFolderUnavailable => _loadState.IsFolderUnavailable;
+
+    /// <summary>当前已提交目录是否为远端会话目录（断线重连走协议会话恢复，不弹本地选择器）。</summary>
+    public bool IsCurrentFolderRemote => _currentFolder is IRemoteFolderSession;
 
     /// <summary>目录可用性变化（状态落定、依赖面板收口后触发）。</summary>
     public event Action? FolderAvailabilityChanged
@@ -51,7 +55,49 @@ public partial class FolderViewModel
     {
         if (_disposed || !IsFolderUnavailable || _reopeningFolder) return;
         _reopeningFolder = true;
-        try { await OpenFilePickerAsync(pickFolder: true); }
+        try
+        {
+            if (_currentFolder is IRemoteFolderSession remote)
+            {
+                var folder = _currentFolder;
+                bool reconnected;
+                try
+                {
+                    reconnected = await remote.TryReconnectAsync().ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    Log.LogWarning(exception, "[Folder] 远端目录重连失败：{FolderName} —", folder.Name);
+                    await UiDispatcher.InvokeAsync(() =>
+                        _host.ReportOpenFailure(StatusMessages.FolderOpenFailed(folder.Name, exception)))
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                if (!reconnected)
+                {
+                    await UiDispatcher.InvokeAsync(() =>
+                        _host.ReportOpenFailure(StatusMessages.FolderOpenFailed(
+                            folder.Name, Strings.Reason.Disconnected, Strings.Advice.Reconnect)))
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                if (_disposed || !HasSameStorageId(folder, _currentFolder)) return;
+                // 成功重连：走完整目录恢复流程重建 FolderLoadSession、新访问令牌与新文件引用。
+                await UiDispatcher.InvokeAsync(() =>
+                        LoadFolderAsync(folder, preferredFile: null, targetIsExplicit: false))
+                    .Unwrap()
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            await OpenFilePickerAsync(pickFolder: true);
+        }
         finally { _reopeningFolder = false; }
     }
 

@@ -11,6 +11,7 @@ using PhotoViewer.Core.Exif;
 using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Storage;
+using PhotoViewer.Core.Storage.IO;
 
 namespace PhotoViewer.Core.Image;
 
@@ -218,7 +219,38 @@ internal sealed class InflightDecodeCoordinator
         IFileRef file, PixelEncoding encoding, DecodePriority priority, CancellationToken ct)
     {
         var ticket = DecodeContext.CreateTicket(priority);
-        return Task.Run(() => LoadBitmapWithExifRotationAsync(file, encoding, ticket, ct), ct);
+        return DecodeFullWithMaterializationAsync(file, encoding, ticket, ct);
+    }
+
+    private async Task<DecodedImage?> DecodeFullWithMaterializationAsync(
+        IFileRef file, PixelEncoding encoding, DecodeTicket ticket, CancellationToken ct)
+    {
+        IMaterializedFile? lease = null;
+        try
+        {
+            IFileRef decodeFile = file;
+            (lease, decodeFile) = await AcquireDecodeFileAsync(file, ct).ConfigureAwait(false);
+            return await Task.Run(() => LoadBitmapWithExifRotationAsync(decodeFile, encoding, ticket, ct), ct)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            lease?.Dispose();
+        }
+    }
+
+    /// <summary>远端只读源且尚无本地路径时先物化，再交给平台解码器读本地缓存文件。</summary>
+    private static bool RequiresMaterialization(IFileRef file)
+        => file.Profile.Tier == StorageAccessTier.RemoteProtocol && file.TryGetLocalPath() == null;
+
+    private static async Task<(IMaterializedFile? Lease, IFileRef DecodeFile)> AcquireDecodeFileAsync(
+        IFileRef file, CancellationToken ct)
+    {
+        if (!RequiresMaterialization(file)) return (null, file);
+        var lease = await BitmapLoader.GetOrCreateFileMaterializer()
+            .MaterializeAsync(file, ct)
+            .ConfigureAwait(false);
+        return (lease, new MaterializedFileRef(file, lease));
     }
 
     /// <summary>
@@ -279,6 +311,36 @@ internal sealed class InflightDecodeCoordinator
     {
         try
         {
+            if (file.Profile.Tier == StorageAccessTier.RemoteProtocol)
+            {
+                if (file is IPrefetchedMetadataProvider provider
+                    && provider.TryGetPrefetchedMetadata()?.PixelSize is { Width: > 0, Height: > 0 } size)
+                {
+                    return (size.Width, size.Height);
+                }
+
+                // 已完整落地的本地缓存可直接读头；未命中绝不为此触发无线下载。
+                IMaterializedFile? lease = null;
+                try
+                {
+                    lease = BitmapLoader.GetOrCreateFileMaterializer().TryAcquireCompleted(file);
+                    if (lease == null) return null;
+                    var local = new MaterializedFileRef(file, lease);
+                    await using var cachedStream = await local.OpenMetadataReadAsync().ConfigureAwait(false);
+                    var cachedDirectories = ImageMetadataReader.ReadMetadata(cachedStream);
+                    var cachedInfo = ImageOrientationInfo.FromDirectories(
+                        cachedDirectories, HeifLoader.IsHeifFile(file));
+                    if (cachedInfo.SensorWidth <= 0 || cachedInfo.SensorHeight <= 0) return null;
+                    return cachedInfo.SwapsWidthHeight
+                        ? (cachedInfo.SensorHeight, cachedInfo.SensorWidth)
+                        : (cachedInfo.SensorWidth, cachedInfo.SensorHeight);
+                }
+                finally
+                {
+                    lease?.Dispose();
+                }
+            }
+
             await using var stream = await file.OpenReadAsync().ConfigureAwait(false);
             var directories = ImageMetadataReader.ReadMetadata(stream);
             var info = ImageOrientationInfo.FromDirectories(directories, HeifLoader.IsHeifFile(file));
@@ -376,62 +438,75 @@ internal sealed class InflightDecodeCoordinator
         IFileRef file, string filePath, DecodeSizeHint hint, PixelEncoding encoding,
         DecodeTicket ticket, CancellationToken ct, long startEpoch, StorageRevision? startRevision)
     {
-        using var storageTracking = _cache.TrackStorage(filePath);
-        var totalSw = Stopwatch.StartNew();
+        IMaterializedFile? lease = null;
+        try
+        {
+            IFileRef decodeFile = file;
+            (lease, decodeFile) = await AcquireDecodeFileAsync(file, ct).ConfigureAwait(false);
 
-        // 适应区目标按框内 3:2 常规画幅取两种朝向较大者估算；长边上限口径沿用 3:2 横图公式。
-        // 解码完成后 permit.SetActual 精确校正，编码必须取本次目标档的实际字节数。
-        long estimate;
-        if (hint.FitBox.IsValid)
-        {
-            estimate = hint.FitBox.Estimate3By2Pixels() * DecodedImage.BytesPerPixel(encoding);
-        }
-        else
-        {
-            int targetLongEdge = hint.MaxLongEdge;
-            estimate = (long)targetLongEdge * Math.Max(1, targetLongEdge * 2 / 3) * DecodedImage.BytesPerPixel(encoding);
-        }
-        if (!MemoryGovernor.TryAcquire(estimate, ticket.Priority, out var permit))
-            return null;
+            using var storageTracking = _cache.TrackStorage(filePath);
+            var totalSw = Stopwatch.StartNew();
 
-        using (permit)
-        {
-            try
+            // 适应区目标按框内 3:2 常规画幅取两种朝向较大者估算；长边上限口径沿用 3:2 横图公式。
+            // 解码完成后 permit.SetActual 精确校正，编码必须取本次目标档的实际字节数。
+            long estimate;
+            if (hint.FitBox.IsValid)
             {
-                // 预取/后台在容量不足且腾不出比自己更差的条目时直接跳过(不解码、不记错误)
-                if (!await _eviction.EnsureCapacityAsync(estimate, ticket.Priority, filePath).ConfigureAwait(false))
-                    return null;
+                estimate = hint.FitBox.Estimate3By2Pixels() * DecodedImage.BytesPerPixel(encoding);
+            }
+            else
+            {
+                int targetLongEdge = hint.MaxLongEdge;
+                estimate = (long)targetLongEdge * Math.Max(1, targetLongEdge * 2 / 3)
+                    * DecodedImage.BytesPerPixel(encoding);
+            }
+            if (!MemoryGovernor.TryAcquire(estimate, ticket.Priority, out var permit))
+                return null;
 
-                var decodeSw = Stopwatch.StartNew();
-                var image = await Task.Run(() => LoadProxyWithExifRotationAsync(file, hint, encoding, ticket, ct), ct)
-                    .ConfigureAwait(false);
-                decodeSw.Stop();
-                if (image == null) return null;
-
-                permit!.SetActual(image.ByteCount);
-
-                // 旧代际在途产物即使晚到也不得回填缓存/上屏。
-                if (_cache.GetStorageEpoch(filePath) != startEpoch)
+            using (permit)
+            {
+                try
                 {
-                    image.Release();
-                    return null;
-                }
-                var stored = _cache.StoreProxy(
-                    filePath, image, out bool inserted, startEpoch, startRevision, file.Profile.RevisionTimeTolerance);
-                if (_cache.GetStorageEpoch(filePath) != startEpoch) return null;
-                if (!inserted) return stored;
+                    // 预取/后台在容量不足且腾不出比自己更差的条目时直接跳过(不解码、不记错误)
+                    if (!await _eviction.EnsureCapacityAsync(estimate, ticket.Priority, filePath).ConfigureAwait(false))
+                        return null;
 
-                PerfTrace.RecordDecode(file.Name, false, totalSw.Elapsed.TotalMilliseconds,
-                    decodeSw.Elapsed.TotalMilliseconds, image.Width, image.Height);
-                _eviction.ScheduleCleanup();
-                return image;
+                    var decodeSw = Stopwatch.StartNew();
+                    var image = await Task.Run(
+                            () => LoadProxyWithExifRotationAsync(decodeFile, hint, encoding, ticket, ct), ct)
+                        .ConfigureAwait(false);
+                    decodeSw.Stop();
+                    if (image == null) return null;
+
+                    permit!.SetActual(image.ByteCount);
+
+                    // 旧代际在途产物即使晚到也不得回填缓存/上屏。
+                    if (_cache.GetStorageEpoch(filePath) != startEpoch)
+                    {
+                        image.Release();
+                        return null;
+                    }
+                    var stored = _cache.StoreProxy(
+                        filePath, image, out bool inserted, startEpoch, startRevision, file.Profile.RevisionTimeTolerance);
+                    if (_cache.GetStorageEpoch(filePath) != startEpoch) return null;
+                    if (!inserted) return stored;
+
+                    PerfTrace.RecordDecode(file.Name, false, totalSw.Elapsed.TotalMilliseconds,
+                        decodeSw.Elapsed.TotalMilliseconds, image.Width, image.Height);
+                    _eviction.ScheduleCleanup();
+                    return image;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    Log.LogWarning(ex, "Failed to decode proxy ({FileName})", file.Name);
+                    return null;   // 代理失败不抛出,调用方回退 Full
+                }
             }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception ex)
-            {
-                Log.LogWarning(ex, "Failed to decode proxy ({FileName})", file.Name);
-                return null;   // 代理失败不抛出,调用方回退 Full
-            }
+        }
+        finally
+        {
+            lease?.Dispose();
         }
     }
 
@@ -515,69 +590,81 @@ internal sealed class InflightDecodeCoordinator
         IFileRef file, string filePath, PixelEncoding encoding,
         DecodeTicket ticket, CancellationToken ct, long startEpoch, StorageRevision? startRevision)
     {
-        using var storageTracking = _cache.TrackStorage(filePath);
-        var totalSw = Stopwatch.StartNew();
-
-        long estimate = 0;
+        IMaterializedFile? lease = null;
         try
         {
-            estimate = await EstimateDecodedSizeAsync(file, encoding, ct).ConfigureAwait(false);
-        }
-        catch { /* 估算失败按 0(仅记账)走,不阻断解码 */ }
+            using var storageTracking = _cache.TrackStorage(filePath);
+            var totalSw = Stopwatch.StartNew();
 
-        // 解码准入:P0 豁免放行;非 P0 预算不足直接拒绝(不排队)
-        if (!MemoryGovernor.TryAcquire(estimate, ticket.Priority, out var permit))
-            return null;
-
-        using (permit)
-        {
+            long estimate = 0;
             try
             {
-                // 预取/后台在容量不足且腾不出比自己更差的条目时直接跳过(不解码、不记错误)
-                if (!await _eviction.EnsureCapacityAsync(estimate, ticket.Priority, filePath).ConfigureAwait(false))
-                    return null;
+                estimate = await EstimateDecodedSizeAsync(file, encoding, ct).ConfigureAwait(false);
             }
-            catch { /* 容量保障失败不致命，继续尝试加载 */ }
+            catch { /* 估算失败按 0(仅记账)走,不阻断解码 */ }
 
-            try
+            IFileRef decodeFile = file;
+            (lease, decodeFile) = await AcquireDecodeFileAsync(file, ct).ConfigureAwait(false);
+
+            // 解码准入:P0 豁免放行;非 P0 预算不足直接拒绝(不排队)
+            if (!MemoryGovernor.TryAcquire(estimate, ticket.Priority, out var permit))
+                return null;
+
+            using (permit)
             {
-                // 加载图片（解码本体在线程池执行，续体不回 UI 线程）
-                var decodeSw = Stopwatch.StartNew();
-                var image = await Task.Run(() => LoadBitmapWithExifRotationAsync(file, encoding, ticket, ct), ct)
-                    .ConfigureAwait(false);
-                decodeSw.Stop();
-                if (image == null) return null;
-
-                // 按实际(缓冲池分档对齐后)字节复核在途账本
-                permit!.SetActual(image.ByteCount);
-
-                // 旧代际在途产物即使晚到也不得回填缓存/上屏。
-                if (_cache.GetStorageEpoch(filePath) != startEpoch)
+                try
                 {
-                    image.Release();
-                    return null;
+                    // 预取/后台在容量不足且腾不出比自己更差的条目时直接跳过(不解码、不记错误)
+                    if (!await _eviction.EnsureCapacityAsync(estimate, ticket.Priority, filePath).ConfigureAwait(false))
+                        return null;
                 }
-                // 添加到缓存(Full 档;创建者租约归缓存持有)。同键若有并发收尾的旧条目,
-                // 原子替换并归还旧条目的缓存租约,不把旧像素泄漏在缓存之外。
-                if (!_cache.StoreFull(
-                        filePath, image, startEpoch, startRevision, file.Profile.RevisionTimeTolerance))
-                    return null;
-                if (_cache.GetStorageEpoch(filePath) != startEpoch) return null;
+                catch { /* 容量保障失败不致命，继续尝试加载 */ }
 
-                // P0 链路计时埋点:供压力快照与验收门判读
-                PerfTrace.RecordDecode(file.Name, false, totalSw.Elapsed.TotalMilliseconds,
-                    decodeSw.Elapsed.TotalMilliseconds, image.Width, image.Height);
+                try
+                {
+                    // 加载图片（解码本体在线程池执行，续体不回 UI 线程）
+                    var decodeSw = Stopwatch.StartNew();
+                    var image = await Task.Run(
+                            () => LoadBitmapWithExifRotationAsync(decodeFile, encoding, ticket, ct), ct)
+                        .ConfigureAwait(false);
+                    decodeSw.Stop();
+                    if (image == null) return null;
 
-                // 异步清理缓存
-                _eviction.ScheduleCleanup();
+                    // 按实际(缓冲池分档对齐后)字节复核在途账本
+                    permit!.SetActual(image.ByteCount);
 
-                return image;
+                    // 旧代际在途产物即使晚到也不得回填缓存/上屏。
+                    if (_cache.GetStorageEpoch(filePath) != startEpoch)
+                    {
+                        image.Release();
+                        return null;
+                    }
+                    // 添加到缓存(Full 档;创建者租约归缓存持有)。同键若有并发收尾的旧条目,
+                    // 原子替换并归还旧条目的缓存租约,不把旧像素泄漏在缓存之外。
+                    if (!_cache.StoreFull(
+                            filePath, image, startEpoch, startRevision, file.Profile.RevisionTimeTolerance))
+                        return null;
+                    if (_cache.GetStorageEpoch(filePath) != startEpoch) return null;
+
+                    // P0 链路计时埋点:供压力快照与验收门判读
+                    PerfTrace.RecordDecode(file.Name, false, totalSw.Elapsed.TotalMilliseconds,
+                        decodeSw.Elapsed.TotalMilliseconds, image.Width, image.Height);
+
+                    // 异步清理缓存
+                    _eviction.ScheduleCleanup();
+
+                    return image;
+                }
+                catch (Exception ex)
+                {
+                    Log.LogWarning(ex, "Failed to load image ({FileName})", file.Name);
+                    throw;
+                }
             }
-            catch (Exception ex)
-            {
-                Log.LogWarning(ex, "Failed to load image ({FileName})", file.Name);
-                throw;
-            }
+        }
+        finally
+        {
+            lease?.Dispose();
         }
     }
 

@@ -7,6 +7,7 @@ using PhotoViewer.Core.Decoding;
 using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Storage;
+using PhotoViewer.Core.Storage.IO;
 
 namespace PhotoViewer.Core.Image;
 
@@ -122,9 +123,19 @@ public static class PhotoShareJpegExporter
         string targetDir = CreateExportSubdirectory(exportRoot);
         string targetPath = Path.Combine(targetDir, safeName);
 
+        IMaterializedFile? materialized = null;
         try
         {
-            await using var source = await file.OpenReadAsync(cancellationToken).ConfigureAwait(false);
+            IFileRef sourceFile = file;
+            if (file.Profile.Tier == StorageAccessTier.RemoteProtocol && file.TryGetLocalPath() == null)
+            {
+                materialized = await BitmapLoader.GetOrCreateFileMaterializer()
+                    .MaterializeAsync(file, cancellationToken)
+                    .ConfigureAwait(false);
+                sourceFile = new MaterializedFileRef(file, materialized);
+            }
+
+            await using var source = await sourceFile.OpenReadAsync(cancellationToken).ConfigureAwait(false);
             await using var destination = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.Read,
                 bufferSize: 81920, useAsync: true);
             await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
@@ -134,6 +145,10 @@ public static class PhotoShareJpegExporter
         {
             TryDeleteDirectory(targetDir);
             throw;
+        }
+        finally
+        {
+            materialized?.Dispose();
         }
     }
 

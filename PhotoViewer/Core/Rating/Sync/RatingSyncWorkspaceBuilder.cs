@@ -79,17 +79,30 @@ public static class RatingSyncWorkspaceBuilder
                     })
                 .ConfigureAwait(false);
 
+            var photoEntries = new List<(IFileRef File, DirectoryScan Directory)>(scan.Photos.Count);
+            foreach (var directory in scan.Directories)
+            {
+                foreach (var file in directory.Photos)
+                    photoEntries.Add((file, directory));
+            }
+
             var probes = new ConcurrentBag<FileProbe>();
             await Parallel.ForEachAsync(
-                    scan.Photos,
+                    photoEntries,
                     new ParallelOptions
                     {
                         MaxDegreeOfParallelism = parallelism,
                         CancellationToken = cancellationToken,
                     },
-                    async (file, token) =>
+                    async (entry, token) =>
                     {
-                        var probe = await ProbeFileAsync(scan.Scope, file, token).ConfigureAwait(false);
+                        var probe = await ProbeFileAsync(
+                                scan.Scope,
+                                entry.File,
+                                entry.Directory.Folder,
+                                entry.Directory.Sidecars,
+                                token)
+                            .ConfigureAwait(false);
                         probes.Add(probe);
                         int completed = Interlocked.Increment(ref completedFiles);
                         progress?.Report(new RatingSyncScanProgress(completed, totalFiles, scan.Scope.Name));
@@ -272,19 +285,40 @@ public static class RatingSyncWorkspaceBuilder
         var folder = scope.Folder
             ?? throw new InvalidOperationException("目录作用域缺少目录引用");
         var scan = new FolderScan(scope, folder);
-        await foreach (var item in folder.GetItemsAsync(cancellationToken).ConfigureAwait(false))
+
+        var root = new DirectoryScan(folder);
+        var seenFolders = new HashSet<StorageItemId> { folder.StorageId };
+        var subfolders = new List<IFolderRef>();
+        await EnumerateDirectoryAsync(
+                root,
+                folder,
+                subfolders,
+                seenFolders,
+                expandSubdirectories: true,
+                cancellationToken)
+            .ConfigureAwait(false);
+        subfolders.Sort((left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
+
+        scan.Directories.Add(root);
+        foreach (var subfolder in subfolders)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (item is not IFileRef file) continue;
-            if (file.Name.StartsWith('.')) continue;
-            if (scan.Sidecars.Add(file))
-            {
-                scan.SidecarFiles.Add(file);
-                continue;
-            }
+            var directory = new DirectoryScan(subfolder);
+            scan.Directories.Add(directory);
+            await EnumerateDirectoryAsync(
+                    directory,
+                    subfolder,
+                    subfolders: null,
+                    seenFolders,
+                    expandSubdirectories: false,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
 
-            if (!SupportedImageExtensions.Contains(System.IO.Path.GetExtension(file.Name))) continue;
-            scan.Photos.Add(file);
+        foreach (var directory in scan.Directories)
+        {
+            scan.SidecarFiles.AddRange(directory.SidecarFiles);
+            scan.Photos.AddRange(directory.Photos);
         }
 
         scan.Photos.Sort((left, right) =>
@@ -292,9 +326,47 @@ public static class RatingSyncWorkspaceBuilder
         return scan;
     }
 
+    /// <summary>
+    /// 枚举单个目录：照片与 sidecar 归入该目录独立索引；受控一级展开只收集直接非隐藏子目录，
+    /// 子目录各自保留真实父引用，避免跨目录同名 sidecar 误配或原子新建落错目录。
+    /// </summary>
+    private static async Task EnumerateDirectoryAsync(
+        DirectoryScan directory,
+        IFolderRef folder,
+        List<IFolderRef>? subfolders,
+        HashSet<StorageItemId> seenFolders,
+        bool expandSubdirectories,
+        CancellationToken cancellationToken)
+    {
+        await foreach (var item in folder.GetItemsAsync(cancellationToken).ConfigureAwait(false))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (item is IFolderRef child)
+            {
+                if (!expandSubdirectories || child.Name.StartsWith('.')) continue;
+                if (!seenFolders.Add(child.StorageId)) continue;
+                subfolders?.Add(child);
+                continue;
+            }
+
+            if (item is not IFileRef file) continue;
+            if (file.Name.StartsWith('.')) continue;
+            if (directory.Sidecars.Register(file))
+            {
+                directory.SidecarFiles.Add(file);
+                continue;
+            }
+
+            if (!SupportedImageExtensions.Contains(System.IO.Path.GetExtension(file.Name))) continue;
+            directory.Photos.Add(file);
+        }
+    }
+
     private static async Task<FileProbe> ProbeFileAsync(
         RatingSyncScope scope,
         IFileRef file,
+        IFolderRef folder,
+        RatingSidecarIndex sidecarIndex,
         CancellationToken cancellationToken)
     {
         var revision = await TryReadRevisionAsync(file, cancellationToken).ConfigureAwait(false);
@@ -347,7 +419,9 @@ public static class RatingSyncWorkspaceBuilder
             noEmbeddedXmpPacket,
             diagnostic,
             dbMatch,
-            revision);
+            revision,
+            folder,
+            sidecarIndex);
     }
 
     /// <summary>
@@ -660,7 +734,7 @@ public static class RatingSyncWorkspaceBuilder
                         column.Kind,
                         Exists: true,
                         File: probe.File,
-                        Folder: scan.Scope.Folder,
+                        Folder: probe.Folder ?? scan.Scope.Folder,
                         PreferredSidecarStem: probe.Stem,
                         Snapshot: probe.Embedded,
                         HasCanonicalXmpPacket: probe.HasCanonicalXmpPacket,
@@ -672,7 +746,9 @@ public static class RatingSyncWorkspaceBuilder
 
                 string sidecarColumnId = SidecarColumnId(group.Key);
                 if (!columnsById.TryGetValue(sidecarColumnId, out var sidecarColumn)) continue;
-                var sidecarCandidates = scan.Sidecars.FindAll(first.File.Name);
+                var sidecarFolder = first.Folder ?? scan.Scope.Folder;
+                var sidecarCandidates = first.SidecarIndex?.FindAll(first.File.Name)
+                    ?? Array.Empty<IFileRef>();
                 if (sidecarCandidates.Count > 1)
                 {
                     // 同一主文件名存在多个无法唯一归属的 sidecar（如 .xmp 与 .XMP）：
@@ -683,7 +759,7 @@ public static class RatingSyncWorkspaceBuilder
                         RatingSyncColumnKind.SidecarXmp,
                         Exists: true,
                         File: null,
-                        Folder: scan.Scope.Folder,
+                        Folder: sidecarFolder,
                         PreferredSidecarStem: first.Stem,
                         Snapshot: new XmpRatingSnapshot(
                             XmpRatingState.Conflict,
@@ -721,7 +797,7 @@ public static class RatingSyncWorkspaceBuilder
                     RatingSyncColumnKind.SidecarXmp,
                     Exists: sidecarFile != null,
                     File: sidecarFile,
-                    Folder: scan.Scope.Folder,
+                    Folder: sidecarFolder,
                     PreferredSidecarStem: first.Stem,
                     Snapshot: sidecarSnapshot,
                     HasCanonicalXmpPacket: sidecarFile != null,
@@ -829,7 +905,9 @@ public static class RatingSyncWorkspaceBuilder
         bool NoEmbeddedXmpPacket,
         string? Diagnostic,
         PhotoIdentityMatch DbMatch,
-        StorageRevision? Revision = null);
+        StorageRevision? Revision = null,
+        IFolderRef? Folder = null,
+        RatingSidecarIndex? SidecarIndex = null);
 
     private readonly record struct SidecarScanResult(XmpRatingSnapshot Snapshot, StorageRevision? Revision);
 
@@ -1004,12 +1082,26 @@ public static class RatingSyncWorkspaceBuilder
 
         public IFolderRef Folder { get; }
 
-        public RatingSidecarIndex Sidecars { get; } = new();
+        public List<DirectoryScan> Directories { get; } = [];
 
         public List<IFileRef> SidecarFiles { get; } = [];
 
         public List<IFileRef> Photos { get; } = [];
 
         public List<FileProbe> Probes { get; } = [];
+    }
+
+    /// <summary>一个目录（作用域根目录或受控一级子目录）及其独立的同目录 sidecar 索引。</summary>
+    private sealed class DirectoryScan
+    {
+        public DirectoryScan(IFolderRef folder) => Folder = folder;
+
+        public IFolderRef Folder { get; }
+
+        public RatingSidecarIndex Sidecars { get; } = new();
+
+        public List<IFileRef> SidecarFiles { get; } = [];
+
+        public List<IFileRef> Photos { get; } = [];
     }
 }

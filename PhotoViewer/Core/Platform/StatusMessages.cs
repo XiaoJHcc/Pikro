@@ -147,6 +147,7 @@ public static class StatusMessages
             {
                 StorageError.AccessRevoked => Strings.Advice.Reselect,
                 StorageError.ChangedExternally => Strings.Advice.Retry,
+                StorageError.Disconnected => Strings.Advice.Reconnect,
                 _ => null,
             };
             return (exception.Message, explicitAdvice);
@@ -162,6 +163,7 @@ public static class StatusMessages
             StorageError.ObjectGone => (Strings.Reason.ObjectGone, null),
             StorageError.ChangedExternally => (Strings.Reason.ChangedExternally, Strings.Advice.Retry),
             StorageError.InvalidName => (Strings.Reason.InvalidName, null),
+            StorageError.Disconnected => (Strings.Reason.Disconnected, Strings.Advice.Reconnect),
             _ => (Strings.Reason.IoError, null),
         };
     }

@@ -57,8 +57,10 @@ public sealed class MaterializedFile : IMaterializedFile
 public sealed class MaterializedFileCache : IFileMaterializer, IDisposable
 {
     private const int CopyBufferSize = 81920;
+    internal static readonly TimeSpan StagingStaleAge = TimeSpan.FromHours(1);
 
     private readonly string _directory;
+    private readonly string _stagingDirectory;
     private readonly long _capacityBytes;
     private readonly object _gate = new();
     private readonly Dictionary<string, MaterializedEntry> _entries = new(StringComparer.Ordinal);
@@ -73,10 +75,59 @@ public sealed class MaterializedFileCache : IFileMaterializer, IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(cacheDirectory);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacityBytes);
         _directory = Path.GetFullPath(cacheDirectory);
+        _stagingDirectory = Path.Combine(_directory, ".staging");
         _capacityBytes = capacityBytes;
         Directory.CreateDirectory(_directory);
         RestoreDirectoryEntries();
+        lock (_gate)
+        {
+            CleanupStagingLocked();
+        }
         TrimLocked();
+    }
+
+    /// <summary>
+    /// 零网络下载查询已完整落地的本地缓存租约：只按目录枚举快照中的内容键（StorageId + Size + Revision）
+    /// 同步核对完整文件，命中递增租约并返回，未命中直接返回 null，绝不启动下载或远端属性查询。
+    /// </summary>
+    public IMaterializedFile? TryAcquireCompleted(IFileRef file)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        var properties = file.TryGetEnumeratedBasicProperties();
+        if (properties is { Exists: false }) return null;
+        lock (_gate)
+        {
+            if (_disposed) return null;
+            if (properties is { Exists: true })
+            {
+                var key = CreateKey(file.StorageId, properties.Size, properties.Revision);
+                if (TryGetOrRestoreCompleted(key, file.Name, properties.Size, out var entry))
+                {
+                    entry.LastAccessTicks = DateTime.UtcNow.Ticks;
+                    entry.Leases++;
+                    return new MaterializedFile(this, entry);
+                }
+
+                return null;
+            }
+
+            // 没有同步属性快照的引用（例如本地或自定义替身）：仅按同一 StorageId 已落地的完整条目
+            // 命中，不触碰网络也不启动下载；文件缺失或长度变化时不冒充命中。
+            var prefix = file.StorageId.Value + "\u001f";
+            MaterializedEntry? match = null;
+            foreach (var candidate in _byKey.Values)
+            {
+                if (!candidate.Key.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                if (!File.Exists(candidate.Path)) continue;
+                if (new FileInfo(candidate.Path).Length != candidate.Size) continue;
+                if (match is null || candidate.LastAccessTicks > match.LastAccessTicks) match = candidate;
+            }
+
+            if (match is null) return null;
+            match.LastAccessTicks = DateTime.UtcNow.Ticks;
+            match.Leases++;
+            return new MaterializedFile(this, match);
+        }
     }
 
     public async Task<IMaterializedFile> MaterializeAsync(
@@ -256,57 +307,60 @@ public sealed class MaterializedFileCache : IFileMaterializer, IDisposable
     private async Task RunDownloadAsync(string key, IFileRef file, ulong? expectedSize, Download download)
     {
         string? tempPath = null;
+        string? stagingWorkspace = null;
         var completed = false;
         try
         {
             var finalPath = Path.Combine(_directory, FileNameFor(file.Name, key));
-            tempPath = finalPath + ".partial";
             long size;
-            await using (var source = await file.OpenReadAsync(download.Cancellation.Token).ConfigureAwait(false))
+            IFileRef downloadSource = file;
+            while (downloadSource is IFileRefWrapper wrapper) downloadSource = wrapper.InnerFile;
+            if (downloadSource is IMaterializeDownloadProvider provider)
             {
-                var partialLength = File.Exists(tempPath) ? new FileInfo(tempPath).Length : 0;
-                if (expectedSize is { } expected && partialLength > (long)expected) partialLength = 0;
-                var resume = partialLength > 0 && source.CanSeek;
-                if (resume) source.Position = partialLength;
-
-                await using (var destination = new FileStream(tempPath, new FileStreamOptions
-                {
-                    Mode = resume ? FileMode.Append : FileMode.Create,
-                    Access = FileAccess.Write,
-                    Share = FileShare.None,
-                    BufferSize = CopyBufferSize,
-                    Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
-                }))
-                {
-                    await source.CopyToAsync(destination, CopyBufferSize, download.Cancellation.Token).ConfigureAwait(false);
-                    await destination.FlushAsync(download.Cancellation.Token).ConfigureAwait(false);
-                    size = destination.Length;
-                }
-            }
-
-            if (expectedSize is { } expectedLength && size != (long)expectedLength)
-                throw new IOException($"落地长度 {size} 与源属性 {expectedLength} 不一致");
-
-            download.Cancellation.Token.ThrowIfCancellationRequested();
-            if (File.Exists(finalPath) && new FileInfo(finalPath).Length != size)
-            {
-                try { File.Delete(finalPath); } catch (IOException) { }
-            }
-
-            if (File.Exists(finalPath))
-            {
-                TryDelete(tempPath);
+                stagingWorkspace = Path.Combine(_stagingDirectory, HashForKey(key));
+                Directory.CreateDirectory(stagingWorkspace);
+                var stagedPath = Path.Combine(stagingWorkspace, FileNameFor(file.Name, key));
+                await provider.DownloadToFileAsync(stagedPath, stagingWorkspace, download.Cancellation.Token)
+                    .ConfigureAwait(false);
+                download.Cancellation.Token.ThrowIfCancellationRequested();
+                if (!File.Exists(stagedPath))
+                    throw new IOException("远端物化下载完成但暂存文件不存在");
+                size = new FileInfo(stagedPath).Length;
+                if (expectedSize is { } expectedLength && size != (long)expectedLength)
+                    throw new IOException($"落地长度 {size} 与源属性 {expectedLength} 不一致");
+                PublishStagedFile(stagedPath, finalPath, size);
             }
             else
             {
-                try
+                tempPath = finalPath + ".partial";
+                await using (var source = await file.OpenReadAsync(download.Cancellation.Token).ConfigureAwait(false))
                 {
-                    File.Move(tempPath, finalPath);
+                    var partialLength = File.Exists(tempPath) ? new FileInfo(tempPath).Length : 0;
+                    if (expectedSize is { } expected && partialLength > (long)expected) partialLength = 0;
+                    var resume = partialLength > 0 && source.CanSeek;
+                    if (resume) source.Position = partialLength;
+
+                    await using (var destination = new FileStream(tempPath, new FileStreamOptions
+                    {
+                        Mode = resume ? FileMode.Append : FileMode.Create,
+                        Access = FileAccess.Write,
+                        Share = FileShare.None,
+                        BufferSize = CopyBufferSize,
+                        Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
+                    }))
+                    {
+                        await source.CopyToAsync(destination, CopyBufferSize, download.Cancellation.Token)
+                            .ConfigureAwait(false);
+                        await destination.FlushAsync(download.Cancellation.Token).ConfigureAwait(false);
+                        size = destination.Length;
+                    }
                 }
-                catch (IOException) when (File.Exists(finalPath) && new FileInfo(finalPath).Length == size)
-                {
-                    TryDelete(tempPath);
-                }
+
+                if (expectedSize is { } expectedLength && size != (long)expectedLength)
+                    throw new IOException($"落地长度 {size} 与源属性 {expectedLength} 不一致");
+
+                download.Cancellation.Token.ThrowIfCancellationRequested();
+                PublishStagedFile(tempPath, finalPath, size);
             }
 
             lock (_gate)
@@ -326,6 +380,7 @@ public sealed class MaterializedFileCache : IFileMaterializer, IDisposable
             }
 
             completed = true;
+            if (stagingWorkspace != null) TryDeleteDirectory(stagingWorkspace);
             download.Completion.TrySetResult(finalPath);
         }
         catch (OperationCanceledException exception) when (download.Cancellation.IsCancellationRequested)
@@ -338,7 +393,7 @@ public sealed class MaterializedFileCache : IFileMaterializer, IDisposable
         }
         finally
         {
-            if (completed) TryDelete(tempPath);
+            if (completed && tempPath != null) TryDelete(tempPath);
             lock (_gate)
             {
                 if (_downloads.TryGetValue(key, out var current) && ReferenceEquals(current, download))
@@ -349,6 +404,7 @@ public sealed class MaterializedFileCache : IFileMaterializer, IDisposable
 
     private void TrimLocked()
     {
+        CleanupStagingLocked();
         while (_totalSize > _capacityBytes)
         {
             MaterializedEntry? victim = null;
@@ -362,6 +418,95 @@ public sealed class MaterializedFileCache : IFileMaterializer, IDisposable
             if (victim is null) return;
             RemoveEntry(victim);
             TryDelete(victim.Path);
+        }
+    }
+
+    /// <summary>
+    /// 清理无在途下载的过期或超额暂存工作区：取消/换卡留下的半成品不会无限膨胀，
+    /// 仍在下载中的内容键工作区与断点 journal 保持不动。
+    /// </summary>
+    private void CleanupStagingLocked()
+    {
+        if (!Directory.Exists(_stagingDirectory)) return;
+
+        var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in _downloads.Keys) active.Add(HashForKey(key));
+
+        var cutoff = DateTime.UtcNow - StagingStaleAge;
+        long total = 0;
+        var retained = new List<(string Path, DateTime LastWrite, long Size)>();
+        foreach (var directory in Directory.EnumerateDirectories(_stagingDirectory))
+        {
+            var name = Path.GetFileName(directory);
+            if (active.Contains(name)) continue;
+            try
+            {
+                var lastWrite = Directory.GetLastWriteTimeUtc(directory);
+                long size = 0;
+                foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        var info = new FileInfo(file);
+                        size += info.Length;
+                        if (info.LastWriteTimeUtc > lastWrite) lastWrite = info.LastWriteTimeUtc;
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                    }
+                }
+
+                if (lastWrite < cutoff)
+                {
+                    TryDeleteDirectory(directory);
+                    continue;
+                }
+
+                retained.Add((directory, lastWrite, size));
+                total += size;
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
+        if (total <= _capacityBytes) return;
+        retained.Sort(static (left, right) => left.LastWrite.CompareTo(right.LastWrite));
+        foreach (var item in retained)
+        {
+            if (total <= _capacityBytes) break;
+            TryDeleteDirectory(item.Path);
+            total -= item.Size;
+        }
+    }
+
+    /// <summary>校验完整后的暂存文件发布为最终缓存文件：目标已有等长完整文件时只清理暂存副本。</summary>
+    private static void PublishStagedFile(string stagedPath, string finalPath, long size)
+    {
+        if (File.Exists(finalPath) && new FileInfo(finalPath).Length != size)
+        {
+            try { File.Delete(finalPath); } catch (IOException) { }
+        }
+
+        if (File.Exists(finalPath))
+        {
+            TryDelete(stagedPath);
+            return;
+        }
+
+        try
+        {
+            File.Move(stagedPath, finalPath);
+        }
+        catch (IOException) when (File.Exists(finalPath) && new FileInfo(finalPath).Length == size)
+        {
+            TryDelete(stagedPath);
         }
     }
 
@@ -380,7 +525,7 @@ public sealed class MaterializedFileCache : IFileMaterializer, IDisposable
 
     private static string FileNameFor(string name, string key)
     {
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+        var hash = HashForKey(key);
         var extension = Path.GetExtension(name);
         if (extension.Length is > 2 and <= 16)
         {
@@ -400,6 +545,9 @@ public sealed class MaterializedFileCache : IFileMaterializer, IDisposable
         return hash;
     }
 
+    private static string HashForKey(string key)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+
     private static void TryDelete(string? path)
     {
         if (path is null) return;
@@ -410,6 +558,21 @@ public sealed class MaterializedFileCache : IFileMaterializer, IDisposable
         catch (IOException)
         {
             // 回收失败留给下次启动或容量压力再处理，不影响已完成的读取。
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void TryDeleteDirectory(string? path)
+    {
+        if (path is null) return;
+        try
+        {
+            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        }
+        catch (IOException)
+        {
         }
         catch (UnauthorizedAccessException)
         {

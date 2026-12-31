@@ -129,6 +129,8 @@ public static partial class Strings
         public static string Reselect => StringCatalog.Get("advice.reselect");
         /// <summary>advice.retry (COPY-03)：建议重试</summary>
         public static string Retry => StringCatalog.Get("advice.retry");
+        /// <summary>advice.reconnect (STATE-05)：建议重新连接设备</summary>
+        public static string Reconnect => StringCatalog.Get("advice.reconnect");
         /// <summary>advice.noFilesModified (COPY-03)：现状补充：未修改任何文件</summary>
         public static string NoFilesModified => StringCatalog.Get("advice.noFilesModified");
         /// <summary>advice.changesReverted (COPY-03)：现状补充：已恢复本次修改</summary>
@@ -161,6 +163,8 @@ public static partial class Strings
         public static string AccessOrWriteDenied => StringCatalog.Get("reason.accessOrWriteDenied");
         /// <summary>reason.accessRevoked (STATE-03)：访问授权已失效</summary>
         public static string AccessRevoked => StringCatalog.Get("reason.accessRevoked");
+        /// <summary>reason.disconnected (STATE-03)：与设备的连接已断开</summary>
+        public static string Disconnected => StringCatalog.Get("reason.disconnected");
         /// <summary>reason.notFound (STATE-03)：文件或文件夹不存在，或路径不可用</summary>
         public static string NotFound => StringCatalog.Get("reason.notFound");
         /// <summary>reason.fileNotFound (STATE-03)：文件不存在</summary>
@@ -1243,6 +1247,7 @@ internal static class GeneratedStringTables
                 ["advice.originalFileSaved"] = "原文件已保存",
                 ["advice.partialRatingInconsistent"] = "部分来源星级可能不一致",
                 ["advice.partialRatingInconsistentCheck"] = "部分文件未能恢复，相关文件星级可能不一致，请检查后再试",
+                ["advice.reconnect"] = "请重新连接",
                 ["advice.reselect"] = "请重新选择",
                 ["advice.retry"] = "请重试",
                 ["analysis.greenFrame.helpClear"] = "按Enter或空格清除绿框，Esc也可清除",
@@ -1446,6 +1451,7 @@ internal static class GeneratedStringTables
                 ["reason.databaseMissingPhotoInfo"] = "缺少拍摄时间等可识别信息，无法匹配星级数据库",
                 ["reason.databaseNoResult"] = "写入星级数据库未返回结果",
                 ["reason.decodeFailed"] = "无法解码该图片",
+                ["reason.disconnected"] = "与设备的连接已断开",
                 ["reason.embeddedXmpParseFailed"] = "内嵌XMP无法解析（{detail}）",
                 ["reason.embeddedXmpReadFailed"] = "读取内嵌XMP失败（{detail}）",
                 ["reason.fileChangedExternally"] = "{name}在操作期间被其他程序修改",
@@ -1792,6 +1798,7 @@ internal static class GeneratedStringTables
                 ["advice.originalFileSaved"] = "the original file was preserved",
                 ["advice.partialRatingInconsistent"] = "ratings may differ between sources",
                 ["advice.partialRatingInconsistentCheck"] = "some files could not be restored and their ratings may differ; check them and try again",
+                ["advice.reconnect"] = "reconnect",
                 ["advice.reselect"] = "choose another",
                 ["advice.retry"] = "try again",
                 ["analysis.greenFrame.helpClear"] = "Press Enter, Space, or Esc to clear the green frame",
@@ -1995,6 +2002,7 @@ internal static class GeneratedStringTables
                 ["reason.databaseMissingPhotoInfo"] = "capture time or other identifying information is missing, so the rating database cannot be matched",
                 ["reason.databaseNoResult"] = "the rating database write returned no result",
                 ["reason.decodeFailed"] = "unable to decode this image",
+                ["reason.disconnected"] = "the connection to the device was lost",
                 ["reason.embeddedXmpParseFailed"] = "unable to parse embedded XMP ({detail})",
                 ["reason.embeddedXmpReadFailed"] = "failed to read embedded XMP ({detail})",
                 ["reason.fileChangedExternally"] = "{name} was modified by another app",

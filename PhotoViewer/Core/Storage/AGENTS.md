@@ -15,7 +15,7 @@
 
 ## 代码文件索引
 
-### B0：`PhotoViewer.Core.Storage`（纯契约，11 文件）
+### B0：`PhotoViewer.Core.Storage`（纯契约，12 文件）
 
 | 文件 | 核心类型 | 职责 |
 |---|---|---|
@@ -27,11 +27,12 @@
 | [StorageAccessSession.cs](StorageAccessSession.cs) | `IStorageAccessSession`、`IStorageAccessSessionFactory` | 打开会话权限租约契约，随会话释放附加项访问权。 |
 | [StorageWriteSession.cs](StorageWriteSession.cs) | `StorageAccessMode`、`IStorageRandomAccessSession` | 定长随机读写、调整长度与刷盘会话契约。 |
 | [FileMaterializer.cs](FileMaterializer.cs) | `IFileMaterializer`、`IMaterializedFile` | 远端只读文件本地落地与防回收租约契约。 |
+| [RemoteStorageExtensions.cs](RemoteStorageExtensions.cs) | `IRemoteFolderSession`、`ILogicalPhotoGroupProvider` | 远端目录会话断线重连与逻辑照片分组键可选契约。 |
 | [PrefetchedMetadata.cs](PrefetchedMetadata.cs) | `PhotoPixelSize`、`PrefetchedRating`、`PrefetchedPhotoMetadata`、`IPrefetchedMetadataProvider` | 枚举阶段已知元数据与协议星级纯值载体（不依赖 Exif 评分模型）。 |
 | [EmbeddedThumbnail.cs](EmbeddedThumbnail.cs) | `EmbeddedThumbnailTier`、`IEmbeddedThumbnailProvider` | 协议源列表图/顶替预览图直出缩略流可选能力。 |
 | [FilePickerService.cs](FilePickerService.cs) | `FilePickFilter`、`IFilePickerService`、`FilePicker` | 文件/目录选择器契约与启动期注入门面（`PreferFolderPicker`）。 |
 
-### B1：`PhotoViewer.Core.Storage.IO`（本地实现与 I/O 流，8 文件）
+### B1：`PhotoViewer.Core.Storage.IO`（本地实现与 I/O 流，9 文件）
 
 | 文件 | 核心类型 | 职责 |
 |---|---|---|
@@ -43,6 +44,7 @@
 | [IO/BufferedHeaderStream.cs](IO/BufferedHeaderStream.cs) | `BufferedHeaderStream` | 只读可 Seek 头部预读包装：首读 192 KB 窗口、后续 128 KB 块回退。 |
 | [IO/StorageMetadataStream.cs](IO/StorageMetadataStream.cs) | `StorageMetadataStream` | 元数据打开门面：按 `Profile.PreferBufferedHeaderRead` 自动包装预读流。 |
 | [IO/MaterializedFileCache.cs](IO/MaterializedFileCache.cs) | `MaterializedFileCache`、`MaterializedFile` | `IFileMaterializer` 本地缓存实现：内容键去重、断点续传、原子落地与 LRU 租约回收。 |
+| [IO/MaterializedFileRef.cs](IO/MaterializedFileRef.cs) | `MaterializedFileRef` | 已物化本地缓存文件的只读引用包装：透传身份与画像、本地读流、屏蔽预取元数据与内嵌缩略图能力。 |
 
 ## 本模块硬约束
 

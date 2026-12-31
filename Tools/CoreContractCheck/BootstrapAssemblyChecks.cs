@@ -1044,6 +1044,8 @@ internal static class BootstrapAssemblyChecks
     {
         public Task<IMaterializedFile> MaterializeAsync(IFileRef file, CancellationToken cancellationToken = default)
             => throw new NotSupportedException();
+
+        public IMaterializedFile? TryAcquireCompleted(IFileRef file) => null;
     }
 
     private sealed class MarkerCameraConnectionManager : ICameraConnectionManager

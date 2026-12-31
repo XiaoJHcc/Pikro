@@ -133,6 +133,17 @@ public sealed class PhotoGroup
     public bool EnableRatingDatabase =>
         FeatureExposurePolicy.IsRatingDatabaseAvailable && _ratingPolicy.EnableRatingDatabase;
 
+    /// <summary>
+    /// 协议只读源分组（相机无线协议源）：组内全部文件为远端协议源，或任一文件带协议评分来源。
+    /// 普通本地只读卷不属于该组，仍受全局星级数据库开关控制。
+    /// </summary>
+    public bool IsProtocolSourceGroup => Files.Count > 0
+        && (Files.All(file => file.File.Profile.Tier == StorageAccessTier.RemoteProtocol)
+            || Files.Any(file => file.RatingSources.Any(source => source.Source == XmpRatingSource.Protocol)));
+
+    /// <summary>统一有效星级数据库策略：协议源隐式启用，其余沿用全局开关与功能开放门控。</summary>
+    public bool EffectiveEnableRatingDatabase => IsProtocolSourceGroup || EnableRatingDatabase;
+
     /// <summary>当前生效的数据库写入方式；数据库关闭时保留但不生效。</summary>
     public RatingDbWriteMode RatingDatabaseWriteMode => _ratingPolicy.RatingDatabaseWriteMode;
 
@@ -155,7 +166,7 @@ public sealed class PhotoGroup
     {
         get
         {
-            if (!EnableRatingDatabase) return null;
+            if (!EffectiveEnableRatingDatabase) return null;
             if (Representative.DatabaseRating is { } representativeRating) return representativeRating;
             foreach (var file in Files)
             {
@@ -197,7 +208,7 @@ public sealed class PhotoGroup
     {
         get
         {
-            if (!EnableRatingDatabase) return Representative.EmbeddedRatingSnapshot;
+            if (!EffectiveEnableRatingDatabase) return Representative.EmbeddedRatingSnapshot;
             if (IsReadOnlySourceGroup || RatingDatabaseWriteMode == RatingDbWriteMode.DatabaseOnly)
                 return DatabaseRatingSnapshot ?? Representative.EmbeddedRatingSnapshot;
             return Representative.EmbeddedRatingSnapshot;
@@ -223,7 +234,7 @@ public sealed class PhotoGroup
             }
 
             IReadOnlyList<RatingSourceState> comparison = sources;
-            if (EnableRatingDatabase && IsReadOnlySourceGroup)
+            if (EffectiveEnableRatingDatabase && IsReadOnlySourceGroup)
             {
                 comparison = sources
                     .Where(source => source.Source != XmpRatingSource.Database)
@@ -354,7 +365,11 @@ public sealed class PhotoGroupMap
             {
                 var matched = matchedFiles[i];
                 var stem = Path.GetFileNameWithoutExtension(matched.File.Name);
-                if (byName.TryGetValue(stem, out var entryIndex))
+                string groupKey = matched.File.File is ILogicalPhotoGroupProvider groupProvider
+                    && groupProvider.TryGetLogicalPhotoGroupKey() is { Length: > 0 } logicalKey
+                    ? "\0logical:" + logicalKey
+                    : stem;
+                if (byName.TryGetValue(groupKey, out var entryIndex))
                 {
                     var entry = entries[entryIndex];
                     if (entry.Members is null)
@@ -374,7 +389,7 @@ public sealed class PhotoGroupMap
                 }
                 else
                 {
-                    byName.Add(stem, entries.Count);
+                    byName.Add(groupKey, entries.Count);
                     entries.Add(new GroupEntry
                     {
                         First = matched.File,

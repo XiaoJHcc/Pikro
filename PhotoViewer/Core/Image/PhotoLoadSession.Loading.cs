@@ -1,8 +1,14 @@
 using Microsoft.Extensions.Logging;
 using PhotoViewer.Core.Diagnostics;
 using System;
+using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using MetadataExtractor;
+using MetadataExtractor.Formats.Exif;
+using MetadataExtractor.Formats.Jpeg;
+using PhotoViewer.Core.Color;
 using PhotoViewer.Core.Decoding;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Imaging;
@@ -23,6 +29,33 @@ public sealed partial class PhotoLoadSession
     /// <param name="generation">发起时的代际。</param>
     /// <param name="cancellationToken">本代际的取消令牌。</param>
     private async Task LoadQuickPreviewAsync(IQuickPreviewDecoder decoder, IFileRef file, int generation, CancellationToken cancellationToken)
+        => await LoadQuickPreviewCoreAsync(
+            file,
+            generation,
+            cancellationToken,
+            token => decoder.DecodeQuickPreviewAsync(file, token)).ConfigureAwait(false);
+
+    /// <summary>STATE-01 远端协议 Screennail 顶替：与本地顶替共用交付、增强、代际与撤下状态机。</summary>
+    private async Task LoadRemoteQuickPreviewAsync(
+        IFileRef file,
+        IEmbeddedThumbnailProvider provider,
+        int generation,
+        CancellationToken cancellationToken)
+        => await LoadQuickPreviewCoreAsync(
+            file,
+            generation,
+            cancellationToken,
+            token => DecodeRemoteQuickPreviewAsync(file, provider, token)).ConfigureAwait(false);
+
+    /// <summary>
+    /// 顶替预览公共交付核心：像素解码完成后在后台按需算好增强，再在 UI 线程原子提交；
+    /// 代际、storageEpoch、真图抢先到达、真图失败撤下与租约释放口径全部复用同一路径。
+    /// </summary>
+    private async Task LoadQuickPreviewCoreAsync(
+        IFileRef file,
+        int generation,
+        CancellationToken cancellationToken,
+        Func<CancellationToken, Task<DecodedImage?>> decodeAsync)
     {
         long storageEpoch = BitmapLoader.GetStorageEpoch(file.StorageId.Value);
         StorageRevision? shownRevision = ResolveEnumeratedRevision(file);
@@ -31,7 +64,7 @@ public sealed partial class PhotoLoadSession
         bool enhanceFailed = false;
         try
         {
-            image = await decoder.DecodeQuickPreviewAsync(file, cancellationToken).ConfigureAwait(false);
+            image = await decodeAsync(cancellationToken).ConfigureAwait(false);
             if (image == null) return;
             if (!cancellationToken.IsCancellationRequested && Volatile.Read(ref _enhanceRequested)
                 && !HasCachedEnhancementFor(image))
@@ -74,6 +107,107 @@ public sealed partial class PhotoLoadSession
         {
             image?.Release();
             ReleaseEnhancedResult(precomputedEnhanced);
+        }
+    }
+
+    /// <summary>
+    /// 解码远端 Screennail JPEG：保留未旋转像素与流内 EXIF 方向，经 ColorEngine 转为
+    /// (RgbaF16, LinearSrgb) / (Rgba8, DisplayP3)（未注入策略时 Bgra32/Srgb）合规展示编码，
+    /// 源尺寸优先取预取 PixelSize，并纳入 MemoryGovernor 准入记账。
+    /// </summary>
+    private static async Task<DecodedImage?> DecodeRemoteQuickPreviewAsync(
+        IFileRef file,
+        IEmbeddedThumbnailProvider provider,
+        CancellationToken cancellationToken)
+    {
+        await using var stream = await provider
+            .OpenThumbnailStreamAsync(EmbeddedThumbnailTier.QuickPreview, cancellationToken)
+            .ConfigureAwait(false);
+        if (stream == null) return null;
+
+        using var buffer = new MemoryStream();
+        await stream.CopyToAsync(buffer, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        buffer.Position = 0;
+
+        int orientation = 1;
+        int estimatedWidth = 0;
+        int estimatedHeight = 0;
+        try
+        {
+            var directories = ImageMetadataReader.ReadMetadata(buffer);
+            var ifd0 = directories.OfType<ExifIfd0Directory>().FirstOrDefault();
+            if (ifd0 != null
+                && ifd0.TryGetInt32(ExifDirectoryBase.TagOrientation, out var orientationValue)
+                && orientationValue is >= 1 and <= 8)
+            {
+                orientation = orientationValue;
+            }
+
+            var jpeg = directories.OfType<JpegDirectory>().FirstOrDefault();
+            if (jpeg != null)
+            {
+                estimatedWidth = jpeg.TryGetInt32(JpegDirectory.TagImageWidth, out var width) ? width : 0;
+                estimatedHeight = jpeg.TryGetInt32(JpegDirectory.TagImageHeight, out var height) ? height : 0;
+            }
+        }
+        catch
+        {
+            orientation = 1;
+        }
+
+        long estimate = estimatedWidth > 0 && estimatedHeight > 0
+            ? (long)estimatedWidth * estimatedHeight * 8
+            : 2048L * 1536L * 8;
+        if (!MemoryGovernor.TryAcquire(estimate, DecodePriority.P0_Current, out var permit))
+            return null;
+
+        using (permit)
+        {
+            buffer.Position = 0;
+            var raw = SkiaImageCodec.Decode(buffer);
+            if (raw == null) return null;
+            try
+            {
+                int sourceWidth = raw.Width;
+                int sourceHeight = raw.Height;
+                if (file is IPrefetchedMetadataProvider prefetchedProvider
+                    && prefetchedProvider.TryGetPrefetchedMetadata()?.PixelSize
+                        is { Width: > 0, Height: > 0 } pixelSize)
+                {
+                    sourceWidth = pixelSize.Width;
+                    sourceHeight = pixelSize.Height;
+                }
+
+                var encoding = BitmapLoader.QuickPreviewEncoding;
+                DecodedImage? converted;
+                if (encoding == PixelEncoding.RgbaF16)
+                {
+                    converted = ColorEngine.ToScRgb16(raw, sourceWidth, sourceHeight, orientation);
+                }
+                else
+                {
+                    var colorSpace = encoding == PixelEncoding.Rgba8
+                        ? ImageColorSpace.DisplayP3
+                        : ImageColorSpace.Srgb;
+                    converted = ColorEngine.ToDisplayEncoding(
+                        raw,
+                        encoding,
+                        colorSpace,
+                        cancellationToken: cancellationToken,
+                        sourceWidth: sourceWidth,
+                        sourceHeight: sourceHeight,
+                        orientation: orientation);
+                }
+
+                if (converted != null)
+                    permit!.SetActual(raw.ByteCount + converted.ByteCount);
+                return converted;
+            }
+            finally
+            {
+                raw.Release();
+            }
         }
     }
 

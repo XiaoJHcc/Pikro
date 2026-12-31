@@ -9,6 +9,7 @@ using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Platform;
 using PhotoViewer.Core.Storage;
+using PhotoViewer.Core.Storage.IO;
 
 namespace PhotoViewer.Core.Image;
 
@@ -30,12 +31,17 @@ public static class BitmapLoader
 
     private static IPresentationImageDecoder? _presentationDecoder;
     private static IPresentationEncodingPolicy? _encodingPolicy;
+    private static IFileMaterializer? _fileMaterializer;
+    private static readonly object FileMaterializerGate = new();
 
     /// <summary>当前注入的展示解码器；未注入为 null（装配快照与自检查询口径）。</summary>
     internal static IPresentationImageDecoder? PresentationDecoderOrNull => _presentationDecoder;
 
     /// <summary>当前注入的展示编码策略；未注入为 null（装配快照与自检查询口径）。</summary>
     internal static IPresentationEncodingPolicy? EncodingPolicyOrNull => _encodingPolicy;
+
+    /// <summary>当前注入的远端文件物化缓存；未注入为 null（装配快照与自检查询口径）。</summary>
+    internal static IFileMaterializer? FileMaterializerOrNull => _fileMaterializer;
 
     private static readonly BitmapCacheStore Store = new();
     private static readonly BitmapEvictionPolicy Eviction = new(Store);
@@ -150,6 +156,41 @@ public static class BitmapLoader
         _encodingPolicy = policy;
         ThumbnailService.InitializeMissingPreviewDecoder(decoder);
     }
+
+    /// <summary>启动期注入远端文件物化缓存；单真源归本门面持有，禁止在冻结后替换。</summary>
+    /// <param name="materializer">物化缓存实现。</param>
+    public static void InitializeFileMaterializer(IFileMaterializer materializer)
+    {
+        ArgumentNullException.ThrowIfNull(materializer);
+        if (!PlatformFreezeGate.GuardReplace("FileMaterializer", _fileMaterializer, materializer))
+        {
+            return;
+        }
+
+        lock (FileMaterializerGate) _fileMaterializer = materializer;
+    }
+
+    /// <summary>
+    /// 取当前物化缓存：未显式注入时按应用缓存目录懒初始化默认实现（不覆盖已注入实例）。
+    /// </summary>
+    internal static IFileMaterializer GetOrCreateFileMaterializer()
+    {
+        if (_fileMaterializer is { } existing) return existing;
+        lock (FileMaterializerGate)
+        {
+            if (_fileMaterializer is { } created) return created;
+            var materializer = new MaterializedFileCache(
+                Path.Combine(AppDataRoot.CacheDirectory, "materialized"));
+            _fileMaterializer = materializer;
+            return materializer;
+        }
+    }
+
+    /// <summary>
+    /// 顶替预览的目标展示编码：按 Proxy 档与当前压力协商；未注入展示编码策略时默认 Bgra32。
+    /// </summary>
+    internal static PixelEncoding QuickPreviewEncoding
+        => _encodingPolicy == null ? PixelEncoding.Bgra32 : Decode.EncodingFor(ImageSizeClass.Proxy);
 
     /// <summary>
     /// 注入的展示解码器若支持低分辨率顶替预览（STATE-01）则返回该能力，否则为 null。

@@ -19,8 +19,10 @@ public sealed class RatingSyncViewModel : ViewModelBase, IDisposable
     private readonly object _scanGate = new();
     private readonly object _executeGate = new();
     private readonly List<IFolderRef> _folders = [];
+    private readonly Dictionary<StorageItemId, IStorageAccessSession> _folderLeases = new();
     private CancellationTokenSource? _scanCts;
     private CancellationTokenSource? _executeCts;
+    private Task? _activeExecutionTask;
     private bool _initialized;
     private bool _disposed;
 
@@ -196,11 +198,7 @@ public sealed class RatingSyncViewModel : ViewModelBase, IDisposable
 
         if (_host.CurrentFolder is { } currentFolder)
         {
-            lock (_folderGate)
-            {
-                if (!_folders.Any(folder => folder.StorageId == currentFolder.StorageId))
-                    _folders.Add(currentFolder);
-            }
+            lock (_folderGate) AddFolderLocked(currentFolder);
         }
 
         await RefreshAsync();
@@ -236,11 +234,28 @@ public sealed class RatingSyncViewModel : ViewModelBase, IDisposable
         bool added;
         lock (_folderGate)
         {
-            added = !_folders.Any(existing => existing.StorageId == folder.StorageId);
-            if (added) _folders.Add(folder);
+            added = AddFolderLocked(folder);
         }
 
         if (added) await RefreshAsync();
+    }
+
+    /// <summary>调用方须持有 <c>_folderGate</c>：追加目录并为其取得独立存储访问租约。</summary>
+    private bool AddFolderLocked(IFolderRef folder)
+    {
+        if (_folders.Any(existing => existing.StorageId == folder.StorageId)) return false;
+        _folders.Add(folder);
+        IStorageAccessSession? lease = null;
+        try
+        {
+            lease = _host.AcquireStorageAccess(folder);
+        }
+        catch (StorageException exception) when (exception.Error == StorageError.Unsupported)
+        {
+        }
+
+        if (lease != null) _folderLeases[folder.StorageId] = lease;
+        return true;
     }
 
     /// <summary>移除一个目录作用域并重扫；未知或不可移除的作用域静默忽略。</summary>
@@ -249,13 +264,41 @@ public sealed class RatingSyncViewModel : ViewModelBase, IDisposable
         if (_disposed || string.IsNullOrEmpty(scopeId)) return;
 
         bool removed;
+        IStorageAccessSession? lease = null;
         lock (_folderGate)
         {
-            removed = _folders.RemoveAll(
-                folder => string.Equals(folder.StorageId.Value, scopeId, StringComparison.Ordinal)) > 0;
+            var existing = _folders.FirstOrDefault(
+                folder => string.Equals(folder.StorageId.Value, scopeId, StringComparison.Ordinal));
+            removed = existing != null;
+            if (existing != null)
+            {
+                _folders.Remove(existing);
+                _folderLeases.Remove(existing.StorageId, out lease);
+            }
         }
 
         if (removed) await RefreshAsync();
+        if (lease != null) await DisposeLeaseAfterExecutionAsync(lease).ConfigureAwait(false);
+    }
+
+    /// <summary>目录对应租约在写入执行完成后释放，避免物理写入区间失去安全作用域权限。</summary>
+    private async Task DisposeLeaseAfterExecutionAsync(IStorageAccessSession lease)
+    {
+        Task? activeExecution;
+        lock (_executeGate) activeExecution = _activeExecutionTask;
+        if (activeExecution != null && !activeExecution.IsCompleted)
+        {
+            try
+            {
+                await activeExecution.ConfigureAwait(false);
+            }
+            catch
+            {
+                // 写入失败不影响租约释放。
+            }
+        }
+
+        lease.Dispose();
     }
 
     /// <summary>取消在途扫描后后台重建工作区；不取消正在执行的写入。</summary>
@@ -381,12 +424,15 @@ public sealed class RatingSyncViewModel : ViewModelBase, IDisposable
         if (plan is null) return;
 
         CancellationTokenSource cts;
+        TaskCompletionSource executionCompletion;
         lock (_executeGate)
         {
             _executeCts?.Cancel();
             _executeCts?.Dispose();
             cts = new CancellationTokenSource();
             _executeCts = cts;
+            executionCompletion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _activeExecutionTask = executionCompletion.Task;
         }
 
         var token = cts.Token;
@@ -447,12 +493,24 @@ public sealed class RatingSyncViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            await UiDispatcher.InvokeAsync(() =>
+            try
             {
-                if (!ReferenceEquals(_executeCts, cts)) return;
-                IsExecuting = false;
-                PublishStateChanged();
-            });
+                await UiDispatcher.InvokeAsync(() =>
+                {
+                    if (!ReferenceEquals(_executeCts, cts)) return;
+                    IsExecuting = false;
+                    PublishStateChanged();
+                });
+            }
+            finally
+            {
+                lock (_executeGate)
+                {
+                    if (ReferenceEquals(_activeExecutionTask, executionCompletion.Task))
+                        _activeExecutionTask = null;
+                }
+                executionCompletion.TrySetResult();
+            }
         }
     }
 
@@ -484,6 +542,31 @@ public sealed class RatingSyncViewModel : ViewModelBase, IDisposable
             _executeCts?.Cancel();
             _executeCts?.Dispose();
             _executeCts = null;
+        }
+
+        List<IStorageAccessSession> leases;
+        lock (_folderGate)
+        {
+            leases = _folderLeases.Values.ToList();
+            _folderLeases.Clear();
+        }
+
+        Task? activeExecution;
+        lock (_executeGate) activeExecution = _activeExecutionTask;
+        if (activeExecution is null || activeExecution.IsCompleted)
+        {
+            foreach (var lease in leases) lease.Dispose();
+        }
+        else
+        {
+            _ = activeExecution.ContinueWith(
+                _ =>
+                {
+                    foreach (var lease in leases) lease.Dispose();
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
 
         StateChanged = null;

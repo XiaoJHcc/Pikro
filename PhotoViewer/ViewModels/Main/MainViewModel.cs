@@ -320,6 +320,7 @@ public class MainViewModel : ViewModelBase, IDisposable,
         FileVM.ThumbnailList.Dispose();
         FolderVM.Dispose();
         RatingSources.Dispose();
+        Tools.Dispose();
         Settings.Dispose();
     }
     
@@ -606,6 +607,18 @@ public class MainViewModel : ViewModelBase, IDisposable,
 
     Task IToolsHost.RefreshAfterRatingSyncAsync(RatingSyncExecutionResult result)
         => RatingCoordinator.RefreshAfterRatingSyncAsync(result);
+
+    IStorageAccessSession? IToolsHost.AcquireStorageAccess(IStorageItemRef item)
+    {
+        try
+        {
+            return AppBootstrap.StorageAccessSessionFactory?.Create(item);
+        }
+        catch (StorageException exception) when (exception.Error == StorageError.Unsupported)
+        {
+            return null;
+        }
+    }
 
     void IFolderHost.ReportOpenFailure(string message) => ReportOpenFailure(message);
 

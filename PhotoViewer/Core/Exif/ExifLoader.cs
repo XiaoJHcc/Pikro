@@ -145,6 +145,179 @@ public static class ExifLoader
     }
 
     /// <summary>
+    /// 已物化后的完整 EXIF 补全：从本地落地缓存文件解析光圈/快门/ISO/焦距/镜头/全部元数据与 Sony 对焦点，
+    /// 增量合并到 <paramref name="existing"/>；保留既有 Protocol 评分来源与协议身份，
+    /// 身份只按 <see cref="PhotoIdentityProbe.Enrich"/> 补空列，绝不把 Protocol 来源覆盖为 Embedded。
+    /// </summary>
+    public static async Task<ExifData?> EnrichFromMaterializedAsync(
+        IFileRef original,
+        IFileRef materializedLocal,
+        ExifData? existing,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(original);
+        ArgumentNullException.ThrowIfNull(materializedLocal);
+        var target = existing ?? CreateMaterializedEnrichBase(original);
+        try
+        {
+            await using var stream = await materializedLocal.OpenMetadataReadAsync(cancellationToken)
+                .ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            var directories = ImageMetadataReader.ReadMetadata(stream);
+
+            var parsed = new ExifData { FilePath = original.StorageId.Value };
+            var exifSubIfd = FindShootingExifSubIfd(directories);
+            var exifIfd0 = directories.OfType<ExifIfd0Directory>().FirstOrDefault();
+            if (exifSubIfd != null) PopulateFromExifSubIfd(exifSubIfd, parsed);
+            if (exifIfd0 != null) PopulateFromIfd0(exifIfd0, parsed);
+
+            var fileTypeDir = directories.OfType<FileTypeDirectory>().FirstOrDefault();
+            if (fileTypeDir != null)
+            {
+                parsed.FileTypeName = fileTypeDir.GetDescription(FileTypeDirectory.TagDetectedFileTypeName);
+                parsed.MimeType = fileTypeDir.GetDescription(FileTypeDirectory.TagDetectedFileMimeType);
+            }
+
+            parsed.AllMetadata = ExifMetadataGrouper.ExtractAll(directories);
+            var sonyMakernote = directories.OfType<SonyType1MakernoteDirectory>().FirstOrDefault();
+            if (sonyMakernote != null)
+            {
+                parsed.SonyFocusPosition = SonyMakernoteParser.ParseFocusPosition(sonyMakernote);
+                parsed.SonyFocusFrameSize = SonyMakernoteParser.ParseFocusFrameSize(sonyMakernote);
+            }
+
+            PhotoIdentityProbe parsedIdentity;
+            try
+            {
+                parsedIdentity = BuildIdentityProbe(original.Name, exifSubIfd, exifIfd0);
+            }
+            catch
+            {
+                parsedIdentity = new PhotoIdentityProbe(
+                    captureWallTime: parsed.DateTimeOriginal,
+                    originalStem: PhotoIdentityProbe.StemFromFileName(original.Name));
+            }
+
+            return MergeMaterializedExif(target, parsed, parsedIdentity, original);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.LogWarning(ex, "Failed to enrich EXIF from materialized file ({FilePath})", original.StorageId.Value);
+            return existing;
+        }
+    }
+
+    /// <summary>为尚无既有 EXIF 的调用方准备仅含协议枚举事实的基底，评分来源保持 Protocol。</summary>
+    private static ExifData CreateMaterializedEnrichBase(IFileRef original)
+    {
+        var data = new ExifData { FilePath = original.StorageId.Value };
+        if (TryBuildPrefetchedSummary(original) is not { } summary) return data;
+
+        data.Identity = summary.Identity;
+        data.DateTimeOriginal = summary.CaptureDate;
+        data.EmbeddedRating = summary.Embedded;
+        data.RatingState = summary.Embedded.State;
+        data.Rating = summary.Embedded.ValueOrNull;
+        data.RatingSources = summary.Sources.ToList();
+        if (original is IPrefetchedMetadataProvider provider
+            && provider.TryGetPrefetchedMetadata() is { } metadata)
+        {
+            data.SubSecTimeOriginal = metadata.CaptureSubSec;
+            data.CameraMake = metadata.CameraMake;
+            data.CameraModel = metadata.CameraModel;
+            data.BodySerialNumber = metadata.CameraSerial;
+            data.OffsetTimeOriginal = PhotoIdentityText.FormatUtcOffset(metadata.CaptureTzOffset);
+            if (metadata.PixelSize is { } size)
+            {
+                data.ImageWidth = size.Width;
+                data.ImageHeight = size.Height;
+            }
+        }
+
+        return data;
+    }
+
+    /// <summary>把本地缓存文件解析结果增量合并到既有 EXIF，只补空列并保留 Protocol 评分与协议身份。</summary>
+    private static ExifData MergeMaterializedExif(
+        ExifData target,
+        ExifData parsed,
+        PhotoIdentityProbe parsedIdentity,
+        IFileRef original)
+    {
+        if (string.IsNullOrEmpty(target.FilePath)) target.FilePath = original.StorageId.Value;
+
+        target.Aperture ??= parsed.Aperture;
+        target.ExposureTime ??= parsed.ExposureTime;
+        target.Iso ??= parsed.Iso;
+        target.FocalLength ??= parsed.FocalLength;
+        target.EquivFocalLength ??= parsed.EquivFocalLength;
+        target.CameraMake = PreferText(target.CameraMake, parsed.CameraMake);
+        target.CameraModel = PreferText(target.CameraModel, parsed.CameraModel);
+        target.DateTimeOriginal ??= parsed.DateTimeOriginal;
+        target.LensModel = PreferText(target.LensModel, parsed.LensModel);
+        target.ImageWidth ??= parsed.ImageWidth;
+        target.ImageHeight ??= parsed.ImageHeight;
+        if (target.Orientation is null && parsed.Orientation is not null)
+        {
+            target.Orientation = parsed.Orientation;
+            target.OrientationValue = parsed.OrientationValue;
+        }
+
+        target.ExposureBias ??= parsed.ExposureBias;
+        target.WhiteBalance = PreferText(target.WhiteBalance, parsed.WhiteBalance);
+        target.Flash = PreferText(target.Flash, parsed.Flash);
+        target.ExposureProgram = PreferText(target.ExposureProgram, parsed.ExposureProgram);
+        target.MeteringMode = PreferText(target.MeteringMode, parsed.MeteringMode);
+        target.ColorSpace = PreferText(target.ColorSpace, parsed.ColorSpace);
+        target.MaxAperture ??= parsed.MaxAperture;
+        target.LensSpecification = PreferText(target.LensSpecification, parsed.LensSpecification);
+        target.ExposureMode = PreferText(target.ExposureMode, parsed.ExposureMode);
+        target.WhiteBalanceMode = PreferText(target.WhiteBalanceMode, parsed.WhiteBalanceMode);
+        target.SceneCaptureType = PreferText(target.SceneCaptureType, parsed.SceneCaptureType);
+        target.Contrast = PreferText(target.Contrast, parsed.Contrast);
+        target.Saturation = PreferText(target.Saturation, parsed.Saturation);
+        target.Sharpness = PreferText(target.Sharpness, parsed.Sharpness);
+        target.DigitalZoomRatio ??= parsed.DigitalZoomRatio;
+        target.FileSource = PreferText(target.FileSource, parsed.FileSource);
+        target.SceneType = PreferText(target.SceneType, parsed.SceneType);
+        target.ExifVersion = PreferText(target.ExifVersion, parsed.ExifVersion);
+        target.BrightnessValue ??= parsed.BrightnessValue;
+        target.CompressedBitsPerPixel ??= parsed.CompressedBitsPerPixel;
+        target.Software = PreferText(target.Software, parsed.Software);
+        target.SensitivityType = PreferText(target.SensitivityType, parsed.SensitivityType);
+        target.TimeZone = PreferText(target.TimeZone, parsed.TimeZone);
+        target.SubSecTimeOriginal = PreferText(target.SubSecTimeOriginal, parsed.SubSecTimeOriginal);
+        target.BodySerialNumber = PreferText(target.BodySerialNumber, parsed.BodySerialNumber);
+        target.ImageUniqueId = PreferText(target.ImageUniqueId, parsed.ImageUniqueId);
+        target.OffsetTimeOriginal = PreferText(target.OffsetTimeOriginal, parsed.OffsetTimeOriginal);
+        target.FileTypeName = PreferText(target.FileTypeName, parsed.FileTypeName);
+        target.MimeType = PreferText(target.MimeType, parsed.MimeType);
+        target.SonyFocusPosition ??= parsed.SonyFocusPosition;
+        target.SonyFocusFrameSize ??= parsed.SonyFocusFrameSize;
+
+        if (target.AllMetadata.Count == 0 && parsed.AllMetadata.Count > 0)
+            target.AllMetadata = parsed.AllMetadata;
+
+        // 身份只补空列：既有协议身份（含 UMID/协议拍摄事实）为 stored，本地解析结果仅补缺失列。
+        var storedIdentity = target.Identity
+            ?? TryBuildPrefetchedSummary(original)?.Identity;
+        target.Identity = storedIdentity is not null
+            ? PhotoIdentityProbe.Enrich(storedIdentity, parsedIdentity)
+            : parsedIdentity;
+
+        // 评分来源与协议身份原样保留：只接受既有快照（或由调用方经协议基底提供的 Protocol 来源），
+        // 绝不用本地文件内嵌 XMP 覆盖为 Embedded 来源。
+        return target;
+    }
+
+    private static string? PreferText(string? existing, string? incoming)
+        => string.IsNullOrEmpty(existing) ? incoming : existing;
+
+    /// <summary>
     /// 读取一个文件的全部评分来源（内嵌 + 已存在的 sidecar），不解析其余 EXIF。
     /// </summary>
     public static Task<(XmpRatingSnapshot Embedded, IReadOnlyList<RatingSourceState> Sources)> LoadRatingSourcesAsync(
@@ -512,6 +685,17 @@ public static class ExifLoader
     {
         try
         {
+            if (!file.Profile.AllowFullScanMetadata)
+            {
+                if (file is IPrefetchedMetadataProvider provider
+                    && provider.TryGetPrefetchedMetadata()?.PixelSize is { Width: > 0, Height: > 0 } size)
+                {
+                    return (size.Width, size.Height);
+                }
+
+                return null;
+            }
+
             await using var stream = await file.OpenMetadataReadAsync();
             var directories = ImageMetadataReader.ReadMetadata(stream);
 

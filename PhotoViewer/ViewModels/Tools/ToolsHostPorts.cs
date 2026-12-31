@@ -25,4 +25,7 @@ public interface IToolsHost
 
     /// <summary>星级同步执行后刷新主屏受影响组（RSYNC-05）。</summary>
     Task RefreshAfterRatingSyncAsync(RatingSyncExecutionResult result);
+
+    /// <summary>为工具页目录作用域申请独立安全存储访问租约；不支持的存储返回 null。</summary>
+    IStorageAccessSession? AcquireStorageAccess(IStorageItemRef item);
 }

@@ -4,6 +4,11 @@ namespace PhotoViewer.Core.Storage;
 public interface IFileMaterializer
 {
     Task<IMaterializedFile> MaterializeAsync(IFileRef file, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 零网络下载查询已完整落地的本地缓存租约：命中才返回租约，未命中返回 null，绝不启动下载。
+    /// </summary>
+    IMaterializedFile? TryAcquireCompleted(IFileRef file);
 }
 
 /// <summary>
@@ -19,4 +24,15 @@ public interface IMaterializedFile : IDisposable
     Stream OpenRead();
 
     Task<Stream> OpenReadAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>
+/// 可选能力：由远端只读文件声明专用下载实现，物化缓存为其准备隔离暂存工作区与恢复目录。
+/// </summary>
+public interface IMaterializeDownloadProvider
+{
+    Task DownloadToFileAsync(
+        string stagingFilePath,
+        string resumeWorkspaceDirectory,
+        CancellationToken cancellationToken = default);
 }

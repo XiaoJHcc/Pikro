@@ -420,8 +420,7 @@ public static class RatingSyncExecutor
                 case RatingSyncCellActionKind.CreateSidecar:
                 case RatingSyncCellActionKind.CreateSidecarFallback:
                 {
-                    var scope = ResolveScope(plan, item.Column.ScopeId);
-                    var folder = scope.Folder
+                    var folder = ResolveTargetFolder(plan, item)
                         ?? throw new StorageException(StorageError.ObjectGone, Strings.Reason.FolderNotFound);
                     if (folder.Capabilities.AtomicCreate != StorageCapability.Supported)
                         throw new StorageException(StorageError.Unsupported, Strings.Sync.DetailNoCreateSidecarInDir);
@@ -852,7 +851,7 @@ public static class RatingSyncExecutor
             }
         }
 
-        return (files.ToArray(), ResolveScope(plan, item.Column.ScopeId).Folder?.StorageId.Value);
+        return (files.ToArray(), ResolveTargetFolder(plan, item)?.StorageId.Value);
     }
 
     private static async Task<FailureTruth> CollectFailureTruthAsync(
@@ -948,8 +947,14 @@ public static class RatingSyncExecutor
         return new FailureTruth(
             after,
             affected.ToArray(),
-            ResolveScope(plan, item.Column.ScopeId).Folder?.StorageId.Value);
+            ResolveTargetFolder(plan, item)?.StorageId.Value);
     }
+
+    /// <summary>写入目标目录：优先取该行对应作用域单元格记录的直接父目录，缺失时回退作用域根目录。</summary>
+    private static IFolderRef? ResolveTargetFolder(RatingSyncPlan plan, ExecutableItem item)
+        => FindSidecarCell(item.Row, item.Column.ScopeId)?.Folder
+            ?? FindCell(item.Row, item.Column.Id)?.Folder
+            ?? ResolveScope(plan, item.Column.ScopeId).Folder;
 
     private static async Task<XmpRatingSnapshot> ReadActualTruthAsync(
         IFileRef file,

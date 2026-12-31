@@ -320,10 +320,18 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
         lock (_revisionGate) _requestStorageEpoch = requestStorageEpoch;
         // 真解码先发：顶替预览只补空窗，不占真解码的队位，也不拖慢它。
         _ = LoadAsync(file, _requestGeneration, hint, cancellationToken, initial: true);
-        // STATE-01 低分辨率顶替：平台展示解码器实现 IQuickPreviewDecoder 且该格式可顶替时才上屏预览，
-        // 未实现的平台与引入前完全一致（黑屏加载）。
-        if (BitmapLoader.QuickPreviewDecoder is { } quickPreview && quickPreview.HasQuickPreview(file))
+        // STATE-01 低分辨率顶替：远端协议 Screennail 与本地 RAW 顶替互斥且远端优先；
+        // 未实现任何顶替能力的平台与引入前完全一致（黑屏加载）。
+        if (file.Profile.Tier == StorageAccessTier.RemoteProtocol
+            && file is IEmbeddedThumbnailProvider remoteThumbnails)
+        {
+            _ = LoadRemoteQuickPreviewAsync(file, remoteThumbnails, _requestGeneration, cancellationToken);
+        }
+        else if (file.Profile.Tier != StorageAccessTier.RemoteProtocol
+            && BitmapLoader.QuickPreviewDecoder is { } quickPreview && quickPreview.HasQuickPreview(file))
+        {
             _ = LoadQuickPreviewAsync(quickPreview, file, _requestGeneration, cancellationToken);
+        }
         // STATE-01：延迟暴露加载态，快速翻页在门槛内完成时不显示提示。
         _ = ShowLoadingAfterDelayAsync(_requestGeneration, cancellationToken);
     }
@@ -368,8 +376,10 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
     }
 
     /// <summary>重载包装引用：隐藏旧目录枚举属性快照，迫使缓存入库读取当前实际修订。</summary>
-    private sealed class RevisionFreshFileRef(IFileRef inner) : IFileRef
+    private sealed class RevisionFreshFileRef(IFileRef inner)
+        : IFileRef, IFileRefWrapper, IPrefetchedMetadataProvider, IEmbeddedThumbnailProvider, ILogicalPhotoGroupProvider
     {
+        public IFileRef InnerFile => inner;
         public string Name => inner.Name;
         public Uri Path => inner.Path;
         public StorageItemId StorageId => inner.StorageId;
@@ -393,6 +403,19 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
             => inner.AtomicWriteAsync(writeAsync, expectedRevision, cancellationToken);
         public Task DeleteAsync(CancellationToken cancellationToken = default)
             => inner.DeleteAsync(cancellationToken);
+
+        public PrefetchedPhotoMetadata? TryGetPrefetchedMetadata()
+            => (inner as IPrefetchedMetadataProvider)?.TryGetPrefetchedMetadata();
+
+        public Task<Stream?> OpenThumbnailStreamAsync(
+            EmbeddedThumbnailTier tier,
+            CancellationToken cancellationToken = default)
+            => inner is IEmbeddedThumbnailProvider provider
+                ? provider.OpenThumbnailStreamAsync(tier, cancellationToken)
+                : Task.FromResult<Stream?>(null);
+
+        public string? TryGetLogicalPhotoGroupKey()
+            => (inner as ILogicalPhotoGroupProvider)?.TryGetLogicalPhotoGroupKey();
     }
 
     private static StorageRevision? ResolveEnumeratedRevision(IFileRef file)

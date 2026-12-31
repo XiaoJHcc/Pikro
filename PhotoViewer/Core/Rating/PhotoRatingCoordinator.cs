@@ -44,8 +44,8 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
         get { lock (_groupGatesLock) return _groupGates.Count; }
     }
     private readonly object _databaseRatingGate = new();
-    private readonly HashSet<StorageItemId> _databaseRatingQueried = new();
-    private readonly Dictionary<StorageItemId, Task<bool>> _databaseRatingInFlight = new();
+    private readonly HashSet<(StorageItemId Id, ImageFile Instance)> _databaseRatingQueried = new();
+    private readonly Dictionary<(StorageItemId Id, ImageFile Instance), Task<bool>> _databaseRatingInFlight = new();
     private CancellationTokenSource? _databaseRatingBackfillCts;
     private long _databaseRatingGeneration;
     private bool _databaseRatingEnabled;
@@ -74,6 +74,18 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
     public bool IsDatabaseRatingAvailable
         => (FeatureExposurePolicy.IsRatingDatabaseAvailable || ForceDatabaseRatingAvailableForTest)
             && _settings.DatabaseEnabled;
+
+    /// <summary>统一有效星级数据库策略（文件级）：协议只读源隐式启用，其余走全局开关与功能开放门控。</summary>
+    public bool IsDatabaseRatingAvailableFor(ImageFile file)
+        => IsProtocolSourceFile(file) || IsDatabaseRatingAvailable;
+
+    /// <summary>统一有效星级数据库策略（组级）：协议源分组隐式启用，普通本地组沿用全局策略。</summary>
+    public bool IsDatabaseRatingAvailableFor(PhotoGroup group)
+        => group.IsProtocolSourceGroup || IsDatabaseRatingAvailable;
+
+    private static bool IsProtocolSourceFile(ImageFile file)
+        => file.File.Profile.Tier == StorageAccessTier.RemoteProtocol
+            || file.RatingSources.Any(source => source.Source == XmpRatingSource.Protocol);
 
     internal bool ForceDatabaseRatingAvailableForTest { get; set; }
 
@@ -193,7 +205,7 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
             LastRatingWriteOutcome = null;
 
             // 仅写数据库，或组内文件来源全部只读：绝不触碰磁盘原文件。
-            if (IsDatabaseRatingAvailable &&
+            if (IsDatabaseRatingAvailableFor(group) &&
                 (_settings.DatabaseWriteMode == RatingDatabaseWriteMode.DatabaseOnly ||
                  group.IsReadOnlySourceGroup))
             {
@@ -272,10 +284,10 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
                     }
                 }
 
-                var databaseSynced = !IsDatabaseRatingAvailable;
+                var databaseSynced = !IsDatabaseRatingAvailableFor(group);
                 XmpRatingSnapshot? databaseSnapshot = null;
                 string? databaseReason = null;
-                if (IsDatabaseRatingAvailable)
+                if (IsDatabaseRatingAvailableFor(group))
                 {
                     try
                     {
@@ -303,10 +315,10 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
                     sequence,
                     result.VerifiedSources!,
                     databaseSnapshot,
-                    IsDatabaseRatingAvailable && databaseSynced).ConfigureAwait(false);
+                    IsDatabaseRatingAvailableFor(group) && databaseSynced).ConfigureAwait(false);
                 _ = SyncRatingToDatabaseAsync(group, writeGate, sequence, rating);
 
-                if (IsDatabaseRatingAvailable && !databaseSynced)
+                if (IsDatabaseRatingAvailableFor(group) && !databaseSynced)
                 {
                     await RaiseRatingNoticeAsync(
                         StatusMessages.RatingDatabaseSyncFailed(group.Representative.Name, databaseReason))
@@ -370,7 +382,7 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
 
             // 文件格式不支持或无 canonical XMP 包：回退为仅写入星级数据库。
             var failureReason = result.FailureReason;
-            if (IsDatabaseRatingAvailable && result.IsUnsupportedOnlyFailure)
+            if (IsDatabaseRatingAvailableFor(group) && result.IsUnsupportedOnlyFailure)
             {
                 if (IsGroupSuperseded(writeGate, sequence))
                 {
@@ -585,7 +597,8 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
             {
                 lock (_databaseRatingGate)
                 {
-                    foreach (var member in group.Files) _databaseRatingQueried.Add(member.File.StorageId);
+                    foreach (var member in group.Files)
+                        _databaseRatingQueried.Add((member.File.StorageId, member));
                 }
             }
 
@@ -638,7 +651,8 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
             if (!published) return;
             lock (_databaseRatingGate)
             {
-                foreach (var member in group.Files) _databaseRatingQueried.Add(member.File.StorageId);
+                foreach (var member in group.Files)
+                    _databaseRatingQueried.Add((member.File.StorageId, member));
             }
 
             foreach (var file in group.Files) file.NotifyRatingSourcesChanged();
@@ -666,7 +680,8 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
         bool currentFolderSidecarCreated = result.CreatedSidecarCount > 0
             && _sources.CurrentFolder is { } currentFolder
             && result.AffectedFolderIds.Contains(currentFolder.StorageId.Value, StringComparer.Ordinal);
-        bool databaseModified = result.DatabaseModified && IsDatabaseRatingAvailable;
+        bool databaseModified = result.DatabaseModified
+            && (IsDatabaseRatingAvailable || allFiles.Any(IsDatabaseRatingAvailableFor));
 
         var groups = new List<PhotoGroup>();
         var groupIds = new HashSet<string>(StringComparer.Ordinal);
@@ -682,9 +697,10 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
                 var group = ResolveGroup(file);
                 if (groupIds.Add(group.Id)) groups.Add(group);
 
-                if (IsDatabaseRatingAvailable) databaseFiles.Add(file);
+                if (IsDatabaseRatingAvailableFor(file)) databaseFiles.Add(file);
             }
-            else if (databaseModified && file.Identity is { HasValidCaptureIdentity: true })
+            else if (databaseModified && IsDatabaseRatingAvailableFor(file)
+                && file.Identity is { HasValidCaptureIdentity: true })
             {
                 databaseFiles.Add(file);
             }
@@ -698,7 +714,7 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
             foreach (var member in group.Files)
             {
                 if (reloadIds.Add(member.File.StorageId)) reloadFiles.Add(member);
-                if (IsDatabaseRatingAvailable && databaseIds.Add(member.File.StorageId))
+                if (IsDatabaseRatingAvailableFor(member) && databaseIds.Add(member.File.StorageId))
                     databaseFiles.Add(member);
             }
         }
@@ -732,12 +748,16 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
             }
         }
 
-        if (databaseFiles.Count > 0 && IsDatabaseRatingAvailable)
+        if (databaseFiles.Count > 0)
         {
             long generation;
             lock (_databaseRatingGate)
             {
-                foreach (var file in databaseFiles) _databaseRatingQueried.Remove(file.File.StorageId);
+                foreach (var file in databaseFiles)
+                {
+                    _databaseRatingQueried.RemoveWhere(entry =>
+                        entry.Id == file.File.StorageId && ReferenceEquals(entry.Instance, file));
+                }
                 generation = _databaseRatingGeneration;
             }
 
@@ -797,6 +817,8 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
         {
             StopDatabaseRatingBackfill();
             _ = ClearDatabaseRatingsAsync();
+            if (_groups.Files.Any(IsDatabaseRatingAvailableFor))
+                StartDatabaseRatingBackfill(_groups.Files);
             return;
         }
 
@@ -812,8 +834,22 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
     /// <summary>文件列表替换后重排数据库来源补齐（后发请求取代在途请求）。</summary>
     public void OnFileListChanged()
     {
-        if (!IsDatabaseRatingAvailable) return;
-        StartDatabaseRatingBackfill(_groups.Files);
+        if (_disposed) return;
+        var files = _groups.Files;
+        if (files.Count == 0)
+        {
+            StopDatabaseRatingBackfill();
+            return;
+        }
+
+        if (!IsDatabaseRatingAvailable && !files.Any(IsDatabaseRatingAvailableFor))
+        {
+            StopDatabaseRatingBackfill();
+            _ = ClearDatabaseRatingsAsync();
+            return;
+        }
+
+        StartDatabaseRatingBackfill(files);
     }
 
     /// <summary>
@@ -825,7 +861,7 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
         CancellationToken cancellationToken,
         bool notify = false)
     {
-        if (_disposed || !IsDatabaseRatingAvailable) return;
+        if (_disposed || !IsDatabaseRatingAvailableFor(file)) return;
 
         long generation;
         lock (_databaseRatingGate) generation = _databaseRatingGeneration;
@@ -836,7 +872,7 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
         await UiDispatcher.InvokeAsync(() =>
         {
             if (_disposed || !IsDatabaseRatingGenerationCurrent(generation) ||
-                !IsDatabaseRatingAvailable) return;
+                !IsDatabaseRatingAvailableFor(file)) return;
             file.NotifyRatingSourcesChanged();
             _projection.RefreshRatingProjection();
         }).ConfigureAwait(false);

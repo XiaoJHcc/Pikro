@@ -5,7 +5,7 @@ using ReactiveUI;
 namespace PhotoViewer.ViewModels.Tools;
 
 /// <summary>工具页 ViewModel。持有各工具的内容 VM，管理首屏列表与子页面之间的导航。</summary>
-public class ToolsViewModel : ViewModelBase
+public class ToolsViewModel : ViewModelBase, IDisposable
 {
     private ExifDetailViewModel? _exifDetail;
     private ReactiveObject? _currentTool;
@@ -54,22 +54,39 @@ public class ToolsViewModel : ViewModelBase
         CvDebug = new CvDebugViewModel(CvPresenter);
 #endif
         _host = host;
+        RatingSync = new RatingSyncViewModel(host);
         SyncCurrentFile(host.CurrentFile);
     }
 
     private readonly IToolsHost _host;
 
+    /// <summary>「星级同步」工具页视图模型；随工具壳生命周期释放。</summary>
+    public RatingSyncViewModel RatingSync { get; }
+
     public void OpenExifDetail()
     {
         if (_exifDetail == null) return;
-        if (ReferenceEquals(_currentTool, DiagnosticDebug)) Deactivate();
+        if (_currentTool != null && !ReferenceEquals(_currentTool, _exifDetail)) Deactivate();
         CurrentTool = _exifDetail;
     }
 
     public void OpenDiagnostic()
     {
+        if (ReferenceEquals(_currentTool, RatingSync)) RatingSync.Cancel();
         CurrentTool = DiagnosticDebug;
         SetDiagnosticSource(_host.CurrentFile);
+    }
+
+    /// <summary>进入「星级同步」工具页：切离其他工具页时取消其未完成读取/扫描。</summary>
+    public void OpenRatingSync()
+    {
+        if (!ReferenceEquals(_currentTool, RatingSync))
+        {
+            Deactivate();
+            CurrentTool = RatingSync;
+        }
+
+        _ = RatingSync.EnsureInitializedAsync();
     }
 
 #if PHOTOVIEWER_DINO
@@ -91,6 +108,13 @@ public class ToolsViewModel : ViewModelBase
 #else
         CvPresenter.Cancel();
 #endif
+        RatingSync.Cancel();
+    }
+
+    public void Dispose()
+    {
+        Deactivate();
+        RatingSync.Dispose();
     }
 
     public bool IsPresented { get; set; }

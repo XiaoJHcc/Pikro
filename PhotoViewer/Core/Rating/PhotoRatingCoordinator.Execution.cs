@@ -77,7 +77,8 @@ public sealed partial class PhotoRatingCoordinator
 
         lock (_databaseRatingGate)
         {
-            foreach (var member in group.Files) _databaseRatingQueried.Add(member.File.StorageId);
+            foreach (var member in group.Files)
+                _databaseRatingQueried.Add((member.File.StorageId, member));
         }
 
         var snapshot = rating < 0
@@ -139,8 +140,9 @@ public sealed partial class PhotoRatingCoordinator
     }
 
     private static RatingOriginKind ResolveRatingOrigin(PhotoGroup group) =>
-        group.Files.Any(file => file.RatingSources.Any(source =>
-            source.Source == XmpRatingSource.Protocol))
+        group.Files.Any(file =>
+            file.File.Profile.Tier == StorageAccessTier.RemoteProtocol
+            || file.RatingSources.Any(source => source.Source == XmpRatingSource.Protocol))
             ? RatingOriginKind.PtpRate
             : RatingOriginKind.Manual;
 
@@ -234,7 +236,12 @@ public sealed partial class PhotoRatingCoordinator
     /// </summary>
     private void StartDatabaseRatingBackfill(IReadOnlyList<ImageFile> files)
     {
-        if (_disposed || !IsDatabaseRatingAvailable || files.Count == 0) return;
+        if (_disposed || files.Count == 0) return;
+        if (!IsDatabaseRatingAvailable && !files.Any(IsDatabaseRatingAvailableFor))
+        {
+            StopDatabaseRatingBackfill();
+            return;
+        }
 
         long generation;
         CancellationToken token;
@@ -246,8 +253,10 @@ public sealed partial class PhotoRatingCoordinator
             token = _databaseRatingBackfillCts.Token;
             generation = ++_databaseRatingGeneration;
 
-            var current = new HashSet<StorageItemId>(files.Select(file => file.File.StorageId));
-            _databaseRatingQueried.RemoveWhere(id => !current.Contains(id));
+            var current = new Dictionary<StorageItemId, ImageFile>(files.Count);
+            foreach (var file in files) current[file.File.StorageId] = file;
+            _databaseRatingQueried.RemoveWhere(entry =>
+                !current.TryGetValue(entry.Id, out var instance) || !ReferenceEquals(instance, entry.Instance));
             _databaseRatingInFlight.Clear();
         }
 
@@ -266,7 +275,8 @@ public sealed partial class PhotoRatingCoordinator
             foreach (var file in files)
             {
                 token.ThrowIfCancellationRequested();
-                if (!IsDatabaseRatingGenerationCurrent(generation) || !IsDatabaseRatingAvailable) return;
+                if (!IsDatabaseRatingGenerationCurrent(generation)) return;
+                if (!IsDatabaseRatingAvailableFor(file)) continue;
                 if (await EnsureDatabaseRatingCoreAsync(file, generation, token).ConfigureAwait(false))
                     changed.Add(file);
             }
@@ -275,8 +285,7 @@ public sealed partial class PhotoRatingCoordinator
 
             await UiDispatcher.InvokeAsync(() =>
             {
-                if (_disposed || !IsDatabaseRatingGenerationCurrent(generation) ||
-                    !IsDatabaseRatingAvailable) return;
+                if (_disposed || !IsDatabaseRatingGenerationCurrent(generation)) return;
                 foreach (var file in changed) file.NotifyRatingSourcesChanged();
                 _projection.RefreshRatingProjection();
             }).ConfigureAwait(false);
@@ -300,22 +309,24 @@ public sealed partial class PhotoRatingCoordinator
         long generation,
         CancellationToken cancellationToken)
     {
-        if (!IsDatabaseRatingGenerationCurrent(generation) || !IsDatabaseRatingAvailable) return false;
+        if (!IsDatabaseRatingGenerationCurrent(generation) || !IsDatabaseRatingAvailableFor(file)) return false;
         if (file.Identity is not { HasValidCaptureIdentity: true } identity)
         {
-            lock (_databaseRatingGate) _databaseRatingQueried.Remove(file.File.StorageId);
+            lock (_databaseRatingGate)
+                _databaseRatingQueried.RemoveWhere(entry => ReferenceEquals(entry.Instance, file));
             return false;
         }
 
         Task<bool> inFlight;
         var isOwner = false;
+        var key = (file.File.StorageId, file);
         lock (_databaseRatingGate)
         {
-            if (_databaseRatingQueried.Contains(file.File.StorageId)) return false;
-            if (!_databaseRatingInFlight.TryGetValue(file.File.StorageId, out inFlight!))
+            if (_databaseRatingQueried.Contains(key)) return false;
+            if (!_databaseRatingInFlight.TryGetValue(key, out inFlight!))
             {
                 inFlight = QueryAndApplyDatabaseRatingAsync(file, identity, generation, cancellationToken);
-                _databaseRatingInFlight[file.File.StorageId] = inFlight;
+                _databaseRatingInFlight[key] = inFlight;
                 isOwner = true;
             }
         }
@@ -330,10 +341,10 @@ public sealed partial class PhotoRatingCoordinator
             {
                 lock (_databaseRatingGate)
                 {
-                    if (_databaseRatingInFlight.TryGetValue(file.File.StorageId, out var current) &&
+                    if (_databaseRatingInFlight.TryGetValue(key, out var current) &&
                         ReferenceEquals(current, inFlight))
                     {
-                        _databaseRatingInFlight.Remove(file.File.StorageId);
+                        _databaseRatingInFlight.Remove(key);
                     }
                 }
             }
@@ -363,7 +374,7 @@ public sealed partial class PhotoRatingCoordinator
         try
         {
             var snapshot = await QueryDatabaseRatingAsync(identity, cancellationToken).ConfigureAwait(false);
-            if (!IsDatabaseRatingGenerationCurrent(generation) || !IsDatabaseRatingAvailable)
+            if (!IsDatabaseRatingGenerationCurrent(generation) || !IsDatabaseRatingAvailableFor(file))
                 return false;
 
             if (file.DatabaseRating == snapshot)
@@ -371,7 +382,7 @@ public sealed partial class PhotoRatingCoordinator
                 lock (_databaseRatingGate)
                 {
                     if (generation == _databaseRatingGeneration)
-                        _databaseRatingQueried.Add(file.File.StorageId);
+                        _databaseRatingQueried.Add((file.File.StorageId, file));
                 }
                 return false;
             }
@@ -380,7 +391,7 @@ public sealed partial class PhotoRatingCoordinator
             await UiDispatcher.InvokeAsync(() =>
             {
                 if (_disposed || !IsDatabaseRatingGenerationCurrent(generation) ||
-                    !IsDatabaseRatingAvailable) return;
+                    !IsDatabaseRatingAvailableFor(file)) return;
                 file.ApplyDatabaseRating(snapshot, notify: false);
                 applied = true;
             }).ConfigureAwait(false);
@@ -390,7 +401,7 @@ public sealed partial class PhotoRatingCoordinator
                 lock (_databaseRatingGate)
                 {
                     if (generation == _databaseRatingGeneration)
-                        _databaseRatingQueried.Add(file.File.StorageId);
+                        _databaseRatingQueried.Add((file.File.StorageId, file));
                 }
             }
 
@@ -448,15 +459,18 @@ public sealed partial class PhotoRatingCoordinator
     {
         await UiDispatcher.InvokeAsync(() =>
         {
-            if (_disposed || IsDatabaseRatingAvailable) return;
+            if (_disposed) return;
+            bool changed = false;
             foreach (var file in _groups.Files)
             {
+                if (IsDatabaseRatingAvailableFor(file)) continue;
                 if (file.DatabaseRating is null) continue;
                 file.ApplyDatabaseRating(null, notify: false);
                 file.NotifyRatingSourcesChanged();
+                changed = true;
             }
 
-            _projection.RefreshRatingProjection();
+            if (changed) _projection.RefreshRatingProjection();
         }).ConfigureAwait(false);
     }
 }

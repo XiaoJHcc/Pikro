@@ -353,6 +353,11 @@
       "spec": "COPY-03",
       "desc": "建议重试"
     },
+    "advice.reconnect": {
+      "group": "advice",
+      "spec": "STATE-05",
+      "desc": "建议重新连接设备"
+    },
     "advice.noFilesModified": {
       "group": "advice",
       "spec": "COPY-03",
@@ -425,6 +430,11 @@
       "group": "reason",
       "spec": "STATE-03",
       "desc": "访问授权已失效"
+    },
+    "reason.disconnected": {
+      "group": "reason",
+      "spec": "STATE-03",
+      "desc": "与设备的连接已断开"
     },
     "reason.notFound": {
       "group": "reason",

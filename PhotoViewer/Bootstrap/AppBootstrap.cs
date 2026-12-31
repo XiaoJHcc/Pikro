@@ -57,7 +57,6 @@ public static class AppBootstrap
     private static IViewStateStore? _viewStateStore;
     private static ExternalOpenBridge? _externalOpenBridge;
     private static InferenceAcceleration? _inferenceAccelerator;
-    private static IFileMaterializer? _fileMaterializer;
     private static ICameraConnectionManager? _cameraConnectionManager;
     private static bool _layoutCapabilitiesConfigured;
 
@@ -238,9 +237,7 @@ public static class AppBootstrap
     /// <param name="materializer">物化缓存实现。</param>
     public static void RegisterFileMaterializer(IFileMaterializer materializer)
     {
-        ArgumentNullException.ThrowIfNull(materializer);
-        if (PlatformFreezeGate.GuardReplace("FileMaterializer", _fileMaterializer, materializer))
-            _fileMaterializer = materializer;
+        BitmapLoader.InitializeFileMaterializer(materializer);
     }
 
     /// <summary>登记相机连接管理器（可选；未注入表示该平台不支持相机能力）。</summary>
@@ -308,7 +305,7 @@ public static class AppBootstrap
     public static InferenceAcceleration? InferenceAccelerator => _inferenceAccelerator;
 
     /// <summary>当前远端文件物化缓存；未注入时由默认懒初始化兜底。</summary>
-    public static IFileMaterializer? FileMaterializer => _fileMaterializer;
+    public static IFileMaterializer? FileMaterializer => BitmapLoader.FileMaterializerOrNull;
 
     /// <summary>当前相机连接管理器；未注入表示该平台不支持相机能力。</summary>
     public static ICameraConnectionManager? CameraConnectionManager => _cameraConnectionManager;
@@ -347,7 +344,7 @@ public static class AppBootstrap
         FilePicker: StorageFilePicker.CurrentOrNull,
         ExternalOpenBridge: _externalOpenBridge,
         InferenceAccelerator: _inferenceAccelerator,
-        FileMaterializer: _fileMaterializer,
+        FileMaterializer: BitmapLoader.FileMaterializerOrNull,
         CameraConnectionManager: _cameraConnectionManager);
 
     /// <summary>
