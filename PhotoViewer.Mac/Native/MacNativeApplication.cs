@@ -10,6 +10,7 @@ using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Image;
 using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Platform;
+using PhotoViewer.Core.RawDevelop;
 using PhotoViewer.Core.Settings;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.Mac.Core;
@@ -89,6 +90,7 @@ public static class MacNativeApplication
         AppBootstrap.RegisterAppResources(new MacAppResources());
         AppBootstrap.RegisterHeifDecoder(new MacHeifDecoder());
         AppBootstrap.RegisterRawDecoder(new MacRawDecoder());
+        RawFallbackServices.TryInitializeNative();
         AppBootstrap.RegisterPresentationDecoder(new ApplePresentationDecoder(), new MacPresentationEncodingPolicy());
         AppBootstrap.RegisterPerformanceBudget(new DefaultPerformanceBudget());
         AppBootstrap.RegisterMemoryBudgetProvider(new MacMemoryBudgetProvider());

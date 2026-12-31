@@ -14,6 +14,8 @@ public enum ThumbnailOrigin
     MakernotePreview,
     /// <summary>HEIF/HEIC 容器中的内嵌缩略图（由平台解码器选择最优尺寸条目）。</summary>
     HeifEmbedded,
+    /// <summary>RAW 稀疏读取得到的内嵌 JPEG 预览（无 UI 原生端口）。</summary>
+    RawSparsePreview,
     /// <summary>原图:通过解码原始图片子采样得到。</summary>
     FullImage,
 }

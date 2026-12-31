@@ -34,7 +34,7 @@ internal struct PvExportOptions
     public int Develop;
 }
 
-internal static class PvNative
+internal static partial class PvNative
 {
     public const string LibraryName = "pvrawdevelop";
 

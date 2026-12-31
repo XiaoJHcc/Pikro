@@ -263,6 +263,385 @@ fn cancel_is_repeatable_and_propagates_into_core_calls() {
     }
 }
 
+fn fixture_raw(name: &str) -> Option<PathBuf> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../Fixtures/raw")
+        .join(name);
+    path.is_file().then_some(path)
+}
+
+#[test]
+fn sparse_preview_and_raw_frame_result_layout_match_header_offsets() {
+    #[cfg(target_pointer_width = "64")]
+    {
+        use std::mem::{offset_of, size_of};
+        assert_eq!(size_of::<pv_sparse_preview>(), 56);
+        assert_eq!(offset_of!(pv_sparse_preview, data), 0);
+        assert_eq!(offset_of!(pv_sparse_preview, len), 8);
+        assert_eq!(offset_of!(pv_sparse_preview, capacity), 16);
+        assert_eq!(offset_of!(pv_sparse_preview, preview_width), 24);
+        assert_eq!(offset_of!(pv_sparse_preview, preview_height), 28);
+        assert_eq!(offset_of!(pv_sparse_preview, source_width), 32);
+        assert_eq!(offset_of!(pv_sparse_preview, source_height), 36);
+        assert_eq!(offset_of!(pv_sparse_preview, exif_orientation), 40);
+        assert_eq!(offset_of!(pv_sparse_preview, flags), 44);
+        assert_eq!(offset_of!(pv_sparse_preview, bytes_read), 48);
+
+        assert_eq!(size_of::<pv_raw_frame_result>(), 64);
+        assert_eq!(offset_of!(pv_raw_frame_result, frame), 0);
+        assert_eq!(size_of::<pv_frame>(), 48);
+        assert_eq!(offset_of!(pv_raw_frame_result, source_width), 48);
+        assert_eq!(offset_of!(pv_raw_frame_result, source_height), 52);
+        assert_eq!(offset_of!(pv_raw_frame_result, exif_orientation), 56);
+        assert_eq!(offset_of!(pv_raw_frame_result, output_spec), 60);
+    }
+}
+
+#[test]
+fn flip_codes_map_to_exif_orientations_and_round_trip() {
+    let expected = [1u32, 2, 4, 3, 5, 8, 6, 7];
+    let flip_for_orientation = |orientation: u32| match orientation {
+        1 => 0,
+        2 => 1,
+        3 => 3,
+        4 => 2,
+        5 => 4,
+        6 => 6,
+        7 => 7,
+        8 => 5,
+        other => panic!("unknown EXIF orientation {other}"),
+    };
+    for (flip, &orientation) in expected.iter().enumerate() {
+        assert_eq!(exif_orientation_from_flip(flip as i32), orientation);
+        assert_eq!(flip_for_orientation(orientation), flip as i32);
+    }
+    for orientation in 1..=8 {
+        let flip = flip_for_orientation(orientation);
+        assert_eq!(exif_orientation_from_flip(flip), orientation);
+    }
+    for unknown in [-1, 8, 99, i32::MIN, i32::MAX] {
+        assert_eq!(exif_orientation_from_flip(unknown), 1);
+    }
+    let mut mapped: Vec<u32> = (0..8).map(exif_orientation_from_flip).collect();
+    mapped.sort_unstable();
+    assert_eq!(mapped, (1..=8).collect::<Vec<_>>());
+}
+
+#[test]
+fn sparse_preview_extracts_fixtures_without_reading_sensor_and_frees_once() {
+    let Some(landscape) = fixture_raw("A7C01489.ARW") else {
+        return;
+    };
+    unsafe {
+        let portrait = fixture_raw("A7C01495.ARW");
+        let mut fixtures = vec![(&landscape, 1u32)];
+        if let Some(portrait) = &portrait {
+            fixtures.push((portrait, 6u32));
+        }
+        for (path_buf, orientation) in fixtures {
+            let path = cstr(path_buf.to_str().unwrap());
+            let file_len = std::fs::metadata(path_buf).unwrap().len();
+            let mut preview = pv_sparse_preview::empty();
+            assert_eq!(
+                pv_raw_extract_sparse_preview(
+                    path.as_ptr(),
+                    1600,
+                    0,
+                    0,
+                    0,
+                    ptr::null_mut(),
+                    &mut preview,
+                ),
+                PV_STATUS_OK,
+                "{}",
+                last_error_text()
+            );
+            assert!(!preview.data.is_null());
+            assert!(preview.len > 0);
+            assert!(preview.len <= preview.capacity);
+            assert_eq!(preview.preview_width, 1616);
+            assert_eq!(preview.preview_height, 1080);
+            assert!(preview.source_width > 0 && preview.source_height > 0);
+            assert_eq!(preview.exif_orientation, orientation);
+            assert_eq!(preview.flags, 0);
+            assert!(
+                preview.bytes_read < file_len / 2,
+                "bytes_read {} vs file_len {} for {}",
+                preview.bytes_read,
+                file_len,
+                path_buf.display()
+            );
+            let bytes = std::slice::from_raw_parts(preview.data.cast_const(), preview.len as usize);
+            assert_eq!(&bytes[..2], &[0xff, 0xd8]);
+            assert_eq!(pv_sparse_preview_free(&mut preview), PV_STATUS_OK);
+            assert!(preview.data.is_null());
+            assert_eq!(preview.len, 0);
+            assert_eq!(preview.capacity, 0);
+            assert_eq!(
+                pv_sparse_preview_free(&mut preview),
+                PV_STATUS_INVALID_ARGUMENT
+            );
+        }
+
+        let path = cstr(landscape.to_str().unwrap());
+        let file_len = std::fs::metadata(&landscape).unwrap().len();
+        let mut preview = pv_sparse_preview::empty();
+        preview.len = 77;
+        preview.flags = 7;
+        assert_eq!(
+            pv_raw_extract_sparse_preview(
+                path.as_ptr(),
+                1600,
+                0,
+                file_len - 1,
+                0,
+                ptr::null_mut(),
+                &mut preview,
+            ),
+            PV_STATUS_UNSUPPORTED
+        );
+        assert!(preview.data.is_null());
+        assert_eq!(preview.len, 0);
+        assert_eq!(preview.capacity, 0);
+        assert_eq!(preview.flags, 0);
+
+        assert_eq!(
+            pv_raw_extract_sparse_preview(
+                path.as_ptr(),
+                1600,
+                0,
+                0,
+                1,
+                ptr::null_mut(),
+                &mut preview,
+            ),
+            PV_STATUS_UNSUPPORTED
+        );
+        assert!(preview.data.is_null());
+
+        assert_eq!(
+            pv_raw_extract_sparse_preview(
+                path.as_ptr(),
+                100_000,
+                0,
+                0,
+                0,
+                ptr::null_mut(),
+                &mut preview,
+            ),
+            PV_STATUS_MISSING
+        );
+        assert!(preview.data.is_null());
+        assert_eq!(
+            pv_raw_extract_sparse_preview(
+                path.as_ptr(),
+                100_000,
+                1,
+                0,
+                0,
+                ptr::null_mut(),
+                &mut preview,
+            ),
+            PV_STATUS_OK,
+            "{}",
+            last_error_text()
+        );
+        assert!(!preview.data.is_null());
+        assert!(preview.bytes_read < file_len / 2);
+        assert_eq!(pv_sparse_preview_free(&mut preview), PV_STATUS_OK);
+    }
+}
+
+#[test]
+fn sparse_preview_and_single_frame_validate_arguments_and_cancel() {
+    unsafe {
+        assert_eq!(
+            pv_sparse_preview_free(ptr::null_mut()),
+            PV_STATUS_INVALID_ARGUMENT
+        );
+        let mut mismatch = pv_sparse_preview {
+            data: 8usize as *mut u8,
+            len: 10,
+            capacity: 5,
+            ..pv_sparse_preview::empty()
+        };
+        assert_eq!(
+            pv_sparse_preview_free(&mut mismatch),
+            PV_STATUS_INVALID_ARGUMENT
+        );
+        assert_eq!(mismatch.data as usize, 8);
+
+        let mut preview = pv_sparse_preview::empty();
+        preview.len = 9;
+        assert_eq!(
+            pv_raw_extract_sparse_preview(
+                c"/nonexistent/pvrawdevelop-test.raw".as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            ),
+            PV_STATUS_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            pv_raw_extract_sparse_preview(
+                c"/nonexistent/pvrawdevelop-test.raw".as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                ptr::null_mut(),
+                &mut preview,
+            ),
+            PV_STATUS_MISSING
+        );
+        assert!(preview.data.is_null());
+        assert_eq!(preview.len, 0);
+
+        let mut result = pv_raw_frame_result::empty();
+        result.source_width = 9;
+        assert_eq!(
+            pv_raw_decode_single_frame(
+                ptr::null(),
+                0,
+                PV_RENDER_OUTPUT_DISPLAY_P3_RGB16,
+                PV_GPU_OFF,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            ),
+            PV_STATUS_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            pv_raw_decode_single_frame(
+                c"/nonexistent/pvrawdevelop-test.raw".as_ptr(),
+                0,
+                99,
+                PV_GPU_OFF,
+                ptr::null_mut(),
+                &mut result,
+            ),
+            PV_STATUS_INVALID_ARGUMENT
+        );
+        assert_eq!(result.source_width, 0);
+        assert_eq!(
+            pv_raw_decode_single_frame(
+                c"/nonexistent/pvrawdevelop-test.raw".as_ptr(),
+                0,
+                PV_RENDER_OUTPUT_DISPLAY_P3_RGB16,
+                99,
+                ptr::null_mut(),
+                &mut result,
+            ),
+            PV_STATUS_INVALID_ARGUMENT
+        );
+
+        let mut cancel = ptr::null_mut();
+        assert_eq!(pv_cancel_create(&mut cancel), PV_STATUS_OK);
+        assert_eq!(pv_cancel_request(cancel), PV_STATUS_OK);
+        assert_eq!(
+            pv_raw_extract_sparse_preview(
+                c"/nonexistent/pvrawdevelop-test.raw".as_ptr(),
+                1600,
+                0,
+                0,
+                0,
+                cancel,
+                &mut preview,
+            ),
+            PV_STATUS_CANCELLED
+        );
+        assert!(preview.data.is_null());
+        assert_eq!(
+            pv_raw_decode_single_frame(
+                c"/nonexistent/pvrawdevelop-test.raw".as_ptr(),
+                1600,
+                PV_RENDER_OUTPUT_DISPLAY_P3_RGB16,
+                PV_GPU_OFF,
+                cancel,
+                &mut result,
+            ),
+            PV_STATUS_CANCELLED
+        );
+        assert!(result.frame.data.is_null());
+        assert_eq!(result.source_width, 0);
+        assert_eq!(pv_cancel_destroy(cancel), PV_STATUS_OK);
+    }
+}
+
+#[test]
+fn single_frame_decode_reports_cropped_oriented_fixture_sizes_and_frame_bounds() {
+    let Some(landscape) = fixture_raw("A7C01489.ARW") else {
+        return;
+    };
+    unsafe {
+        let path = cstr(landscape.to_str().unwrap());
+        let mut result = pv_raw_frame_result::empty();
+        assert_eq!(
+            pv_raw_decode_single_frame(
+                path.as_ptr(),
+                1600,
+                PV_RENDER_OUTPUT_DISPLAY_P3_RGB16,
+                PV_GPU_OFF,
+                ptr::null_mut(),
+                &mut result,
+            ),
+            PV_STATUS_OK,
+            "{}",
+            last_error_text()
+        );
+        assert_eq!(result.source_width, 7008);
+        assert_eq!(result.source_height, 4672);
+        assert_eq!(result.exif_orientation, 1);
+        assert_eq!(result.output_spec, PV_RENDER_OUTPUT_DISPLAY_P3_RGB16);
+        assert_eq!(result.frame.width, 1600);
+        assert!(result.frame.height > 0 && result.frame.height < result.frame.width);
+        assert_eq!(result.frame.channels, 3);
+        assert_eq!(result.frame.sample_format, PV_SAMPLE_U16);
+        assert_eq!(
+            result.frame.len,
+            u64::from(result.frame.width * result.frame.height * result.frame.channels)
+        );
+        assert!(!result.frame.data.is_null());
+        assert_eq!(pv_frame_free(&mut result.frame), PV_STATUS_OK);
+        assert!(result.frame.data.is_null());
+    }
+
+    if let Some(portrait) = fixture_raw("A7C01495.ARW") {
+        unsafe {
+            let path = cstr(portrait.to_str().unwrap());
+            let mut result = pv_raw_frame_result::empty();
+            assert_eq!(
+                pv_raw_decode_single_frame(
+                    path.as_ptr(),
+                    1600,
+                    PV_RENDER_OUTPUT_DISPLAY_P3_RGB16,
+                    PV_GPU_OFF,
+                    ptr::null_mut(),
+                    &mut result,
+                ),
+                PV_STATUS_OK,
+                "{}",
+                last_error_text()
+            );
+            assert_eq!(result.source_width, 4672);
+            assert_eq!(result.source_height, 7008);
+            assert_eq!(result.exif_orientation, 1);
+            assert_eq!(result.output_spec, PV_RENDER_OUTPUT_DISPLAY_P3_RGB16);
+            assert!(result.frame.width < result.frame.height);
+            assert!(result.frame.height <= 1600);
+            assert_eq!(result.frame.channels, 3);
+            assert_eq!(result.frame.sample_format, PV_SAMPLE_U16);
+            assert_eq!(
+                result.frame.len,
+                u64::from(result.frame.width * result.frame.height * result.frame.channels)
+            );
+            assert_eq!(pv_frame_free(&mut result.frame), PV_STATUS_OK);
+        }
+    }
+}
+
 #[test]
 fn export_settings_are_validated_and_unknown_parameter_rejected() {
     unsafe {

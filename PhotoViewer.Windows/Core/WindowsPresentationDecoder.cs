@@ -12,6 +12,7 @@ using PhotoViewer.Core.Exif;
 using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Platform;
+using PhotoViewer.Core.RawDevelop;
 using PhotoViewer.Core.Storage;
 
 namespace PhotoViewer.Windows.Core;
@@ -169,18 +170,33 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
         try
         {
             int orientation = exifOrientation;
-            source = await Task.Run(() => WindowsRawDecoder.DecodeEmbeddedFullPreview(path), cancellationToken)
-                .ConfigureAwait(false);
-            if (source is null && WindowsRawDecoder.IsAvailable(Path.GetExtension(path)))
+            cancellationToken.ThrowIfCancellationRequested();
+            int maxLongEdge = targetLongEdge ?? Math.Max(minShortEdge * 2, 512);
+            int minLongEdge = Math.Max(minShortEdge * 2, 512);
+            var sparse = await TryExtractRawSparsePreviewAsync(path, minLongEdge, cancellationToken).ConfigureAwait(false);
+            if (sparse is not null)
             {
-                var developed = await DevelopRawSourceAsync(file, path, cancellationToken).ConfigureAwait(false);
-                source = developed.Image;
-                orientation = developed.Orientation ?? exifOrientation;
+                var sparseImage = DecodeSparseRawThumbnail(sparse, maxLongEdge, exifOrientation, out int sparseOrientation);
+                if (sparseImage is not null)
+                {
+                    source = sparseImage;
+                    orientation = sparseOrientation;
+                }
+            }
+            if (source is null)
+            {
+                source = await Task.Run(() => WindowsRawDecoder.DecodeEmbeddedFullPreview(path), cancellationToken)
+                    .ConfigureAwait(false);
+                if (source is null && WindowsRawDecoder.IsAvailable(Path.GetExtension(path)))
+                {
+                    var developed = await DevelopRawSourceAsync(file, path, cancellationToken).ConfigureAwait(false);
+                    source = developed.Image;
+                    orientation = developed.Orientation ?? exifOrientation;
+                }
             }
             if (source is null) return null;
 
             cancellationToken.ThrowIfCancellationRequested();
-            int maxLongEdge = targetLongEdge ?? Math.Max(minShortEdge * 2, 512);
             var effective = source;
             scaled = SkiaImageCodec.ScaleToLongEdge(source, maxLongEdge);
             if (scaled is not null) effective = scaled;
@@ -218,15 +234,45 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
         if (string.IsNullOrEmpty(path)) return null;
         cancellationToken.ThrowIfCancellationRequested();
 
+        var sparse = TryExtractRawSparsePreview(path, QuickPreviewLongEdge, cancellationToken);
+        if (sparse is not null && sparse.JpegBytes is { Length: > 0 } sparseJpeg)
+        {
+            int previewWidth = sparse.PreviewWidth;
+            int previewHeight = sparse.PreviewHeight;
+            int sparseSourceWidth = sparse.SourceWidth > 0 ? sparse.SourceWidth : previewWidth;
+            int sparseSourceHeight = sparse.SourceHeight > 0 ? sparse.SourceHeight : previewHeight;
+            if (sparseSourceWidth > 0 && sparseSourceHeight > 0)
+            {
+                int sparseOrientation = sparse.ExifOrientation is >= 1 and <= 8 ? sparse.ExifOrientation : 1;
+                var sparsePreview = DecodeRawQuickPreviewBytes(
+                    sparseJpeg, previewWidth, previewHeight, sparseSourceWidth, sparseSourceHeight,
+                    sparseOrientation, cancellationToken);
+                if (sparsePreview is not null) return sparsePreview;
+            }
+        }
+
         var embedded = WindowsRawDecoder.ReadEmbeddedPreview(path);
         if (embedded is not { } preview) return null;
+        return DecodeRawQuickPreviewBytes(
+            preview.Jpeg, 0, 0, preview.Width, preview.Height, preview.Orientation, cancellationToken);
+    }
 
+    private static DecodedImage? DecodeRawQuickPreviewBytes(
+        byte[] jpeg,
+        int previewWidth,
+        int previewHeight,
+        int sourceWidth,
+        int sourceHeight,
+        int orientation,
+        CancellationToken cancellationToken)
+    {
         DecodedImage? decoded = null;
         try
         {
-            using var stream = new MemoryStream(preview.Jpeg, writable: false);
+            DecodeSource decodeSource = ComputePreviewDecodeSource(jpeg, previewWidth, previewHeight, sourceWidth, sourceHeight);
+            using var stream = new MemoryStream(jpeg, writable: false);
             decoded = SkiaImageCodec.DecodeToLongEdge(stream, QuickPreviewLongEdge,
-                PixelEncoding.Rgba8, preview.Orientation, preview.Width, preview.Height);
+                PixelEncoding.Rgba8, orientation, sourceWidth, sourceHeight, decodeSource);
             if (decoded == null) return null;
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -239,7 +285,7 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
                 return image;
             }
 
-            return ColorEngine.ToScRgb16(decoded, preview.Width, preview.Height, preview.Orientation);
+            return ColorEngine.ToScRgb16(decoded, sourceWidth, sourceHeight, orientation);
         }
         catch (OperationCanceledException)
         {
@@ -248,13 +294,101 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
         catch (Exception exception)
         {
             if (Logger.IsEnabled(LogLevel.Debug))
-                Logger.LogDebug(exception, "RAW 顶替预览失败 {FileName}", file.Name);
+                Logger.LogDebug(exception, "RAW 顶替预览解码失败");
             return null;
         }
         finally
         {
             decoded?.Release();
         }
+    }
+
+    /// <summary>本地 RAW 稀疏内嵌预览提取；缺库、准入拒绝或解码失败返回 null，取消照常传播。</summary>
+    private static RawSparsePreviewResult? TryExtractRawSparsePreview(
+        string path, int minLongEdge, CancellationToken cancellationToken)
+    {
+        if (RawFallbackServices.SparsePreview is not { IsAvailable: true } sparse) return null;
+        try
+        {
+            return sparse.TryExtract(path, minLongEdge, allowSmaller: true, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            if (Logger.IsEnabled(LogLevel.Debug))
+                Logger.LogDebug(exception, "RAW 稀疏预览提取失败 {FileName}", Path.GetFileName(path));
+            return null;
+        }
+    }
+
+    private static async Task<RawSparsePreviewResult?> TryExtractRawSparsePreviewAsync(
+        string path, int minLongEdge, CancellationToken cancellationToken)
+    {
+        if (RawFallbackServices.SparsePreview is not { IsAvailable: true }) return null;
+        try
+        {
+            return await Task.Run(
+                () => TryExtractRawSparsePreview(path, minLongEdge, cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+    }
+
+    private static DecodedImage? DecodeSparseRawThumbnail(
+        RawSparsePreviewResult preview,
+        int maxLongEdge,
+        int fallbackOrientation,
+        out int orientation)
+    {
+        orientation = preview.ExifOrientation is >= 1 and <= 8 ? preview.ExifOrientation : fallbackOrientation;
+        if (preview.JpegBytes is not { Length: > 100 } jpeg) return null;
+        try
+        {
+            var dims = JpegDimensionReader.TryReadDimensions(jpeg);
+            int previewWidth = preview.PreviewWidth > 0 ? preview.PreviewWidth : dims.width;
+            int previewHeight = preview.PreviewHeight > 0 ? preview.PreviewHeight : dims.height;
+            int sourceWidth = preview.SourceWidth > 0 ? preview.SourceWidth : previewWidth;
+            int sourceHeight = preview.SourceHeight > 0 ? preview.SourceHeight : previewHeight;
+            if (sourceWidth <= 0 || sourceHeight <= 0) return null;
+            DecodeSource decodeSource = ComputePreviewDecodeSource(jpeg, previewWidth, previewHeight, sourceWidth, sourceHeight);
+            using var stream = new MemoryStream(jpeg, writable: false);
+            return SkiaImageCodec.DecodeToLongEdge(
+                stream,
+                maxLongEdge,
+                PixelEncoding.Bgra32,
+                outputOrientation: 1,
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                decodeSource: decodeSource);
+        }
+        catch (Exception exception)
+        {
+            if (Logger.IsEnabled(LogLevel.Debug))
+                Logger.LogDebug(exception, "RAW 稀疏预览缩略图解码失败");
+            return null;
+        }
+    }
+
+    private static DecodeSource ComputePreviewDecodeSource(
+        byte[] jpeg, int previewWidth, int previewHeight, int sourceWidth, int sourceHeight)
+    {
+        if (previewWidth <= 0 || previewHeight <= 0)
+        {
+            var dims = JpegDimensionReader.TryReadDimensions(jpeg);
+            previewWidth = dims.width;
+            previewHeight = dims.height;
+        }
+
+        bool full = sourceWidth > 0 && sourceHeight > 0 && previewWidth > 0 && previewHeight > 0 &&
+            Math.Max(previewWidth, previewHeight) >= Math.Max(sourceWidth, sourceHeight) &&
+            Math.Min(previewWidth, previewHeight) >= Math.Min(sourceWidth, sourceHeight);
+        return full ? DecodeSource.EmbeddedFullPreview : DecodeSource.EmbeddedReducedPreview;
     }
 
     /// <summary>
@@ -424,6 +558,12 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
                 }
                 else
                 {
+                    scratch?.Dispose();
+                    scratch = null;
+                    var nativeFallback = await TryDecodeNativeRawFallbackAsync(
+                        path, target, encoding, cancellationToken).ConfigureAwait(false);
+                    if (nativeFallback is not null) return nativeFallback;
+                    if (!TryAcquireScratch(estimate.SourceBytes + estimate.ScaledBytes, out scratch)) return null;
                     source = await Task.Run(() => WindowsRawDecoder.DecodeEmbeddedFullPreview(path), cancellationToken)
                         .ConfigureAwait(false);
                     if (source is null) return null;
@@ -432,6 +572,9 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
             }
             else
             {
+                var nativeFallback = await TryDecodeNativeRawFallbackAsync(
+                    path, target, encoding, cancellationToken).ConfigureAwait(false);
+                if (nativeFallback is not null) return nativeFallback;
                 source = await Task.Run(() => WindowsRawDecoder.DecodeEmbeddedFullPreview(path), cancellationToken)
                     .ConfigureAwait(false);
                 if (source is null) return null;
@@ -476,6 +619,39 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
             scaled?.Release();
             source?.Release();
             scratch?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// WIC 不可用或开发失败后的 <c>pvrawdevelop</c> 单帧真开发兜底；成功产物标记
+    /// <see cref="DecodeSource.RawDeveloped"/>，库缺失或兜底失败返回 null 交回内嵌预览。
+    /// </summary>
+    private static async Task<DecodedImage?> TryDecodeNativeRawFallbackAsync(
+        string path,
+        ProxyDecodeTarget target,
+        PixelEncoding encoding,
+        CancellationToken cancellationToken)
+    {
+        if (RawFallbackServices.FallbackDecoder is not { IsAvailable: true } decoder) return null;
+        try
+        {
+            return await Task.Run(
+                () => decoder.TryDecode(
+                    path,
+                    target.FallbackMaxLongEdge,
+                    encoding,
+                    DecodeContext.Priority,
+                    cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            Logger.LogWarning(exception, "RAW 原生单帧兜底解码失败，回退内嵌预览 {FileName}", Path.GetFileName(path));
+            return null;
         }
     }
 

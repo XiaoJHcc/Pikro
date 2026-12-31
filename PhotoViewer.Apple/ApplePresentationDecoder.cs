@@ -10,6 +10,7 @@ using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Platform;
+using PhotoViewer.Core.RawDevelop;
 using PhotoViewer.Core.Storage;
 
 namespace PhotoViewer.Apple;
@@ -149,6 +150,8 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
             throw new NotSupportedException($"Apple 展示解码器不支持编码 {encoding}");
         if (!RawLoader.IsRawFile(path)) return null;
         using var pool = new NSAutoreleasePool();
+        if (TryDecodeSparseQuickPreview(path, maxLongEdge, encoding, cancellationToken) is { } sparsePreview)
+            return sparsePreview;
         using var url = NSUrl.FromFilename(path);
         using var source = CGImageSource.FromUrl(url, new CGImageOptions { ShouldCache = false });
         if (source == null) return null;
@@ -175,6 +178,67 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
         return encoding == PixelEncoding.RgbaF16
             ? DecodeLinearF16(image, width, height, sourceWidth, sourceHeight, orientation, decodeSource, cancellationToken)
             : DecodeDisplayP3(image, width, height, sourceWidth, sourceHeight, orientation, 0, decodeSource, cancellationToken);
+    }
+
+    /// <summary>
+    /// 顶替预览优先走 B1 稀疏内嵌预览：只读容器头与内嵌 JPEG，按当前平台展示编码解成与正式产物一致的
+    /// 线性 F16 或 8 位 Display P3，并携带主图源尺寸与待应用方向。
+    /// </summary>
+    private static DecodedImage? TryDecodeSparseQuickPreview(string path, int? maxLongEdge, PixelEncoding encoding,
+        CancellationToken cancellationToken)
+    {
+        if (RawFallbackServices.SparsePreview is not { IsAvailable: true } sparse) return null;
+        RawSparsePreviewResult? preview;
+        try
+        {
+            preview = sparse.TryExtract(path, 2048, allowSmaller: true, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.For(typeof(ApplePresentationDecoder)).LogWarning(exception, "RAW 稀疏预览提取失败，回退 ImageIO {Path}", path);
+            return null;
+        }
+
+        if (preview is null || preview.JpegBytes is not { Length: > 0 } bytes) return null;
+        int sourceWidth = preview.SourceWidth > 0 ? preview.SourceWidth : preview.PreviewWidth;
+        int sourceHeight = preview.SourceHeight > 0 ? preview.SourceHeight : preview.PreviewHeight;
+        if (sourceWidth <= 0 || sourceHeight <= 0) return null;
+        int orientation = preview.ExifOrientation is >= 1 and <= 8 ? preview.ExifOrientation : 1;
+        int limit = maxLongEdge is > 0 ? maxLongEdge.Value : 2048;
+        try
+        {
+            using var data = NSData.FromArray(bytes);
+            using var source = CGImageSource.FromData(data, new CGImageOptions { ShouldCache = false });
+            if (source == null) return null;
+            using var image = source.CreateThumbnail(0, new CGImageThumbnailOptions
+            {
+                CreateThumbnailFromImageAlways = true,
+                CreateThumbnailWithTransform = false,
+                MaxPixelSize = limit,
+                ShouldCacheImmediately = true,
+            });
+            if (image == null) return null;
+            cancellationToken.ThrowIfCancellationRequested();
+            int width = checked((int)image.Width);
+            int height = checked((int)image.Height);
+            DecodeSource decodeSource = FallbackPreviewSource(width, height, sourceWidth, sourceHeight);
+            return encoding == PixelEncoding.RgbaF16
+                ? DecodeLinearF16(image, width, height, sourceWidth, sourceHeight, orientation, decodeSource, cancellationToken)
+                : DecodeDisplayP3(image, width, height, sourceWidth, sourceHeight, orientation, 0, decodeSource, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.For(typeof(ApplePresentationDecoder)).LogWarning(exception, "RAW 稀疏预览解码失败，回退 ImageIO {Path}", path);
+            return null;
+        }
     }
 
     /// <summary>ImageIO / Core Image 只接受真实文件路径；SAF 等非本地来源明确报不支持。</summary>
@@ -217,6 +281,8 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
             catch (Exception exception)
             {
                 AppLog.For(typeof(ApplePresentationDecoder)).LogWarning(exception, "RAW 经 CIRawFilter 解码失败，回退 ImageIO (hr={HResult})", exception.HResult);
+                var fallback = TryDecodeNativeRawFallback(path, target, encoding, cancellationToken);
+                if (fallback != null) return fallback;
             }
             finally
             {
@@ -225,6 +291,35 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
         }
 
         return DecodeImageIo(path, target, encoding, cancellationToken, rawFallback: raw);
+    }
+
+    /// <summary>
+    /// CIRawFilter 失败后的原生单帧真开发兜底：经 B1 <c>pvrawdevelop</c> 单帧输出线性 scRGB，
+    /// 成功产物标记 <see cref="DecodeSource.RawDeveloped"/>；库缺失或兜底失败返回 null 交回内嵌预览回落。
+    /// </summary>
+    private static DecodedImage? TryDecodeNativeRawFallback(string path, ProxyDecodeTarget target,
+        PixelEncoding encoding, CancellationToken cancellationToken)
+    {
+        if (RawFallbackServices.FallbackDecoder is not { IsAvailable: true } decoder) return null;
+        try
+        {
+            return decoder.TryDecode(
+                path,
+                target.FallbackMaxLongEdge,
+                encoding,
+                DecodeContext.Priority,
+                cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            AppLog.For(typeof(ApplePresentationDecoder)).LogWarning(
+                exception, "RAW 原生单帧兜底解码失败，回退 ImageIO (hr={HResult})", exception.HResult);
+            return null;
+        }
     }
 
     /// <summary>ImageIO 路径：JPEG/HEIF 常态，也是 RAW 在 Core Image 不可用时的兜底（ImageIO 对 RAW 只给内嵌预览）。</summary>

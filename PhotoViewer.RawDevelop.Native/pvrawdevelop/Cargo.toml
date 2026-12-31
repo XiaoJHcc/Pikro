@@ -19,6 +19,7 @@ test-panic = []
 
 [dependencies]
 rawmakase-core = { path = "../rawmakase/crates/rawmakase-core", default-features = false, features = ["edit", "export"] }
+rawmakase-raw = { path = "../rawmakase/crates/rawmakase-raw" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rawmakase-core = { path = "../rawmakase/crates/rawmakase-core", default-features = false, features = ["edit", "export", "gpu-metal"] }

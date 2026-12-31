@@ -9,6 +9,7 @@
 
 mod frame;
 mod handles;
+mod raw;
 mod status;
 mod text;
 
@@ -20,6 +21,7 @@ pub use frame::{
     PV_VIEW_FULL, PV_VIEW_REGION, pv_frame,
 };
 pub use handles::{pv_cancel, pv_context, pv_export, pv_image, pv_photo, pv_renderer};
+pub use raw::{pv_raw_frame_result, pv_sparse_preview};
 pub use status::{
     PV_ERROR_KIND_CANCELLED, PV_ERROR_KIND_CHANGED, PV_ERROR_KIND_EXISTS, PV_ERROR_KIND_INVALID,
     PV_ERROR_KIND_INVALID_ARGUMENT, PV_ERROR_KIND_INVALID_HANDLE, PV_ERROR_KIND_MISSING,
@@ -37,12 +39,16 @@ use handles::{
     CancelInner, ContextInner, ExportFormat, ExportInner, HandleTag, ImageInner, PhotoInner,
     RendererInner, insert_handle, lock_session, lookup, opaque_ptr, remove_handle,
 };
+use raw::{exif_orientation_from_flip, free_sparse_preview, jpeg_dimensions};
 use rawmakase_core::{
     Cancel, Decode, EditSession, Existing, ExportRequest, Gesture, Include, Parameter,
     RenderOutputSpec,
 };
+use rawmakase_raw::{UNSET, largest_preview_from_file, preview_from_file};
 use status::{PvFailure, PvResult, ffi_status, ffi_value, read_nonempty_string, read_string};
 use std::ffi::{c_char, c_void};
+use std::fs::File;
+use std::io::{Seek, SeekFrom};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -99,6 +105,29 @@ fn precheck_cancel(flag: &Option<Arc<AtomicBool>>) -> PvResult<()> {
 
 fn write_out_handle<T>(out: *mut *mut T, handle: *mut c_void) {
     unsafe { out.write(handle.cast::<T>()) };
+}
+
+fn open_raw_file(path: &str) -> PvResult<File> {
+    File::open(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => PvFailure::new(
+            PV_STATUS_MISSING,
+            PV_ERROR_KIND_MISSING_FILE,
+            format!("failed to open '{path}': {error}"),
+        ),
+        _ => PvFailure::new(
+            PV_STATUS_ERROR,
+            PV_ERROR_KIND_OTHER,
+            format!("failed to open '{path}': {error}"),
+        ),
+    })
+}
+
+fn io_failure(action: &str, path: &str, error: std::io::Error) -> PvFailure {
+    PvFailure::new(
+        PV_STATUS_ERROR,
+        PV_ERROR_KIND_OTHER,
+        format!("failed to {action} '{path}': {error}"),
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -894,6 +923,195 @@ pub unsafe extern "C" fn pv_photo_xmp_packet(photo: *mut pv_photo, out_text: *mu
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pv_text_free(text: *mut pv_text) -> i32 {
     ffi_status(|| unsafe { free_text(text) })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pv_raw_extract_sparse_preview(
+    path: *const c_char,
+    min_long_edge: u32,
+    allow_smaller: i32,
+    max_file_bytes: u64,
+    max_preview_bytes: u64,
+    cancel: *mut pv_cancel,
+    out_preview: *mut pv_sparse_preview,
+) -> i32 {
+    ffi_status(|| {
+        if out_preview.is_null() {
+            return Err(PvFailure::invalid_argument("out_preview is null"));
+        }
+        unsafe { out_preview.write(pv_sparse_preview::empty()) };
+        let flag = cancel_flag(cancel)?;
+        precheck_cancel(&flag)?;
+        let path_string = unsafe { read_nonempty_string(path, "path")? };
+        let mut file = open_raw_file(&path_string)?;
+        let file_len = file
+            .metadata()
+            .map_err(|error| io_failure("read metadata of", &path_string, error))?
+            .len();
+        if max_file_bytes > 0 && file_len > max_file_bytes {
+            return Err(PvFailure::unsupported(format!(
+                "file '{path_string}' is {file_len} bytes, above max_file_bytes {max_file_bytes}"
+            )));
+        }
+        let partial = if min_long_edge > 0 {
+            match preview_from_file(&mut file, min_long_edge) {
+                Some(partial) => Some(partial),
+                None if allow_smaller != 0 => {
+                    file.seek(SeekFrom::Start(0))
+                        .map_err(|error| io_failure("seek", &path_string, error))?;
+                    largest_preview_from_file(&mut file)
+                }
+                None => None,
+            }
+        } else {
+            file.seek(SeekFrom::Start(0))
+                .map_err(|error| io_failure("seek", &path_string, error))?;
+            largest_preview_from_file(&mut file)
+        };
+        let partial = partial.ok_or_else(|| {
+            PvFailure::new(
+                PV_STATUS_MISSING,
+                PV_ERROR_KIND_MISSING,
+                format!("no embedded JPEG preview found in '{path_string}'"),
+            )
+        })?;
+        precheck_cancel(&flag)?;
+        let preview_len = partial.preview.len() as u64;
+        if max_preview_bytes > 0 && preview_len > max_preview_bytes {
+            return Err(PvFailure::unsupported(format!(
+                "embedded preview is {preview_len} bytes, above max_preview_bytes {max_preview_bytes}"
+            )));
+        }
+        let (
+            preview_width,
+            preview_height,
+            source_width,
+            source_height,
+            exif_orientation,
+            bytes_read,
+        ) = {
+            let info = &partial.info;
+            let [preview_width, preview_height] =
+                jpeg_dimensions(&partial.preview).unwrap_or([0, 0]);
+            let (source_width, source_height) = if info.frame[2] != 0
+                && info.frame[3] != 0
+                && info.frame[2] != UNSET
+                && info.frame[3] != UNSET
+            {
+                (info.frame[2], info.frame[3])
+            } else {
+                (info.width, info.height)
+            };
+            (
+                preview_width,
+                preview_height,
+                source_width,
+                source_height,
+                exif_orientation_from_flip(info.flip),
+                partial.read,
+            )
+        };
+        let len = partial.preview.len() as u64;
+        let capacity = partial.preview.capacity() as u64;
+        let (data, _, _) = partial.preview.into_raw_parts();
+        let preview = pv_sparse_preview {
+            data,
+            len,
+            capacity,
+            preview_width,
+            preview_height,
+            source_width,
+            source_height,
+            exif_orientation,
+            flags: 0,
+            bytes_read,
+        };
+        unsafe { out_preview.write(preview) };
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pv_sparse_preview_free(preview: *mut pv_sparse_preview) -> i32 {
+    ffi_status(|| unsafe { free_sparse_preview(preview) })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pv_raw_decode_single_frame(
+    path: *const c_char,
+    max_long_edge: u32,
+    output_spec: i32,
+    gpu_mode: i32,
+    cancel: *mut pv_cancel,
+    out_result: *mut pv_raw_frame_result,
+) -> i32 {
+    ffi_status(|| {
+        if out_result.is_null() {
+            return Err(PvFailure::invalid_argument("out_result is null"));
+        }
+        unsafe { out_result.write(pv_raw_frame_result::empty()) };
+        let (spec, sample_format) = output_spec_from_raw(output_spec)?;
+        let gpu_off = match gpu_mode {
+            PV_GPU_DEFAULT => false,
+            PV_GPU_OFF => true,
+            other => {
+                return Err(PvFailure::invalid_argument(format!(
+                    "gpu_mode must be 0 (default) or 1 (off), got {other}"
+                )));
+            }
+        };
+        let flag = cancel_flag(cancel)?;
+        precheck_cancel(&flag)?;
+        let path_string = unsafe { read_nonempty_string(path, "path")? };
+        let mut builder = rawmakase_core::Context::builder().keep_decodes(false);
+        if gpu_off {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            {
+                builder = builder.gpu(rawmakase_core::Gpu::Off);
+            }
+        }
+        let ctx = builder.build().map_err(PvFailure::from)?;
+        let photo = ctx
+            .open(PathBuf::from(&path_string), core_cancel(&flag))
+            .map_err(PvFailure::from)?;
+        let recipe = photo.adobe_default().map_err(PvFailure::from)?;
+        let image = photo
+            .decode(Decode::Full, core_cancel(&flag))
+            .map_err(PvFailure::from)?;
+        let (source_width, source_height) = image.output_size(&recipe).map_err(PvFailure::from)?;
+        let view = if max_long_edge == 0 {
+            rawmakase_core::View::Full
+        } else {
+            rawmakase_core::View::Fit(max_long_edge)
+        };
+        let mut renderer = ctx.renderer();
+        let output = renderer
+            .render_output(&image, &recipe, view, spec, core_cancel(&flag))
+            .map_err(PvFailure::from)?;
+        let (width, height) = (output.width(), output.height());
+        let channels = u32::try_from(output.channels())
+            .map_err(|_| PvFailure::invalid_argument("render_output channels do not fit u32"))?;
+        let flags = if output.on_gpu() {
+            PV_FRAME_FLAG_ON_GPU
+        } else {
+            0
+        };
+        let samples = output.into_samples16();
+        drop(renderer);
+        drop(image);
+        drop(photo);
+        drop(ctx);
+        let frame = pv_frame::from_u16(samples, width, height, channels, sample_format, flags)?;
+        let result = pv_raw_frame_result {
+            frame,
+            source_width,
+            source_height,
+            exif_orientation: 1,
+            output_spec,
+        };
+        unsafe { out_result.write(result) };
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]

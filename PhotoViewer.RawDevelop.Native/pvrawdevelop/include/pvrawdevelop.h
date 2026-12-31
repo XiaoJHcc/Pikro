@@ -110,6 +110,51 @@ typedef struct pv_frame {
 } pv_frame;
 
 /*
+ * Owned embedded preview extracted without reading the sensor data.
+ * On 64-bit targets sizeof(pv_sparse_preview) == 56: data at 0, len 8,
+ * capacity 16, preview_width 24, preview_height 28, source_width 32,
+ * source_height 36, exif_orientation 40, flags 44, bytes_read 48.
+ * `data/len/capacity` own a Rust Vec<u8> (byte length len) and must be
+ * released once with pv_sparse_preview_free(&preview); never copy the struct
+ * by value and free both copies. `preview_width/height` are 0x0 when the
+ * preview's JPEG frame header cannot be read. `source_width/height` are the
+ * effective cropped size from the header, before `flip` is applied.
+ * `exif_orientation` is 1..=8 converted from RAWmakase's flip bit code.
+ * `flags` is reserved and always 0. `bytes_read` is the number of bytes read
+ * from the file while extracting the preview.
+ */
+typedef struct pv_sparse_preview {
+    uint8_t *data;
+    uint64_t len;
+    uint64_t capacity;
+    uint32_t preview_width;
+    uint32_t preview_height;
+    uint32_t source_width;
+    uint32_t source_height;
+    uint32_t exif_orientation;
+    uint32_t flags;
+    uint64_t bytes_read;
+} pv_sparse_preview;
+
+/*
+ * One rendered frame plus the effective full-resolution size of the decoded
+ * photo. On 64-bit targets sizeof(pv_raw_frame_result) == 64: frame at 0
+ * (48 bytes), source_width 48, source_height 52, exif_orientation 56,
+ * output_spec 60. `source_width/height` come from
+ * Image::output_size(recipe): cropped and oriented full size. The frame's
+ * pixels are already oriented and cropped once, so `exif_orientation` is
+ * always 1. `output_spec` echoes the PV_RENDER_OUTPUT_* value used.
+ * Release `frame` with pv_frame_free(&result.frame).
+ */
+typedef struct pv_raw_frame_result {
+    pv_frame frame;
+    uint32_t source_width;
+    uint32_t source_height;
+    uint32_t exif_orientation;
+    int32_t output_spec;
+} pv_raw_frame_result;
+
+/*
  * format: PV_EXPORT_JPEG (0) or PV_EXPORT_TIFF (1); target extension must match.
  * quality: 1..=100 (validated for both formats; applied to JPEG encoding).
  * long_edge: maximum long edge in pixels, 0 for full size (never enlarged).
@@ -338,6 +383,38 @@ PV_API pv_status pv_photo_xmp_packet(pv_photo *photo, pv_text *out_text);
  */
 PV_API pv_status pv_photo_recipe_json(pv_photo *photo, pv_text *out_text);
 PV_API pv_status pv_text_free(pv_text *text);
+
+/*
+ * Extracts an embedded JPEG preview from a RAW without reading its sensor
+ * data. `out_preview` is zeroed on entry. If max_file_bytes > 0 and the file
+ * is larger, returns PV_STATUS_UNSUPPORTED before allocating sparse reads.
+ * With min_long_edge > 0 the smallest preview reaching that long edge is
+ * requested; if none reaches it and allow_smaller != 0, the largest preview
+ * is used instead. With min_long_edge == 0 the largest preview is used.
+ * Returns PV_STATUS_MISSING when no preview is found. If max_preview_bytes > 0
+ * and the extracted preview is larger, returns PV_STATUS_UNSUPPORTED.
+ * On PV_STATUS_OK the caller owns `out_preview` and releases it once with
+ * pv_sparse_preview_free(&preview). cancel may be NULL.
+ */
+PV_API pv_status pv_raw_extract_sparse_preview(
+    const char *path, uint32_t min_long_edge, int32_t allow_smaller,
+    uint64_t max_file_bytes, uint64_t max_preview_bytes, pv_cancel *cancel,
+    pv_sparse_preview *out_preview);
+PV_API pv_status pv_sparse_preview_free(pv_sparse_preview *preview);
+
+/*
+ * Fallback single-frame decode for non-native RAW formats, with no resident
+ * cache: builds a short-lived context with keep_decodes(false), opens the
+ * photo, uses Photo::adobe_default() (camera white balance and 0 EV, never
+ * loading any .xmp sidecar), decodes full resolution, renders with
+ * View::Full when max_long_edge == 0 or View::Fit(max_long_edge) otherwise,
+ * and drops the renderer, image, photo and context before returning.
+ * out_result is zeroed on entry; output_spec is one of PV_RENDER_OUTPUT_*,
+ * gpu_mode is PV_GPU_DEFAULT or PV_GPU_OFF. cancel may be NULL.
+ */
+PV_API pv_status pv_raw_decode_single_frame(
+    const char *path, uint32_t max_long_edge, int32_t output_spec,
+    int32_t gpu_mode, pv_cancel *cancel, pv_raw_frame_result *out_result);
 
 PV_API pv_status pv_frame_free(pv_frame *frame);
 

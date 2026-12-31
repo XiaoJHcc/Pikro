@@ -83,6 +83,17 @@ cargo fmt --check
 
 一个句柄销毁后其值永久失效，再传给任何 API 都返回 `PV_STATUS_INVALID_HANDLE`，重复销毁同一指针也只会得到该错误码而不会二次释放内存。`Context` 内部被 `Photo` 克隆引用，因此提前销毁 C# 侧 `Context` 句柄不会使存活的 `Photo` 悬垂，但仍应按上述顺序销毁以控制资源峰值。
 
+## 稀疏内嵌预览与单帧兜底解码
+
+`pv_raw_extract_sparse_preview` 通过 `rawmakase-raw` 的分片读取（`preview_from_file` / `largest_preview_from_file`）在不读取传感器数据的前提下提取内嵌 JPEG 预览，输出 `pv_sparse_preview`（64 位平台 `sizeof == 56`：`data` 0、`len` 8、`capacity` 16、`preview_width` 24、`preview_height` 28、`source_width` 32、`source_height` 36、`exif_orientation` 40、`flags` 44、`bytes_read` 48）：
+
+- 入口先将 `*out_preview` 清零并检查取消令牌。`max_file_bytes > 0` 且文件更大时直接返回 `PV_STATUS_UNSUPPORTED`，避免为巨型文件分配稀疏读取缓冲；提取结果超过 `max_preview_bytes > 0` 时同样返回 `PV_STATUS_UNSUPPORTED`。
+- `min_long_edge > 0` 时先请求达到该长边的最小预览；若不存在且 `allow_smaller != 0`，重置文件游标后改取最大预览；`min_long_edge == 0` 直接取最大预览。仍无预览时返回 `PV_STATUS_MISSING`。
+- 源尺寸优先取头部默认裁切 `frame[2..3]`（非零且不为 `UNSET`），否则取可见区 `width/height`。`exif_orientation` 由 RAWmakase 的 `flip` 位编码逆映射为 EXIF `1..=8`（`0→1、1→2、2→4、3→3、4→5、5→8、6→6、7→7`，未知值回退 `1`），`flags` 保留为 0。`preview_width/height` 从 JPEG 首个 SOF 段解析，无法读出时为 `0×0`。
+- 成功时 `data/len/capacity` 移交一块 Rust `Vec<u8>` 所有权，调用方须且仅须调用一次 `pv_sparse_preview_free(&preview)`；释放后结构体清零，重复释放、`NULL`、`len > capacity` 或容量溢出返回 `PV_STATUS_INVALID_ARGUMENT`。严禁按值复制后重复释放。
+
+`pv_raw_decode_single_frame` 提供非原生 RAW 的单帧兜底解码，无常驻缓存：每次调用创建并销毁短命 `Context`（`keep_decodes(false)`，`gpu_mode == PV_GPU_OFF` 时关闭 GPU），以 `Photo::adobe_default()` 为基线（相机白平衡 + 0 EV，不加载任何 `.xmp` 调色侧车），全分辨率解码后按 `max_long_edge == 0 ? View::Full : View::Fit(max_long_edge)` 渲染 `output_spec`，随后显式释放 renderer、image、photo、ctx 再返回 `pv_raw_frame_result`（64 位平台 `sizeof == 64`：`frame` 0、`source_width` 48、`source_height` 52、`exif_orientation` 56、`output_spec` 60）。`source_width/height` 取自 `Image::output_size(&recipe)`（已裁切、已摆正的有效全尺寸），因输出像素已摆正一次故 `exif_orientation` 固定为 `1`，`output_spec` 回显传入的 `PV_RENDER_OUTPUT_*`；帧缓冲用 `pv_frame_free(&result.frame)` 释放。入口先清零 `*out_result`，校验 `output_spec`、`gpu_mode` 与取消令牌，失败时不留下任何已分配帧。
+
 ## XMP 互通与 UTF-8 文本释放
 
 跨 ABI 返回的 UTF-8 字符串统一使用拥有所有权的 `pv_text` 结构（不使用 Base64）：

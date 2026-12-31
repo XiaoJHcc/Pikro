@@ -11,6 +11,7 @@ using PhotoViewer.Core.Decoding;
 using PhotoViewer.Core.Decoding.Heif;
 using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Memory;
+using PhotoViewer.Core.RawDevelop;
 using PhotoViewer.Core.Storage;
 using MetadataExtractor.Formats.Exif;
 using MetadataExtractor;
@@ -44,6 +45,7 @@ public static class ThumbnailService
     {
         if (file == null) return Array.Empty<ThumbnailSource>();
 
+        ThumbnailSource? sparseSource = await TryCreateRawSparseSourceAsync(file, CancellationToken.None).ConfigureAwait(false);
         try
         {
             IReadOnlyList<MetadataExtractor.Directory> directories;
@@ -55,14 +57,18 @@ public static class ThumbnailService
             bool isHeif = HeifLoader.IsHeifFile(file);
             var orientation = ImageOrientationInfo.FromDirectories(directories, isHeif);
             // 诊断出口返回的来源可能在流关闭后由外部调用：不交出复用流，来源闭包自行开流。
-            return isHeif
+            var sources = isHeif
                 ? await EnumerateHeifSourcesAsync(file, directories, orientation, null, CancellationToken.None).ConfigureAwait(false)
                 : EnumerateNonHeifSources(file, directories, null, CancellationToken.None);
+            if (sparseSource == null) return sources;
+            var combined = new List<ThumbnailSource>(sources.Count + 1) { sparseSource };
+            combined.AddRange(sources);
+            return combined;
         }
         catch (Exception ex)
         {
             Log.LogWarning(ex, "Failed to enumerate thumbnail sources ({FileName})", file.Name);
-            return Array.Empty<ThumbnailSource>();
+            return sparseSource == null ? Array.Empty<ThumbnailSource>() : [sparseSource];
         }
     }
 
@@ -106,6 +112,20 @@ public static class ThumbnailService
                 .ConfigureAwait(false);
             if (direct != null) return direct;
             if (!file.Profile.AllowFullScanMetadata) return null;
+        }
+
+        // 本地 RAW 优先走 B1 稀疏内嵌预览，避免为缺标准 EXIF 缩略图的 RAW 触发全尺寸开发。
+        if (RawLoader.IsRawFile(file) && file.TryGetLocalPath() is { Length: > 0 } rawLocalPath)
+        {
+            var sparse = await TryDecodeRawSparseThumbnailAsync(rawLocalPath, targetShortSide, ct).ConfigureAwait(false);
+            if (sparse != null) return sparse;
+        }
+
+        // 远端协议 RAW 没有本地路径时不得为缩略图打开整文件流触发物化。
+        if (RawLoader.IsRawFile(file) && file.TryGetLocalPath() is not { Length: > 0 } &&
+            !file.Profile.AllowFullScanMetadata)
+        {
+            return null;
         }
 
         bool isHeif = HeifLoader.IsHeifFile(file);
@@ -673,6 +693,130 @@ public static class ThumbnailService
         catch (Exception ex)
         {
             Log.LogWarning(ex, "Failed to decode thumbnail bytes");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 本地 RAW 稀疏预览来源：仅经 B1 无 UI 原生端口读取容器头与内嵌 JPEG 段，供诊断枚举；
+    /// 非本地来源或端口不可用时返回 null，绝不打开整文件流。
+    /// </summary>
+    private static async Task<ThumbnailSource?> TryCreateRawSparseSourceAsync(IFileRef file, CancellationToken ct)
+    {
+        if (!RawLoader.IsRawFile(file) || file.TryGetLocalPath() is not { Length: > 0 } localPath) return null;
+        if (RawFallbackServices.SparsePreview is not { IsAvailable: true } sparse) return null;
+
+        RawSparsePreviewResult? preview;
+        try
+        {
+            preview = await Task.Run(
+                () => sparse.TryExtract(localPath, minLongEdge: 512, allowSmaller: true, ct),
+                ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.LogWarning(ex, "ThumbnailService: RAW 稀疏预览来源枚举失败 ({FileName})", file.Name);
+            return null;
+        }
+
+        if (preview is null || preview.JpegBytes is not { Length: > 100 } bytes || !IsJpegBytes(bytes)) return null;
+        var dims = JpegDimensionReader.TryReadDimensions(bytes);
+        int width = dims.width > 0 ? dims.width : preview.PreviewWidth;
+        int height = dims.height > 0 ? dims.height : preview.PreviewHeight;
+        if (width <= 0 || height <= 0) return null;
+
+        var captured = preview;
+        return new ThumbnailSource(
+            width,
+            height,
+            ThumbnailOrigin.RawSparsePreview,
+            isPreRotated: false,
+            loaderAsync: target => Task.FromResult(DecodeRawSparsePreview(captured, target)));
+    }
+
+    private static async Task<DecodedImage?> TryDecodeRawSparseThumbnailAsync(
+        string localPath, int targetShortSide, CancellationToken ct)
+    {
+        if (RawFallbackServices.SparsePreview is not { IsAvailable: true } sparse) return null;
+
+        RawSparsePreviewResult? preview;
+        try
+        {
+            int minLongEdge = (int)Math.Min(int.MaxValue, (long)targetShortSide * 2);
+            minLongEdge = Math.Max(minLongEdge, 512);
+            preview = await Task.Run(
+                () => sparse.TryExtract(localPath, minLongEdge, allowSmaller: true, ct),
+                ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.LogWarning(ex, "ThumbnailService: RAW 稀疏预览提取失败 ({FileName})", Path.GetFileName(localPath));
+            return null;
+        }
+
+        return preview is null ? null : DecodeRawSparsePreview(preview, targetShortSide);
+    }
+
+    /// <summary>
+    /// 把 RAW 稀疏预览 JPEG 缩解码到目标短边，并按结果携带的源尺寸与 EXIF 方向完成方向对齐、
+    /// letterbox 裁剪与 sRGB8 出口；所有权完全在方法内闭合。
+    /// </summary>
+    private static DecodedImage? DecodeRawSparsePreview(RawSparsePreviewResult preview, int targetShortSide)
+    {
+        if (targetShortSide <= 0 || preview.JpegBytes is not { Length: > 100 } data || !IsJpegBytes(data)) return null;
+        try
+        {
+            var dims = JpegDimensionReader.TryReadDimensions(data);
+            int byteWidth = dims.width > 0 ? dims.width : preview.PreviewWidth;
+            int byteHeight = dims.height > 0 ? dims.height : preview.PreviewHeight;
+            if (byteWidth <= 0 || byteHeight <= 0) return null;
+
+            int sourceWidth = preview.SourceWidth > 0 ? preview.SourceWidth : byteWidth;
+            int sourceHeight = preview.SourceHeight > 0 ? preview.SourceHeight : byteHeight;
+            double ratio = (double)targetShortSide / Math.Min(byteWidth, byteHeight);
+            if (ratio >= 1.0) ratio = 1.0;
+            int decodeWidth = Math.Max(1, (int)Math.Round(byteWidth * ratio));
+            int decodeHeight = Math.Max(1, (int)Math.Round(byteHeight * ratio));
+            int longEdge = Math.Max(decodeWidth, decodeHeight);
+            bool fullSize = Math.Max(byteWidth, byteHeight) >= Math.Max(sourceWidth, sourceHeight) &&
+                Math.Min(byteWidth, byteHeight) >= Math.Min(sourceWidth, sourceHeight);
+            var decodeSource = fullSize ? DecodeSource.EmbeddedFullPreview : DecodeSource.EmbeddedReducedPreview;
+
+            using var stream = new MemoryStream(data, writable: false);
+            var decoded = SkiaImageCodec.DecodeToLongEdge(
+                stream,
+                longEdge,
+                PixelEncoding.Bgra32,
+                outputOrientation: 1,
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                decodeSource: decodeSource);
+            if (decoded == null) return null;
+
+            int orientationCode = preview.ExifOrientation is >= 1 and <= 8 ? preview.ExifOrientation : 1;
+            var (rotationCw, mirror) = ImageOrientationMapping.ToDisplay(orientationCode);
+            var orientation = new ImageOrientationInfo(rotationCw, mirror, sourceWidth, sourceHeight);
+            var marker = new ThumbnailSource(
+                preview.PreviewWidth,
+                preview.PreviewHeight,
+                ThumbnailOrigin.RawSparsePreview,
+                isPreRotated: false,
+                loaderAsync: static _ => Task.FromResult<DecodedImage?>(null));
+            var aligned = AlignOrientationIfNeeded(decoded, marker, orientation);
+            var cropped = CropLetterboxByMetadata(aligned, orientation);
+            return ToSrgb(cropped);
+        }
+        catch (Exception ex)
+        {
+            Log.LogWarning(ex, "ThumbnailService: RAW 稀疏预览解码失败");
             return null;
         }
     }

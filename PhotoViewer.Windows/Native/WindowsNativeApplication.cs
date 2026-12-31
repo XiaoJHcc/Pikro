@@ -12,6 +12,7 @@ using PhotoViewer.Core.AI;
 using PhotoViewer.Core.Image;
 using PhotoViewer.Core.Memory;
 using PhotoViewer.Core.Platform;
+using PhotoViewer.Core.RawDevelop;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.ViewModels.Hosting;
 using PhotoViewer.Windows.Core;
@@ -368,6 +369,7 @@ internal static class WindowsNativeApplication
         FastHeifDecoder.ConfigureHardwareDecoder(WindowsHardwareHevcDecoder.Instance);
         AppBootstrap.RegisterHeifDecoder(new LibHeifDecoder());
         AppBootstrap.RegisterRawDecoder(new WindowsRawDecoderAdapter());
+        RawFallbackServices.TryInitializeNative();
         AppBootstrap.RegisterPresentationDecoder(new WindowsPresentationDecoder(), new WindowsPresentationEncodingPolicy());
         AppBootstrap.RegisterPerformanceBudget(new WindowsPerformanceBudget());
         AppBootstrap.RegisterLayoutCapabilities(phoneLayout: false, automaticCacheLimit: false);
