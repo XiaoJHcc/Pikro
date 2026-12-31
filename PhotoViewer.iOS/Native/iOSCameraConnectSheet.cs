@@ -1048,9 +1048,11 @@ internal sealed class SonyLanConnectViewController : UITableViewController, ICam
 
         _guideCell = iOSCameraSheetUi.CreateGuideCardCell(
         [
-            Strings.Camera.LanStep1,
-            Strings.Camera.LanStep2,
-            Strings.Camera.LanStep3,
+            new GuideItem(0, Strings.Camera.LanGuideWifi),
+            new GuideItem(1, Strings.Camera.LanGuideWifiOn),
+            new GuideItem(1, Strings.Camera.LanGuideAp),
+            new GuideItem(1, Strings.Camera.LanGuideIp),
+            new GuideItem(0, Strings.Camera.LanGuidePcRemote),
         ]);
         _ipCell = iOSCameraSheetUi.CreateTextFieldCell(
             placeholder: Strings.Camera.ManualHost,
@@ -1162,8 +1164,8 @@ internal sealed class SonyCredentialsViewController : UITableViewController, ICa
 
         _guideCell = iOSCameraSheetUi.CreateGuideCardCell(
         [
-            Strings.Camera.AuthStep1,
-            Strings.Camera.AuthStep2,
+            new GuideItem(0, Strings.Camera.AuthGuideMenu),
+            new GuideItem(1, Strings.Camera.AuthGuideInfo),
         ]);
         _usernameCell = iOSCameraSheetUi.CreateTextFieldCell(
             placeholder: Strings.Camera.Username,
@@ -1563,33 +1565,33 @@ internal static class iOSCameraSheetUi
         else cell.AccessibilityTraits |= UIAccessibilityTrait.NotEnabled;
     }
 
-    internal static UITableViewCell CreateGuideCardCell(IReadOnlyList<string> steps)
+    internal static UITableViewCell CreateGuideCardCell(IReadOnlyList<GuideItem> items)
     {
         var cell = new UITableViewCell(UITableViewCellStyle.Default, null)
         {
             SelectionStyle = UITableViewCellSelectionStyle.None,
         };
-        var labels = new UIView[steps.Count];
-        for (int index = 0; index < steps.Count; index++)
+        UIFont bodyFont = UIFont.PreferredSubheadline!;
+        var rows = new UIView[items.Count];
+        for (int index = 0; index < items.Count; index++)
         {
-            labels[index] = new UILabel
-            {
-                Text = steps[index],
-                Font = UIFont.PreferredSubheadline!,
-                AdjustsFontForContentSizeCategory = true,
-                TextColor = UIColor.SecondaryLabel,
-                Lines = 0,
-                TranslatesAutoresizingMaskIntoConstraints = false,
-            };
+            GuideItem item = items[index];
+            rows[index] = CreateGuideRow(item, bodyFont);
         }
 
-        var stack = new UIStackView(labels)
+        var stack = new UIStackView(rows)
         {
             Axis = UILayoutConstraintAxis.Vertical,
             Alignment = UIStackViewAlignment.Fill,
-            Spacing = 10,
+            Spacing = 8,
             TranslatesAutoresizingMaskIntoConstraints = false,
         };
+        for (int index = 1; index < items.Count; index++)
+        {
+            if (items[index].IndentLevel == 0 && items[index - 1].IndentLevel > 0)
+                stack.SetCustomSpacing(14, rows[index - 1]);
+        }
+
         cell.ContentView.AddSubview(stack);
         NSLayoutConstraint.ActivateConstraints(
         [
@@ -1599,6 +1601,138 @@ internal static class iOSCameraSheetUi
             stack.BottomAnchor.ConstraintEqualTo(cell.ContentView.BottomAnchor, -14),
         ]);
         return cell;
+    }
+
+    private static UIView CreateGuideRow(GuideItem item, UIFont bodyFont)
+    {
+        var container = new UIView { TranslatesAutoresizingMaskIntoConstraints = false };
+        var bullet = new UILabel
+        {
+            Text = item.IndentLevel == 0 ? "•" : "◦",
+            Font = bodyFont,
+            TextColor = item.IndentLevel == 0 ? UIColor.SecondaryLabel : UIColor.TertiaryLabel,
+            TextAlignment = UITextAlignment.Center,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+        var content = new UILabel
+        {
+            AttributedText = BuildGuideAttributedText(item.Template, bodyFont),
+            Lines = 0,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+
+        nfloat indent = item.IndentLevel * 18f;
+        container.AddSubview(bullet);
+        container.AddSubview(content);
+        NSLayoutConstraint.ActivateConstraints(
+        [
+            bullet.LeadingAnchor.ConstraintEqualTo(container.LeadingAnchor, indent),
+            bullet.TopAnchor.ConstraintEqualTo(container.TopAnchor, 1),
+            bullet.WidthAnchor.ConstraintEqualTo(14),
+            content.LeadingAnchor.ConstraintEqualTo(bullet.TrailingAnchor, 4),
+            content.TrailingAnchor.ConstraintEqualTo(container.TrailingAnchor),
+            content.TopAnchor.ConstraintEqualTo(container.TopAnchor),
+            content.BottomAnchor.ConstraintEqualTo(container.BottomAnchor),
+        ]);
+        return container;
+    }
+
+    private static NSAttributedString BuildGuideAttributedText(string template, UIFont bodyFont)
+    {
+        var paragraph = new NSMutableParagraphStyle { LineSpacing = 5 };
+        var baseAttributes = new UIStringAttributes
+        {
+            Font = bodyFont,
+            ForegroundColor = UIColor.SecondaryLabel,
+            ParagraphStyle = paragraph,
+        };
+        UIFont chipFont = UIFont.SystemFontOfSize(Math.Max(11f, (float)bodyFont.PointSize - 0.5f), UIFontWeight.Medium)!;
+
+        var result = new NSMutableAttributedString();
+        int cursor = 0;
+        while (cursor < template.Length)
+        {
+            int open = template.IndexOf('`', cursor);
+            if (open < 0)
+            {
+                result.Append(new NSAttributedString(template[cursor..], baseAttributes));
+                break;
+            }
+
+            int close = template.IndexOf('`', open + 1);
+            if (close < 0)
+            {
+                result.Append(new NSAttributedString(template[cursor..], baseAttributes));
+                break;
+            }
+
+            if (open > cursor)
+                result.Append(new NSAttributedString(template[cursor..open], baseAttributes));
+
+            string chipText = template[(open + 1)..close];
+            if (chipText.Length > 0)
+            {
+                NSTextAttachment attachment = CreateMenuChipAttachment(chipText, chipFont, bodyFont);
+                var chipString = new NSMutableAttributedString(NSAttributedString.FromAttachment(attachment));
+                chipString.AddAttribute(UIStringAttributeKey.ParagraphStyle, paragraph, new NSRange(0, chipString.Length));
+                result.Append(chipString);
+            }
+
+            cursor = close + 1;
+        }
+
+        return result;
+    }
+
+    private static NSTextAttachment CreateMenuChipAttachment(string text, UIFont chipFont, UIFont bodyFont)
+    {
+        const float padX = 6f;
+        const float padY = 2f;
+        const float outerMarginX = 2.5f;
+        const float cornerRadius = 5f;
+
+        var darkTrait = UITraitCollection.FromUserInterfaceStyle(UIUserInterfaceStyle.Dark);
+        UIColor textColor = UIColor.Label.GetResolvedColor(darkTrait);
+        UIColor fillColor = UIColor.FromWhiteAlpha(1f, 0.12f);
+        UIColor borderColor = UIColor.FromWhiteAlpha(1f, 0.18f);
+
+        var textAttrs = new UIStringAttributes
+        {
+            Font = chipFont,
+            ForegroundColor = textColor,
+        };
+        var nsText = new NSString(text);
+        CGSize textSize = nsText.GetSizeUsingAttributes(textAttrs);
+
+        nfloat pillWidth = (nfloat)Math.Ceiling(textSize.Width) + padX * 2f;
+        nfloat pillHeight = (nfloat)Math.Ceiling(textSize.Height) + padY * 2f;
+        var canvasSize = new CGSize(pillWidth + outerMarginX * 2f, pillHeight);
+
+        var format = UIGraphicsImageRendererFormat.DefaultFormat;
+        format.Opaque = false;
+        var renderer = new UIGraphicsImageRenderer(canvasSize, format);
+        UIImage image = renderer.CreateImage(_ =>
+        {
+            var pillRect = new CGRect(outerMarginX + 0.25f, 0.25f, pillWidth - 0.5f, pillHeight - 0.5f);
+            using var path = UIBezierPath.FromRoundedRect(pillRect, cornerRadius);
+            fillColor.SetFill();
+            path.Fill();
+            borderColor.SetStroke();
+            path.LineWidth = 0.5f;
+            path.Stroke();
+
+            var textOrigin = new CGPoint(
+                outerMarginX + (pillWidth - textSize.Width) / 2f,
+                (pillHeight - textSize.Height) / 2f);
+            nsText.DrawString(textOrigin, textAttrs);
+        });
+
+        nfloat baselineOffset = chipFont.Descender - padY + (bodyFont.CapHeight - chipFont.CapHeight) / 2f;
+        return new NSTextAttachment
+        {
+            Image = image,
+            Bounds = new CGRect(0, baselineOffset, canvasSize.Width, canvasSize.Height),
+        };
     }
 
     internal static UITableViewCell CreateTextFieldCell(
@@ -1710,6 +1844,8 @@ internal static class iOSCameraSheetUi
         return string.Empty;
     }
 }
+
+internal readonly record struct GuideItem(int IndentLevel, string Template);
 
 internal sealed class SectionData(string? header)
 {

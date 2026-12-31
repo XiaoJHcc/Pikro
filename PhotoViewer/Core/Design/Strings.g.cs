@@ -1239,16 +1239,20 @@ public static partial class Strings
         public static string Unsupported => StringCatalog.Get("camera.unsupported");
         /// <summary>camera.ok (CAM-01)：弹窗确认按钮</summary>
         public static string Ok => StringCatalog.Get("camera.ok");
-        /// <summary>camera.lanStep1 (CAM-01)：Sony 本地局域网连接步骤 1</summary>
-        public static string LanStep1 => StringCatalog.Get("camera.lanStep1");
-        /// <summary>camera.lanStep2 (CAM-01)：Sony 本地局域网连接步骤 2</summary>
-        public static string LanStep2 => StringCatalog.Get("camera.lanStep2");
-        /// <summary>camera.lanStep3 (CAM-01)：Sony 本地局域网连接步骤 3</summary>
-        public static string LanStep3 => StringCatalog.Get("camera.lanStep3");
-        /// <summary>camera.authStep1 (CAM-01)：Sony 访问身份验证步骤 1</summary>
-        public static string AuthStep1 => StringCatalog.Get("camera.authStep1");
-        /// <summary>camera.authStep2 (CAM-01)：Sony 访问身份验证步骤 2</summary>
-        public static string AuthStep2 => StringCatalog.Get("camera.authStep2");
+        /// <summary>camera.lanGuideWifi (CAM-01)：Sony 本地局域网引导：Wi-Fi 菜单入口</summary>
+        public static string LanGuideWifi => StringCatalog.Get("camera.lanGuideWifi");
+        /// <summary>camera.lanGuideWifiOn (CAM-01)：Sony 本地局域网引导：开启 Wi-Fi 连接</summary>
+        public static string LanGuideWifiOn => StringCatalog.Get("camera.lanGuideWifiOn");
+        /// <summary>camera.lanGuideAp (CAM-01)：Sony 本地局域网引导：连接至同一局域网</summary>
+        public static string LanGuideAp => StringCatalog.Get("camera.lanGuideAp");
+        /// <summary>camera.lanGuideIp (CAM-01)：Sony 本地局域网引导：查看 IP 地址</summary>
+        public static string LanGuideIp => StringCatalog.Get("camera.lanGuideIp");
+        /// <summary>camera.lanGuidePcRemote (CAM-01)：Sony 本地局域网引导：开启电脑遥控功能</summary>
+        public static string LanGuidePcRemote => StringCatalog.Get("camera.lanGuidePcRemote");
+        /// <summary>camera.authGuideMenu (CAM-01)：Sony 访问身份验证引导：网络选项菜单入口</summary>
+        public static string AuthGuideMenu => StringCatalog.Get("camera.authGuideMenu");
+        /// <summary>camera.authGuideInfo (CAM-01)：Sony 访问身份验证引导：查看用户与密码</summary>
+        public static string AuthGuideInfo => StringCatalog.Get("camera.authGuideInfo");
         /// <summary>camera.manualHost (CAM-01)：连接引导：手动输入 IP</summary>
         public static string ManualHost => StringCatalog.Get("camera.manualHost");
         /// <summary>camera.connect (CAM-01)：连接操作</summary>
@@ -1386,8 +1390,8 @@ internal static class GeneratedStringTables
                 ["app.name.standard"] = "Pikro",
                 ["camera.addCamera"] = "添加相机",
                 ["camera.allPhotos"] = "全部照片",
-                ["camera.authStep1"] = "1. 打开相机菜单「网络」→「网络选项」",
-                ["camera.authStep2"] = "2. 「访问身份验证信息」找到「用户」「密码」",
+                ["camera.authGuideInfo"] = "`访问身份验证信息`记下`用户``密码`",
+                ["camera.authGuideMenu"] = "相机菜单→`网络`→`网络选项`",
                 ["camera.back"] = "返回",
                 ["camera.cancel"] = "取消",
                 ["camera.connect"] = "连接",
@@ -1409,9 +1413,11 @@ internal static class GeneratedStringTables
                 ["camera.hostKey"] = "主机指纹",
                 ["camera.hostKeyChanged"] = "主机指纹已变化",
                 ["camera.hotspot"] = "相机热点",
-                ["camera.lanStep1"] = "1. 打开相机菜单「网络」→「Wi-Fi」",
-                ["camera.lanStep2"] = "2. 「访问点手动设置」连接至同一个局域网（路由器或本机热点）",
-                ["camera.lanStep3"] = "3. 「显示Wi-Fi信息」找到「IP地址」",
+                ["camera.lanGuideAp"] = "`访问点手动设置`连接至同一个局域网（路由器或本机热点）",
+                ["camera.lanGuideIp"] = "`显示Wi-Fi信息`记下`IP地址`",
+                ["camera.lanGuidePcRemote"] = "相机菜单→`网络`→`连接/电脑遥控`→`电脑遥控功能`→`开`",
+                ["camera.lanGuideWifi"] = "相机菜单→`网络`→`Wi-Fi`",
+                ["camera.lanGuideWifiOn"] = "`Wi-Fi连接`→`开`",
                 ["camera.localLan"] = "本地局域网",
                 ["camera.manualHost"] = "IP地址",
                 ["camera.ok"] = "好",
@@ -1993,8 +1999,8 @@ internal static class GeneratedStringTables
                 ["app.name.standard"] = "Pikro",
                 ["camera.addCamera"] = "Add Camera",
                 ["camera.allPhotos"] = "All Photos",
-                ["camera.authStep1"] = "1. Open camera menu Network → Network Option",
-                ["camera.authStep2"] = "2. Open Access Authen. Info to find User and Password",
+                ["camera.authGuideInfo"] = "`Access Authen. Info` to note `User` and `Password`",
+                ["camera.authGuideMenu"] = "Camera Menu → `Network` → `Network Option`",
                 ["camera.back"] = "Back",
                 ["camera.cancel"] = "Cancel",
                 ["camera.connect"] = "Connect",
@@ -2016,9 +2022,11 @@ internal static class GeneratedStringTables
                 ["camera.hostKey"] = "Host Key",
                 ["camera.hostKeyChanged"] = "Host Key Changed",
                 ["camera.hotspot"] = "Camera Hotspot",
-                ["camera.lanStep1"] = "1. Open camera menu Network → Wi-Fi",
-                ["camera.lanStep2"] = "2. Use Access Point Set. to join the same LAN (router or personal hotspot)",
-                ["camera.lanStep3"] = "3. Open Disp. Wi-Fi Info. to find the IP Address",
+                ["camera.lanGuideAp"] = "`Access Point Set.` to join the same LAN (router or hotspot)",
+                ["camera.lanGuideIp"] = "`Display Wi-Fi Info.` to note the `IP Address`",
+                ["camera.lanGuidePcRemote"] = "Camera Menu → `Network` → `Cnct./PC Remote` → `PC Remote Function` → `On`",
+                ["camera.lanGuideWifi"] = "Camera Menu → `Network` → `Wi-Fi`",
+                ["camera.lanGuideWifiOn"] = "`Wi-Fi Connect` → `On`",
                 ["camera.localLan"] = "Local Network",
                 ["camera.manualHost"] = "IP Address",
                 ["camera.ok"] = "OK",

@@ -3087,30 +3087,40 @@
       "spec": "CAM-01",
       "desc": "弹窗确认按钮"
     },
-    "camera.lanStep1": {
+    "camera.lanGuideWifi": {
       "group": "camera",
       "spec": "CAM-01",
-      "desc": "Sony 本地局域网连接步骤 1"
+      "desc": "Sony 本地局域网引导：Wi-Fi 菜单入口"
     },
-    "camera.lanStep2": {
+    "camera.lanGuideWifiOn": {
       "group": "camera",
       "spec": "CAM-01",
-      "desc": "Sony 本地局域网连接步骤 2"
+      "desc": "Sony 本地局域网引导：开启 Wi-Fi 连接"
     },
-    "camera.lanStep3": {
+    "camera.lanGuideAp": {
       "group": "camera",
       "spec": "CAM-01",
-      "desc": "Sony 本地局域网连接步骤 3"
+      "desc": "Sony 本地局域网引导：连接至同一局域网"
     },
-    "camera.authStep1": {
+    "camera.lanGuideIp": {
       "group": "camera",
       "spec": "CAM-01",
-      "desc": "Sony 访问身份验证步骤 1"
+      "desc": "Sony 本地局域网引导：查看 IP 地址"
     },
-    "camera.authStep2": {
+    "camera.lanGuidePcRemote": {
       "group": "camera",
       "spec": "CAM-01",
-      "desc": "Sony 访问身份验证步骤 2"
+      "desc": "Sony 本地局域网引导：开启电脑遥控功能"
+    },
+    "camera.authGuideMenu": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "Sony 访问身份验证引导：网络选项菜单入口"
+    },
+    "camera.authGuideInfo": {
+      "group": "camera",
+      "spec": "CAM-01",
+      "desc": "Sony 访问身份验证引导：查看用户与密码"
     },
     "camera.manualHost": {
       "group": "camera",
