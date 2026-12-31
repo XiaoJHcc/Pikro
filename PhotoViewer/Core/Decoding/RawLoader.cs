@@ -65,14 +65,8 @@ public static class RawLoader
     /// <summary>当前解码器产物是否已是显示朝向。</summary>
     public static bool OutputPreRotated => _decoder?.IsSupported == true && _decoder.OutputPreRotated;
 
-    // 与设置页「RAW」格式组的扩展名保持一致
-    public static bool IsRawFile(string filePath)
-    {
-        if (string.IsNullOrEmpty(filePath)) return false;
-        var extension = Path.GetExtension(filePath).ToLowerInvariant();
-        return extension is ".cr2" or ".cr3" or ".nef" or ".arw" or ".dng"
-            or ".raf" or ".orf" or ".rw2" or ".srw";
-    }
+    // 统一消费 Core.Imaging.RawFormatCatalog 单一扩展名真源
+    public static bool IsRawFile(string filePath) => RawFormatCatalog.IsRawFileName(filePath);
 
     public static bool IsRawFile(IFileRef file)
     {

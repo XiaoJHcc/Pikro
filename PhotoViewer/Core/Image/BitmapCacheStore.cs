@@ -554,6 +554,7 @@ internal sealed class BitmapCacheStore
         var key = new BitmapCacheKey(filePath, ImageSizeClass.Full);
         if (!_cache.TryGetValue(key, out var item)) return null;
         if (IsRevisionStale(item, filePath, currentRevision, tolerance)) return null;
+        if (!IsFullResolutionEligible(item.Image)) return null;
         if (!item.Image.TryAcquire()) return null;
         item.UpdateAccessTime();
         return item.Image;
@@ -593,7 +594,7 @@ internal sealed class BitmapCacheStore
         var key = new BitmapCacheKey(filePath, ImageSizeClass.Proxy);
         if (!_cache.TryGetValue(key, out var item)) return null;
         if (IsRevisionStale(item, filePath, currentRevision, tolerance)) return null;
-        if (!IsSourceResolution(item.Image) || !ReusableAsFull(item.Image.Encoding, requiredEncoding)
+        if (!IsFullResolutionEligible(item.Image) || !ReusableAsFull(item.Image.Encoding, requiredEncoding)
             || !item.Image.TryAcquire())
             return null;
         item.UpdateAccessTime();
@@ -694,6 +695,12 @@ internal sealed class BitmapCacheStore
         long? expectedEpoch = null, StorageRevision? contentRevision = null,
         TimeSpan revisionTolerance = default)
     {
+        if (image.IsFallbackPreview)
+        {
+            // 防呆：回落预览只允许落 Proxy 槽，绝不进入 Full 槽；走 StoreProxy 的 Supersedes 吸收竞争。
+            _ = StoreProxy(filePath, image, out bool inserted, expectedEpoch, contentRevision, revisionTolerance);
+            return inserted;
+        }
         var key = new BitmapCacheKey(filePath, ImageSizeClass.Full);
         BitmapCacheItem? replaced = null;
         lock (EvictionGate)
@@ -932,6 +939,10 @@ internal sealed class BitmapCacheStore
             && Math.Max(image.Width, image.Height) >= Math.Max(image.SourceWidth, image.SourceHeight)
             && Math.Min(image.Width, image.Height) >= Math.Min(image.SourceWidth, image.SourceHeight);
 
+    /// <summary>统一全分辨率资格：非回落预览来源且有效几何达到源分辨率。</summary>
+    internal static bool IsFullResolutionEligible(DecodedImage image)
+        => !image.IsFallbackPreview && IsSourceResolution(image);
+
     /// <summary>
     /// 编码保真度是否达标：解码器不放大，产物长边由源决定，故<strong>不复核长边</strong>——只复核编码，
     /// 免得源本身小于代理目标时把正确产物误判为不合格并反复重解码。
@@ -940,11 +951,15 @@ internal sealed class BitmapCacheStore
         => DecodedImage.PresentationFidelity(actual) >= DecodedImage.PresentationFidelity(required);
 
     /// <summary>
-    /// 新产物是否应当取代缓存中的旧产物：长边更大，或长边相同而编码保真度更高。
+    /// 新产物是否应当取代缓存中的旧产物：先比较来源等级（真开发/常规解码严格优于内嵌回落预览），
+    /// 同级再比较长边与编码保真度。
     /// 任一项都不占优时保留旧产物（含"旧产物保真度更高"的情形），避免压力反复时来回重解码。
     /// </summary>
     internal static bool Supersedes(DecodedImage candidate, DecodedImage existing)
     {
+        int candidateSourceRank = candidate.IsFallbackPreview ? 0 : 1;
+        int existingSourceRank = existing.IsFallbackPreview ? 0 : 1;
+        if (candidateSourceRank != existingSourceRank) return candidateSourceRank > existingSourceRank;
         int candidateLongEdge = Math.Max(candidate.Width, candidate.Height);
         int existingLongEdge = Math.Max(existing.Width, existing.Height);
         if (candidateLongEdge != existingLongEdge) return candidateLongEdge > existingLongEdge;

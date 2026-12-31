@@ -122,7 +122,8 @@ public static class ColorEngine
                     rotationCw is 90 or 270 ? converted.SourceHeight : converted.SourceWidth,
                     rotationCw is 90 or 270 ? converted.SourceWidth : converted.SourceHeight,
                     orientation: 1,
-                    converted.IccProfile.IsEmpty ? null : converted.IccProfile.ToArray());
+                    converted.IccProfile.IsEmpty ? null : converted.IccProfile.ToArray(),
+                    converted.DecodeSource);
             }
             catch
             {
@@ -216,7 +217,8 @@ public static class ColorEngine
                     sourceWidth ?? source.SourceWidth,
                     sourceHeight ?? source.SourceHeight,
                     orientation ?? source.Orientation,
-                    targetIcc.IsEmpty ? null : targetIcc.ToArray());
+                    targetIcc.IsEmpty ? null : targetIcc.ToArray(),
+                    source.DecodeSource);
             }
             catch
             {
@@ -247,7 +249,8 @@ public static class ColorEngine
         int stride = checked(source.Width * DecodedImage.BytesPerPixel(source.Encoding));
         var buffer = ImageBufferPool.Rent(checked(stride * source.Height));
         for (int row = 0; row < source.Height; row++) Array.Copy(source.Pixels, row * source.Stride, buffer, row * stride, stride);
-        return ImageBufferPool.CreateImage(buffer, source.Width, source.Height, stride, source.Encoding, source.ColorSpace);
+        return ImageBufferPool.CreateImage(buffer, source.Width, source.Height, stride, source.Encoding, source.ColorSpace,
+            decodeSource: source.DecodeSource);
     }
 
     /// <summary>Rgb24 → Bgra32 的纯字节序适配（alpha 置 255）：不重采样、不改色彩语义，色彩标签与 ICC 原样带到产物。</summary>
@@ -260,7 +263,7 @@ public static class ColorEngine
             PixelTransform.Rgb24ToBgra32(source, buffer, stride);
             return ImageBufferPool.CreateImage(buffer, source.Width, source.Height, stride, PixelEncoding.Bgra32,
                 source.ColorSpace, source.SourceWidth, source.SourceHeight, source.Orientation,
-                source.IccProfile.IsEmpty ? null : source.IccProfile.ToArray());
+                source.IccProfile.IsEmpty ? null : source.IccProfile.ToArray(), source.DecodeSource);
         }
         catch
         {
@@ -360,7 +363,8 @@ public static class ColorEngine
             return null;
         }
         return ImageBufferPool.CreateImage(buffer, width, height, targetStride, encoding, ImageColorSpace.Srgb,
-            sourceWidth ?? source.SourceWidth, sourceHeight ?? source.SourceHeight, orientation ?? source.Orientation);
+            sourceWidth ?? source.SourceWidth, sourceHeight ?? source.SourceHeight, orientation ?? source.Orientation,
+            decodeSource: source.DecodeSource);
     }
 
     /// <summary>sRGB8 → 线性 F16：同原色，逐通道查表得到半精度位模式；alpha 非不透明时退回 skcms。</summary>
@@ -440,7 +444,8 @@ public static class ColorEngine
             return null;
         }
         return ImageBufferPool.CreateImage(buffer, width, height, targetStride, PixelEncoding.RgbaF16, ImageColorSpace.LinearSrgb,
-            sourceWidth ?? source.SourceWidth, sourceHeight ?? source.SourceHeight, orientation ?? source.Orientation);
+            sourceWidth ?? source.SourceWidth, sourceHeight ?? source.SourceHeight, orientation ?? source.Orientation,
+            decodeSource: source.DecodeSource);
     }
 
     /// <summary>按行分带并行；小图退化为串行。批量分析 scope 内改用全局 CPU 调度器，scope 令牌一并生效。</summary>

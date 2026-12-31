@@ -156,7 +156,8 @@ internal static class WindowsRawDecoder
 
                 // 像素是文件里的编码值（格式转换只换布局、不做色彩管理），色域由 WIC 声明的标签说明。
                 return ImageBufferPool.CreateImage(buffer, crop.Width, crop.Height, stride, encoding,
-                    colorSpace, crop.Width, crop.Height, orientation ?? fallbackOrientation, iccProfile);
+                    colorSpace, crop.Width, crop.Height, orientation ?? fallbackOrientation, iccProfile,
+                    DecodeSource.RawDeveloped);
             }
             catch
             {
@@ -284,12 +285,13 @@ internal static class WindowsRawDecoder
             : null;
 
     /// <summary>
-    /// RAW 解码不可用（扩展缺失或失败）时的兜底：取出相机写在文件里的整幅内嵌 JPEG，用 Skia 解成未旋转 Bgra32。
-    /// 只接受**尺寸等于相机有效成像区**的内嵌图，避免把 1:1 以外的小预览冒充全分辨率；
-    /// 尺寸期望先取 EXIF DefaultCropSize（不依赖 RAW 解码器在位），退回 WIC 帧裁剪尺寸。
+    /// RAW 解码不可用（扩展缺失或失败）时的兜底：取出相机写在文件里的最大内嵌 JPEG，用 Skia 解成未旋转 Bgra32。
+    /// 产物按是否达到相机有效成像区如实标记 <see cref="DecodeSource.EmbeddedFullPreview"/> 或
+    /// <see cref="DecodeSource.EmbeddedReducedPreview"/>，绝不冒充真开发；尺寸期望先取 EXIF DefaultCropSize
+    /// （不依赖 RAW 解码器在位），退回 WIC 帧裁剪尺寸。
     /// </summary>
     /// <param name="path">RAW 文件路径。</param>
-    /// <returns>与全分辨率几何一致的内嵌预览；没有或不符则 null。</returns>
+    /// <returns>携带全分辨率源几何的内嵌回落预览；没有可用内嵌预览则 null。</returns>
     internal static DecodedImage? DecodeEmbeddedFullPreview(string path)
     {
         try
@@ -303,18 +305,17 @@ internal static class WindowsRawDecoder
             if (jpeg == null) return null;
 
             using var stream = new MemoryStream(jpeg, writable: false);
-            var decoded = SkiaImageCodec.Decode(stream);
+            var (previewWidth, previewHeight) = JpegDimensionReader.TryReadDimensions(jpeg);
+            bool fullSize = ReachesSourceGeometry(previewWidth, previewHeight, expected.Width, expected.Height);
+            var decodeSource = fullSize ? DecodeSource.EmbeddedFullPreview : DecodeSource.EmbeddedReducedPreview;
+            var decoded = SkiaImageCodec.DecodeToLongEdge(stream, int.MaxValue, PixelEncoding.Bgra32,
+                outputOrientation: 1, sourceWidth: expected.Width, sourceHeight: expected.Height,
+                decodeSource: decodeSource);
             if (decoded == null) return null;
 
-            if (decoded.Width == expected.Width && decoded.Height == expected.Height)
-            {
-                return decoded;
-            }
-
-            if (Logger.IsEnabled(LogLevel.Debug))
-                Logger.LogDebug("RAW 内嵌预览尺寸 {Width}×{Height} 与成像区 {ExpectedWidth}×{ExpectedHeight} 不符 {Path}", decoded.Width, decoded.Height, expected.Width, expected.Height, path);
-            decoded.Release();
-            return null;
+            if (!fullSize && Logger.IsEnabled(LogLevel.Debug))
+                Logger.LogDebug("RAW 内嵌预览尺寸 {Width}×{Height} 未达成像区 {ExpectedWidth}×{ExpectedHeight}，按缩尺寸回落预览标记 {Path}", decoded.Width, decoded.Height, expected.Width, expected.Height, path);
+            return decoded;
         }
         catch (Exception exception)
         {
@@ -323,6 +324,12 @@ internal static class WindowsRawDecoder
             return null;
         }
     }
+
+    /// <summary>产物长短边是否均已达到相机有效成像区尺寸（方向互换不影响判断）。</summary>
+    private static bool ReachesSourceGeometry(int width, int height, int sourceWidth, int sourceHeight)
+        => sourceWidth > 0 && sourceHeight > 0
+            && Math.Max(width, height) >= Math.Max(sourceWidth, sourceHeight)
+            && Math.Min(width, height) >= Math.Min(sourceWidth, sourceHeight);
 
     /// <summary>
     /// 枚举已安装的 WIC 解码器，取 RAW 容器（Microsoft Raw Image Decoder / DNG Decoder）覆盖的扩展名集合。

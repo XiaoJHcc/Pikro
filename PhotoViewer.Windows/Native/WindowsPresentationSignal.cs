@@ -50,6 +50,9 @@ internal sealed partial class WindowsMainWindow : IDisplayLoadSignal
     bool IDisplayLoadSignal.CurrentWasCacheHit => ((IDisplayLoadSignal)_session).CurrentWasCacheHit;
     PixelEncoding? IDisplayLoadSignal.CurrentEncoding => _session.Image?.Encoding;
 
+    IDisposable IDisplayLoadSignal.SubscribeSubstituteReady(Action<IFileRef, DecodeSource> handler)
+        => _session.SubscribeSubstituteReady(handler);
+
     IDisposable IDisplayLoadSignal.Subscribe(Action<IFileRef> handler)
     {
         void Submitted(DecodedImage image, int generation)

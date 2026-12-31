@@ -16,7 +16,7 @@ namespace PhotoViewer.Android.Core;
 /// RAW（Sony ARW）解码：<c>libpvraw.so</c> = LibRaw 0.22 + 薄 C ABI（<c>NativeSrc/pvraw</c>）。
 /// 产物固定为**未旋转**的 RGBA8（A=255），sRGB 或 Display P3（原色 + sRGB 传输曲线），
 /// 方向写进 <see cref="DecodedImage.Orientation"/> 由渲染层应用；<c>SourceWidth/Height</c> 是全分辨率裁剪尺寸。
-/// 曝光与色彩口径由原生层统一（相机白平衡、libraw 自动白点 + 限幅、无 ad-hoc 曲线），
+/// 曝光与色彩口径由原生层统一（相机白平衡、固定 0 EV 基线、无 ad-hoc 曲线），
 /// 因此同一文件在任何线程/设备上渲染一致。
 /// 文件字节经 <see cref="AndroidRawReadLease"/> 按文件引用身份在活跃租约期间共享：正式开发与内嵌预览重叠时只读一次文件，
 /// 最后一个租约释放即归还缓冲（没有常驻文件缓存，也不会按存储身份复用陈旧 revision）。
@@ -30,8 +30,11 @@ public static partial class AndroidRawDecoder
     private const int LibRawSuccess = 0;
     private const int LibRawCancelledByCallback = -100010;
 
-    /// <summary>内嵌预览的体积上限：Sony 的 1616x1080 PreviewImage 在范围内，全尺寸 JpgFromRaw 被排除。</summary>
-    private const long MaxEmbeddedPreviewPixels = 2_000_000;
+    /// <summary>内嵌预览目标最大长边：超过时按 2 的幂 InSampleSize 子采样解码，不展开全尺寸 RGBA。</summary>
+    private const int MaxEmbeddedPreviewLongEdge = 2048;
+
+    /// <summary>内嵌预览优先分辨率下限：面积 ≥1MP 中挑最小的，否则挑最大的。</summary>
+    private const long PreferredEmbeddedPreviewPixels = 1_000_000;
 
     /// <summary>后台 RAW 开发串行闸：同一时刻至多一条非 P0 解码。</summary>
     private static readonly SemaphoreSlim BackgroundGate = new(1, 1);
@@ -202,7 +205,7 @@ public static partial class AndroidRawDecoder
     }
 
     /// <summary>
-    /// 解内嵌预览（最大且 ≤2MP 的内嵌 JPEG，Sony 为 1616x1080）。只做容器打开与缩略图解包，不解 RAW。
+    /// 解内嵌预览（优先取 ≥1MP 的最小内嵌 JPEG，高分辨率预览按长边 2048 子采样解码）。只做容器打开与缩略图解包，不解 RAW。
     /// 供 STATE-01 低分辨率顶替使用；与同一文件引用上的正式开发共用一次文件读取。
     /// </summary>
     /// <param name="file">文件引用。</param>
@@ -238,24 +241,44 @@ public static partial class AndroidRawDecoder
                         int index = PickPreviewThumb(handle);
                         if (index < 0) return null;
                         ct.ThrowIfCancellationRequested();
+                        if (pv_raw_thumb_get_info(handle, index, out var thumb) != LibRawSuccess) return null;
                         if (pv_raw_thumb_unpack(handle, index) != LibRawSuccess) return null;
 
                         byte* data = pv_raw_thumb_data(handle, out int bytes);
                         if (data == null || bytes < 4 || data[0] != 0xFF || data[1] != 0xD8) return null;
-                        var jpeg = new ReadOnlySpan<byte>(data, bytes).ToArray();
 
-                        var options = new BitmapFactory.Options { InPreferredConfig = Bitmap.Config.Argb8888 };
-                        if (OperatingSystem.IsAndroidVersionAtLeast(26))
+                        int sampleSize = ComputePreviewSampleSize(thumb.Width, thumb.Height);
+                        long sampledWidth = ((long)thumb.Width + sampleSize - 1) / sampleSize;
+                        long sampledHeight = ((long)thumb.Height + sampleSize - 1) / sampleSize;
+                        long estimate = bytes + sampledWidth * sampledHeight * 4L * 2;
+                        if (!MemoryGovernor.TryAcquire(estimate, DecodeContext.Priority, out var permit)) return null;
+                        using (permit)
                         {
-                            var named = space == ImageColorSpace.DisplayP3
-                                ? AndroidColorSpace.Named.DisplayP3
-                                : AndroidColorSpace.Named.Srgb;
-                            options.InPreferredColorSpace = AndroidColorSpace.Get(named!)!;
+                            var jpeg = new ReadOnlySpan<byte>(data, bytes).ToArray();
+
+                            var options = new BitmapFactory.Options
+                            {
+                                InPreferredConfig = Bitmap.Config.Argb8888,
+                                InSampleSize = sampleSize,
+                            };
+                            if (OperatingSystem.IsAndroidVersionAtLeast(26))
+                            {
+                                var named = space == ImageColorSpace.DisplayP3
+                                    ? AndroidColorSpace.Named.DisplayP3
+                                    : AndroidColorSpace.Named.Srgb;
+                                options.InPreferredColorSpace = AndroidColorSpace.Get(named!)!;
+                            }
+                            using var bitmap = BitmapFactory.DecodeByteArray(jpeg, 0, jpeg.Length, options);
+                            if (bitmap == null) return null;
+                            ct.ThrowIfCancellationRequested();
+                            var previewSource = info.Width > 0 && info.Height > 0
+                                && Math.Max(bitmap.Width, bitmap.Height) >= Math.Max(info.Width, info.Height)
+                                && Math.Min(bitmap.Width, bitmap.Height) >= Math.Min(info.Width, info.Height)
+                                ? DecodeSource.EmbeddedFullPreview
+                                : DecodeSource.EmbeddedReducedPreview;
+                            return AndroidBitmapPixels.ToRgba8(bitmap, space, info.Width, info.Height,
+                                MapFlip(info.Flip), previewSource);
                         }
-                        using var bitmap = BitmapFactory.DecodeByteArray(jpeg, 0, jpeg.Length, options);
-                        if (bitmap == null) return null;
-                        ct.ThrowIfCancellationRequested();
-                        return AndroidBitmapPixels.ToRgba8(bitmap, space, info.Width, info.Height, MapFlip(info.Flip));
                     }
                     finally
                     {
@@ -391,7 +414,7 @@ public static partial class AndroidRawDecoder
             try
             {
                 image = ImageBufferPool.CreateImage(buffer, width, height, width * 4, PixelEncoding.Rgba8,
-                    space, fullWidth, fullHeight, orientation);
+                    space, fullWidth, fullHeight, orientation, decodeSource: DecodeSource.RawDeveloped);
             }
             catch
             {
@@ -422,25 +445,46 @@ public static partial class AndroidRawDecoder
         return scaled;
     }
 
-    /// <summary>挑最大的、面积 ≤2MP 的内嵌缩略图（跳过全尺寸 JpgFromRaw）。</summary>
+    /// <summary>
+    /// 挑分辨率最合适的内嵌缩略图/预览：面积 ≥1MP 中挑最小的（保证清晰又最小化解压带宽），
+    /// 否则挑最大的；覆盖 Canon/Nikon/Fuji 等全尺寸内嵌 JPEG。
+    /// </summary>
     private static int PickPreviewThumb(IntPtr handle)
     {
         int count = pv_raw_thumb_count(handle);
-        int best = -1;
-        long bestArea = 0;
+        int bestLarge = -1;
+        long bestLargeArea = long.MaxValue;
+        int bestSmall = -1;
+        long bestSmallArea = 0;
         for (int i = 0; i < count; i++)
         {
             if (pv_raw_thumb_get_info(handle, i, out var thumb) != LibRawSuccess) continue;
             if (thumb.Width <= 0 || thumb.Height <= 0 || thumb.Bytes <= 0) continue;
             long area = (long)thumb.Width * thumb.Height;
-            if (area > MaxEmbeddedPreviewPixels) continue;
-            if (area > bestArea)
+            if (area >= PreferredEmbeddedPreviewPixels)
             {
-                bestArea = area;
-                best = i;
+                if (area < bestLargeArea)
+                {
+                    bestLargeArea = area;
+                    bestLarge = i;
+                }
+            }
+            else if (area > bestSmallArea)
+            {
+                bestSmallArea = area;
+                bestSmall = i;
             }
         }
-        return best;
+        return bestLarge >= 0 ? bestLarge : bestSmall;
+    }
+
+    /// <summary>按目标最大长边计算 2 的幂 InSampleSize，保证高分辨率内嵌预览不按全尺寸展开。</summary>
+    private static int ComputePreviewSampleSize(int width, int height)
+    {
+        int longEdge = Math.Max(width, height);
+        int sample = 1;
+        while (longEdge / sample > MaxEmbeddedPreviewLongEdge) sample *= 2;
+        return sample;
     }
 
     /// <summary>LibRaw flip（dcraw 编码）→ EXIF 方向码。</summary>

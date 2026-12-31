@@ -273,6 +273,7 @@ internal sealed class AnalysisImageFacade
     /// </summary>
     private static bool IsFullResolution(DecodedImage image, int logicalWidth, int logicalHeight)
     {
+        if (image.IsFallbackPreview) return false;
         int width = logicalWidth;
         int height = logicalHeight;
         if (width <= 0 || height <= 0)

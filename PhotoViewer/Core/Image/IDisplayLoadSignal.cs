@@ -30,6 +30,15 @@ public interface IDisplayLoadSignal
     IDisposable Subscribe(Action<IFileRef> handler);
 
     IDisposable SubscribePixelsReady(Action<IFileRef> handler) => Subscribe(handler);
+
+    /// <summary>
+    /// 订阅临时顶替预览首帧到达（独立于正式完成信号），返回退订句柄；
+    /// 回调在 UI 线程触发，参数为文件引用与顶替产物来源。默认空实现供无顶替概念的平台沿用。
+    /// </summary>
+    /// <param name="handler">顶替预览交付回调。</param>
+    /// <returns>退订句柄。</returns>
+    IDisposable SubscribeSubstituteReady(Action<IFileRef, DecodeSource> handler)
+        => new DelegateSubscription(static () => { });
 }
 
 /// <summary>把退订动作包成句柄（订阅方标准写法：<c>using var subscription = signal.Subscribe(...)</c>）。</summary>

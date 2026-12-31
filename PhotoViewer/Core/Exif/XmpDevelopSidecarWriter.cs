@@ -1,3 +1,4 @@
+using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Platform;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.Core.Storage.IO;
@@ -21,11 +22,9 @@ public sealed class XmpDevelopSidecarWriter
 {
     private const int MaxPacketBytes = 64 << 20;
 
-    // 与 Core RAW 集合（RawLoader.IsRawFile / 设置页 RAW 组）一致并排除 DNG：仅专有 RAW 进入 sidecar 写路径。
-    private static readonly HashSet<string> ProprietaryRawExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".arw", ".cr2", ".cr3", ".nef", ".raf", ".orf", ".rw2", ".srw",
-    };
+    // 与 Core.Imaging.RawFormatCatalog 一致并排除 DNG：仅专有 RAW 进入 sidecar 写路径。
+    private static readonly HashSet<string> ProprietaryRawExtensions =
+        new(RawFormatCatalog.ProprietaryRawExtensions, StringComparer.OrdinalIgnoreCase);
 
     public async Task<XmpDevelopSidecarWriteResult> UpdateAsync(
         IFileRef sidecar,

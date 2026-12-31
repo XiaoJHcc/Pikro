@@ -98,11 +98,53 @@ public static class XmpRatingReader
         return new XmpRatingSnapshot(XmpRatingState.Invalid, null, source, Strings.Reason.XmpRatingOutOfRange);
     }
 
+    private static readonly byte[] XpacketEndSingle = "<?xpacket end='w'?>"u8.ToArray();
+    private static readonly byte[] XpacketEndSingleReadOnly = "<?xpacket end='r'?>"u8.ToArray();
+    private static readonly byte[] XpacketEndDouble = "<?xpacket end=\"w\"?>"u8.ToArray();
+    private static readonly byte[] XpacketEndDoubleReadOnly = "<?xpacket end=\"r\"?>"u8.ToArray();
+
     public static XmpRatingSnapshot ReadPacket(byte[] packet, XmpRatingSource source)
     {
         ArgumentNullException.ThrowIfNull(packet);
-        return Read(XmpMetaFactory.ParseFromBuffer(packet), source);
+        byte[] normalized = TrimTrailingNulAfterXpacketEnd(packet);
+        return Read(XmpMetaFactory.ParseFromBuffer(normalized), source);
     }
+
+    /// <summary>
+    /// 仅裁去标准 <c>&lt;?xpacket end='w|r'?&gt;</c>（含其后可选 ASCII 空白）之后紧跟的 NUL 填充字节
+    /// （如 Fujifilm RAF APP1 与 OM System ORF IFD0 tag 700 偶字节/C 串对齐产生的尾随 0x00）；
+    /// 若尾随存在非零字符或缺少合法结束标记，则原样交给 XmpCore 严格报错，绝不掩盖损坏 XML。
+    /// </summary>
+    internal static byte[] TrimTrailingNulAfterXpacketEnd(byte[] packet)
+    {
+        if (packet.Length == 0 || packet[^1] != 0)
+            return packet;
+
+        int end = packet.Length;
+        while (end > 0 && packet[end - 1] == 0)
+            end--;
+
+        if (end == 0)
+            return packet;
+
+        int nonWsEnd = end;
+        while (nonWsEnd > 0 && packet[nonWsEnd - 1] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
+            nonWsEnd--;
+
+        ReadOnlySpan<byte> beforeWs = packet.AsSpan(0, nonWsEnd);
+        if (EndsWithToken(beforeWs, XpacketEndSingle) ||
+            EndsWithToken(beforeWs, XpacketEndSingleReadOnly) ||
+            EndsWithToken(beforeWs, XpacketEndDouble) ||
+            EndsWithToken(beforeWs, XpacketEndDoubleReadOnly))
+        {
+            return packet.AsSpan(0, end).ToArray();
+        }
+
+        return packet;
+    }
+
+    private static bool EndsWithToken(ReadOnlySpan<byte> span, ReadOnlySpan<byte> token) =>
+        span.Length >= token.Length && span[^token.Length..].SequenceEqual(token);
 
     /// <summary>
     /// 合并同一文件的多份 XMP 目录。每个目录各自独立判定（Missing 也参与比较）：
@@ -145,8 +187,26 @@ public static class XmpRatingReader
         IFileRef file,
         CancellationToken cancellationToken = default)
     {
+        if (RafReadOnlyXmpReader.IsRafFile(file.Name))
+            return await RafReadOnlyXmpReader.ReadEmbeddedAsync(file, cancellationToken).ConfigureAwait(false);
+
         await using var stream = await file.OpenMetadataReadAsync(cancellationToken).ConfigureAwait(false);
         var directories = ImageMetadataReader.ReadMetadata(stream);
+        return ReadDirectories(directories.OfType<XmpDirectory>());
+    }
+
+    /// <summary>
+    /// 统一解析已打开元数据流的内嵌评分快照：Fujifilm <c>.raf</c> 走容器级只读 APP1 解析，
+    /// 其余格式从已解析目录读取，确保 EXIF 详情、身份探针、列表与独立读取口径完全一致。
+    /// </summary>
+    internal static XmpRatingSnapshot ReadEmbeddedFromStream(
+        string fileName,
+        Stream stream,
+        IReadOnlyList<MetadataExtractor.Directory> directories,
+        CancellationToken cancellationToken = default)
+    {
+        if (RafReadOnlyXmpReader.IsRafFile(fileName) && stream.CanSeek)
+            return RafReadOnlyXmpReader.ReadFromStream(stream, cancellationToken);
         return ReadDirectories(directories.OfType<XmpDirectory>());
     }
 

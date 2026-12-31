@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using PhotoViewer.Core.Database;
 using PhotoViewer.Core.Diagnostics;
 using PhotoViewer.Core.Exif;
+using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.RawDevelop;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.Core.Storage.IO;
@@ -28,10 +29,8 @@ public sealed class RawDevelopSession : IAsyncDisposable
 
     private static readonly ILogger Log = AppLog.For(typeof(RawDevelopSession));
 
-    private static readonly HashSet<string> ProprietaryRawExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".arw", ".cr2", ".cr3", ".nef", ".raf", ".orf", ".rw2", ".srw",
-    };
+    private static readonly HashSet<string> ProprietaryRawExtensions =
+        new(RawFormatCatalog.ProprietaryRawExtensions, StringComparer.OrdinalIgnoreCase);
 
     private enum RenderLoopItem
     {

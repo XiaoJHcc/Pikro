@@ -97,7 +97,8 @@ public static class ExifLoader
             }
 
             // 内嵌是独立来源：sidecar 存在也不会遮蔽这里；XMP 异常只影响评分状态，不丢其余 EXIF。
-            var embedded = ReadEmbeddedSnapshot(directories);
+            var embedded = await ReadEmbeddedSnapshotAsync(file, stream, directories, cancellationToken)
+                .ConfigureAwait(false);
             var sources = new List<RatingSourceState>(2)
             {
                 new(XmpRatingSource.Embedded, file, embedded),
@@ -202,7 +203,7 @@ public static class ExifLoader
             return new PhotoIdentityProbeResult(
                 identity.CaptureWallTime,
                 identity,
-                ReadEmbeddedSnapshot(directories));
+                await ReadEmbeddedSnapshotAsync(file, stream, directories, cancellationToken).ConfigureAwait(false));
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
                                    (!throwOnStorageFailure || !StorageException.IsAvailabilityFailure(ex)))
@@ -364,7 +365,8 @@ public static class ExifLoader
                     originalStem: PhotoIdentityProbe.StemFromFileName(file.Name));
             }
 
-            embedded = XmpRatingReader.ReadDirectories(directories.OfType<XmpDirectory>());
+            embedded = await ReadEmbeddedSnapshotAsync(file, stream, directories, cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -489,11 +491,25 @@ public static class ExifLoader
         => subIfd != null && subIfd.TryGetDateTime(ExifDirectoryBase.TagDateTimeOriginal, out var dateTime)
             ? dateTime : null;
 
-    private static XmpRatingSnapshot ReadEmbeddedSnapshot(IReadOnlyList<MetadataExtractor.Directory> directories)
+    private static async Task<XmpRatingSnapshot> ReadEmbeddedSnapshotAsync(
+        IFileRef file,
+        Stream stream,
+        IReadOnlyList<MetadataExtractor.Directory> directories,
+        CancellationToken cancellationToken)
     {
         try
         {
+            if (RafReadOnlyXmpReader.IsRafFile(file.Name))
+            {
+                return stream.CanSeek
+                    ? RafReadOnlyXmpReader.ReadFromStream(stream, cancellationToken)
+                    : await RafReadOnlyXmpReader.ReadEmbeddedAsync(file, cancellationToken).ConfigureAwait(false);
+            }
             return XmpRatingReader.ReadDirectories(directories.OfType<XmpDirectory>());
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception exception)
         {

@@ -44,6 +44,8 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
     // 首次真解码在途：期间不接受视口变化发起的升级/换代理请求，避免同一张 RAW 并发解两遍。
     private bool _initialLoading;
     private bool _fullFailed;
+    // 已确认仅回落终态：Full 请求只能取得内嵌回落预览后置 true，停止视口更新触发的重复重解码。
+    private bool _fullFallbackOnly;
     private bool _currentWasCacheHit;
     private bool _disposed;
 
@@ -75,6 +77,8 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
     PixelEncoding? IDisplayLoadSignal.CurrentEncoding => Image?.Encoding;
     /// <summary>图像、代理状态、加载/增强可见态或错误变化后在 UI 线程触发。</summary>
     public event Action? Changed;
+    /// <summary>临时顶替预览交付时在 UI 线程触发，仅用于独立首帧诊断，不影响正式完成信号。</summary>
+    private event Action<IFileRef, DecodeSource>? SubstituteReady;
     /// <summary>需要以 STATE-03 提示条呈现的一次性非阻塞提示（如内存压力自动关闭增强），在 UI 线程触发。</summary>
     public event Action<string>? Notice;
     /// <summary>屏上无可用图时的解码错误，无错误时为空；屏上已有代理时的 Full 升级失败记录在 <see cref="FullError"/>。</summary>
@@ -143,6 +147,16 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
 
         Changed += OnChanged;
         return new DelegateSubscription(() => Changed -= OnChanged);
+    }
+
+    /// <summary>订阅临时顶替预览交付（首帧诊断用），回调在 UI 线程触发，退订句柄可重复释放。</summary>
+    /// <param name="handler">顶替预览交付回调，参数为文件引用与产物来源。</param>
+    /// <returns>退订句柄。</returns>
+    public IDisposable SubscribeSubstituteReady(Action<IFileRef, DecodeSource> handler)
+    {
+        void OnSubstituteReady(IFileRef file, DecodeSource source) => handler(file, source);
+        SubstituteReady += OnSubstituteReady;
+        return new DelegateSubscription(() => SubstituteReady -= OnSubstituteReady);
     }
 
     /// <summary>构造并登记为内存客户端：压力到 Warning 时自动关闭增强并释放增强图。</summary>
@@ -238,6 +252,7 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
         Error = string.Empty;
         FullError = string.Empty;
         _fullFailed = false;
+        _fullFallbackOnly = false;
         if (file == null)
         {
             _currentWasCacheHit = false;
@@ -284,8 +299,7 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
                 _requestRevision = shownRevision;
             }
             _currentWasCacheHit = true;
-            bool proxy = (_storageUnavailable || hint.Class == ImageSizeClass.Proxy)
-                && (cached.Width < cached.SourceWidth || cached.Height < cached.SourceHeight);
+            bool proxy = cached.IsFallbackPreview || !IsSourceResolution(cached);
             if (!_enhanceRequested)
             {
                 Replace(cached, proxy, storageEpoch: shownEpoch, shownRevision: shownRevision);
@@ -530,6 +544,7 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
         // 首次真解码在途、或缓存命中待提交增强时都不另起升级/换代理：
         // 同一张 RAW 并发解两遍只会两边都更慢（顶替预览在屏时同样适用），待提交完成后再补发。
         if (_initialLoading || _pendingSource != null) return;
+        if (_fullFallbackOnly) return;
         if (needsFull && IsProxy && !_fullLoading && !_fullFailed)
         {
             _fullLoading = true;
@@ -613,6 +628,11 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
             // 上一份增强图留在会话缓存里供 A/B 回切复用（缓存自有生命周期），只有未入缓存才在这里释放。
             if (previousEnhanced != null && !ReferenceEquals(previousEnhanced, reused) && !IsEnhancedCached(previousEnhanced))
                 previousEnhanced.Dispose();
+        }
+        if (substitute && image != null && _file is { } substituteFile)
+        {
+            try { SubstituteReady?.Invoke(substituteFile, image.DecodeSource); }
+            catch (Exception ex) { Log.LogWarning(ex, "SubstituteReady subscriber failed"); }
         }
         if (willEnhance) _ = ApplyEnhancementAsync(image!, token);
     }

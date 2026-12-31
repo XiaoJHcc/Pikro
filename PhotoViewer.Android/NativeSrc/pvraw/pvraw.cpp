@@ -1,15 +1,14 @@
 /*
  * pvraw — LibRaw 薄封装实现。
  * 输出参数：8 位、相机白平衡、sRGB 或 DCI-P3(D65) 原色 + sRGB 传输曲线、user_flip=0（不旋转）。
- * 曝光：关闭 LibRaw 自带的 auto-bright，改用同一套直方图白点规则并限制最大提升
- *       （见 kMaxAutoLift），因此同一文件在任何线程/设备上渲染结果一致。
+ * 曝光：关闭 LibRaw 自带的 auto-bright，固定 0 EV 增益（相机白平衡基线），
+ *       与 Apple CIRawFilter / Windows WIC 对齐，同一文件在任何线程/设备上渲染结果一致。
  * 注意：process 时 raw2image_start 会把 sizes.flip 改成 user_flip，
  * 所以相机方向必须在 open 后立即取走，否则会丢。
  */
 #include "pvraw.h"
 
 #include <atomic>
-#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <new>
@@ -19,20 +18,11 @@
 
 namespace {
 
-// 自动曝光允许的最大提升倍数（≈1.3 EV）。LibRaw 的 auto-bright 会把 1% 分位映射到白，
-// 低反差的明亮场景（如整面白墙）会被推到过曝；平台参考渲染（macOS ImageIO）不会。
-// 超过这个界限就保留原曝光：宁可略暗，也不把画面洗白。
-constexpr double kMaxAutoLift = 2.5;
-
-// 暴露 LibRaw 的 protected 成员：copy_mem_image 的自动亮度步进需要重建 gamma 曲线。
+// 暴露 LibRaw 的 protected 成员：固定 0 EV 映射需要重建 gamma 曲线。
 class PvLibRaw : public LibRaw {
 public:
     void pvGammaCurve(double pwr, double ts, int mode, int imax) {
         gamma_curve(pwr, ts, mode, imax);
-    }
-    // dcraw_process 的 convert_to_rgb 里填充；未处理时可能为 NULL。
-    int (*pvHistogram())[LIBRAW_HISTOGRAM_SIZE] {
-        return libraw_internal_data.output_data.histogram;
     }
 };
 
@@ -88,25 +78,6 @@ void fillInfo(const PvHandle *ph, pv_raw_info *out) {
     }
 }
 
-// copy_mem_image 的自动白点：统计各通道“累计像素数超过 perc”的亮度分位（≤0x2000）。
-int autoWhitePoint(PvHandle *ph) {
-    int (*hist)[LIBRAW_HISTOGRAM_SIZE] = ph->raw.pvHistogram();
-    if (!hist) return 0x2000;
-    const libraw_image_sizes_t &S = ph->raw.imgdata.sizes;
-    const libraw_output_params_t &O = ph->raw.imgdata.params;
-    int perc = int(S.width * S.height * O.auto_bright_thr);
-    if (ph->raw.is_fuji_rotated()) perc /= 2;
-    const int colors = ph->raw.imgdata.idata.colors;
-    int t_white = 0;
-    for (int c = 0; c < colors; c++) {
-        int val, total;
-        for (val = 0x2000, total = 0; --val > 32;)
-            if ((total += hist[c][val]) > perc) break;
-        if (t_white < val) t_white = val;
-    }
-    return t_white;
-}
-
 }  // namespace
 
 extern "C" {
@@ -136,7 +107,7 @@ void *pv_raw_open(const uint8_t *data, int64_t len) {
     O.user_flip = 0;  // 保持未旋转数据
     O.user_qual = -1; // LibRaw 默认（AHD）
     O.half_size = 0;
-    // 关闭 LibRaw 自带 auto-bright：process 结束时我们自己按同一规则算增益并限幅。
+    // 固定 0 EV 相机白平衡基线：关闭 LibRaw 自带 auto-bright，不随场景白点动态提亮。
     O.no_auto_bright = 1;
     O.bright = 1.0f;
 
@@ -193,19 +164,6 @@ int32_t pv_raw_process(void *h, int32_t half_size, int32_t quality, pv_raw_info 
     }
     ph->processed = true;
 
-    // 自动曝光：与 copy_mem_image 相同的白点规则，但限制提升倍数（kMaxAutoLift）。
-    // gain = 65536 / imax，落在 imgdata.params.bright 上，copy 路径与 LibRaw 的
-    // copy_mem_image 都会算出同一个 imax（int((0x2000<<3)/bright)），故bit 级一致。
-    {
-        int imax_auto = autoWhitePoint(ph) * 8;               // 不限幅时 LibRaw 会用这个
-        int imax_cap = int(65536.0 / kMaxAutoLift + 0.5);     // 限幅后的最小白点
-        int imax = imax_auto > imax_cap ? imax_auto : imax_cap;
-        if (imax > 65536) imax = 65536;
-        if (imax < 512) imax = 512;
-        // +0.5 保证 int(65536/bright) 截断回同一个 imax
-        O.bright = float(65536.0 / (imax + 0.5));
-    }
-
     fillInfo(ph, out);
     return LIBRAW_SUCCESS;
 }
@@ -222,16 +180,8 @@ int32_t pv_raw_copy_rgba8(void *h, uint8_t *dst, int32_t stride) {
     libraw_output_params_t &O = ph->raw.imgdata.params;
     libraw_image_sizes_t &S = ph->raw.imgdata.sizes;
 
-    // 复刻 copy_mem_image：按直方图定白点后重建 gamma 曲线。
-    // 我们的参数是 no_auto_bright=1，t_white 保持 0x2000，imax 由 bright（已限幅）决定。
-    int (*hist)[LIBRAW_HISTOGRAM_SIZE] = ph->raw.pvHistogram();
-    if (hist) {
-        int t_white = 0x2000;
-        if (!((O.highlight & ~2) || O.no_auto_bright)) {
-            t_white = autoWhitePoint(ph);
-        }
-        ph->raw.pvGammaCurve(O.gamm[0], O.gamm[1], 2, int((t_white << 3) / O.bright));
-    }
+    // 固定 0 EV 映射：no_auto_bright=1 且 bright=1.0，gamma 曲线按 t_white=0x2000、imax=0x10000 重建。
+    ph->raw.pvGammaCurve(O.gamm[0], O.gamm[1], 2, 0x10000);
 
     // flip 为 0，copy_mem_image 的 soff/cstep/rstep 退化为行主序线性遍历。
     const ushort *curve = C.curve;

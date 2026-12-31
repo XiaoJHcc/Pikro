@@ -52,8 +52,10 @@ public static class SkiaImageCodec
     /// 产物编码通常是 Bgra32;非 JPEG 的广色域容器无法用 ICC 表达时为 RgbaF16 线性 scRGB(见类型注释)。
     /// </summary>
     /// <param name="stream">图像字节流(需可寻址,以便读取容器色彩元数据)。</param>
+    /// <param name="decodeSource">解码产物来源；默认常规解码。</param>
     /// <returns>解码结果;失败返回 null。</returns>
-    public static DecodedImage? Decode(Stream stream) => DecodeToFit(stream, int.MaxValue, int.MaxValue);
+    public static DecodedImage? Decode(Stream stream, DecodeSource decodeSource = DecodeSource.Standard)
+        => DecodeToFit(stream, int.MaxValue, int.MaxValue, decodeSource: decodeSource);
 
     /// <summary>
     /// 按目标宽度等比缩解码(语义同 <c>Bitmap.DecodeToWidth</c>):
@@ -61,11 +63,12 @@ public static class SkiaImageCodec
     /// </summary>
     /// <param name="stream">图像字节流。</param>
     /// <param name="targetWidth">目标宽度(不放大,超过原始宽度时按原始宽度)。</param>
+    /// <param name="decodeSource">解码产物来源；默认常规解码。</param>
     /// <returns>解码结果;失败返回 null。</returns>
-    public static DecodedImage? DecodeToWidth(Stream stream, int targetWidth)
+    public static DecodedImage? DecodeToWidth(Stream stream, int targetWidth, DecodeSource decodeSource = DecodeSource.Standard)
     {
         if (targetWidth <= 0) return null;
-        return DecodeToFit(stream, targetWidth, int.MaxValue);
+        return DecodeToFit(stream, targetWidth, int.MaxValue, decodeSource: decodeSource);
     }
 
     /// <summary>
@@ -78,14 +81,15 @@ public static class SkiaImageCodec
     /// <param name="outputOrientation">写入产物的待应用方向(1–8);不改像素、不改目标长边解析。</param>
     /// <param name="sourceWidth">可选的源全分辨率宽(0 表示取解码流的尺寸;顶替预览等几何覆盖场景使用)。</param>
     /// <param name="sourceHeight">可选的源全分辨率高(0 表示取解码流的尺寸)。</param>
+    /// <param name="decodeSource">解码产物来源；默认常规解码。</param>
     /// <returns>解码结果;失败返回 null。</returns>
     public static DecodedImage? DecodeToLongEdge(Stream stream, int targetLongEdge,
         PixelEncoding preferred8BitEncoding = PixelEncoding.Bgra32, int outputOrientation = 1,
-        int sourceWidth = 0, int sourceHeight = 0)
+        int sourceWidth = 0, int sourceHeight = 0, DecodeSource decodeSource = DecodeSource.Standard)
     {
         if (targetLongEdge <= 0) return null;
         return DecodeToFit(stream, int.MaxValue, targetLongEdge, target: null, orientation: outputOrientation,
-            preferred8BitEncoding, outputOrientation, sourceWidth, sourceHeight);
+            preferred8BitEncoding, outputOrientation, sourceWidth, sourceHeight, decodeSource);
     }
 
     /// <summary>
@@ -98,27 +102,29 @@ public static class SkiaImageCodec
     /// <param name="orientation">源图待应用方向（仅用于适应区按显示朝向换算，不改产物像素）。</param>
     /// <param name="preferred8BitEncoding">8 位路径的产物编码,只允许 <see cref="PixelEncoding.Bgra32"/> 或 <see cref="PixelEncoding.Rgba8"/>。</param>
     /// <param name="outputOrientation">写入产物的待应用方向(1–8),供渲染层按原方向摆放。</param>
+    /// <param name="decodeSource">解码产物来源；默认常规解码。</param>
     /// <returns>解码结果;失败返回 null。</returns>
     public static DecodedImage? DecodeToTarget(Stream stream, ProxyDecodeTarget target, int orientation = 1,
-        PixelEncoding preferred8BitEncoding = PixelEncoding.Bgra32, int outputOrientation = 1)
+        PixelEncoding preferred8BitEncoding = PixelEncoding.Bgra32, int outputOrientation = 1,
+        DecodeSource decodeSource = DecodeSource.Standard)
         => target.IsFull
             ? DecodeToFit(stream, int.MaxValue, int.MaxValue, target: null, orientation,
-                preferred8BitEncoding, outputOrientation)
+                preferred8BitEncoding, outputOrientation, decodeSource: decodeSource)
             : DecodeToFit(stream, int.MaxValue, int.MaxValue, target, orientation,
-                preferred8BitEncoding, outputOrientation);
+                preferred8BitEncoding, outputOrientation, decodeSource: decodeSource);
 
     /// <summary>
     /// 统一缩解码实现:宽 ≤ maxWidth 且长边 ≤ maxLongEdge 中取更严格的缩放;不放大。
     /// 指定目标时在读到源尺寸后按显示朝向解析长边（目标覆盖 maxLongEdge）。
     /// </summary>
-    private static DecodedImage? DecodeToFit(Stream stream, int maxWidth, int maxLongEdge)
+    private static DecodedImage? DecodeToFit(Stream stream, int maxWidth, int maxLongEdge, DecodeSource decodeSource = DecodeSource.Standard)
         => DecodeToFit(stream, maxWidth, maxLongEdge, target: null, orientation: 1,
-            PixelEncoding.Bgra32, outputOrientation: 1);
+            PixelEncoding.Bgra32, outputOrientation: 1, decodeSource: decodeSource);
 
     private static DecodedImage? DecodeToFit(
         Stream stream, int maxWidth, int maxLongEdge, ProxyDecodeTarget? target, int orientation,
         PixelEncoding preferred8BitEncoding, int outputOrientation,
-        int declaredSourceWidth = 0, int declaredSourceHeight = 0)
+        int declaredSourceWidth = 0, int declaredSourceHeight = 0, DecodeSource decodeSource = DecodeSource.Standard)
     {
         if (preferred8BitEncoding is not (PixelEncoding.Bgra32 or PixelEncoding.Rgba8))
         {
@@ -159,7 +165,7 @@ public static class SkiaImageCodec
             if (scale >= 1.0)
             {
                 using var full = SKBitmap.Decode(codec, InfoFor(color.Encoding, srcW, srcH, color.DecodeColorSpace));
-                return FromSkBitmap(full, sourceWidth, sourceHeight, color.ColorSpace, color.IccProfile, outputOrientation);
+                return FromSkBitmap(full, sourceWidth, sourceHeight, color.ColorSpace, color.IccProfile, outputOrientation, decodeSource);
             }
 
             int targetW = Math.Max(1, (int)Math.Round(srcW * scale));
@@ -173,14 +179,14 @@ public static class SkiaImageCodec
 
             if (sampled.Width == targetW && sampled.Height == targetH)
             {
-                return FromSkBitmap(sampled, sourceWidth, sourceHeight, color.ColorSpace, color.IccProfile, outputOrientation);
+                return FromSkBitmap(sampled, sourceWidth, sourceHeight, color.ColorSpace, color.IccProfile, outputOrientation, decodeSource);
             }
 
             // F16 广色域(非 JPEG 路径)精缩同样走数值重采样,避免色彩管理步骤把扩展色域钳到 [0,1]。
             if (color.Encoding == PixelEncoding.RgbaF16)
             {
                 // 带上真实源尺寸再缩放,产物直接继承全分辨率几何(与 8 位路径一致)。
-                using var sampledImage = FromSkBitmap(sampled, sourceWidth, sourceHeight, color.ColorSpace, color.IccProfile, outputOrientation);
+                using var sampledImage = FromSkBitmap(sampled, sourceWidth, sourceHeight, color.ColorSpace, color.IccProfile, outputOrientation, decodeSource);
                 return sampledImage == null ? null : ScaleF16Numeric(sampledImage, targetW, targetH);
             }
 
@@ -189,7 +195,7 @@ public static class SkiaImageCodec
             {
                 DrawMitchellScaled(sourceImage, exact, SKBlendMode.SrcOver);
             }
-            return FromSkBitmap(exact, sourceWidth, sourceHeight, color.ColorSpace, color.IccProfile, outputOrientation);
+            return FromSkBitmap(exact, sourceWidth, sourceHeight, color.ColorSpace, color.IccProfile, outputOrientation, decodeSource);
         }
         catch (Exception ex)
         {
@@ -342,7 +348,8 @@ public static class SkiaImageCodec
             {
                 DrawMitchellScaled(sourceImage, dst, SKBlendMode.Src, maxBands);
             }
-            return FromSkBitmap(dst, src.SourceWidth, src.SourceHeight, src.ColorSpace, IccOf(src), src.Orientation);
+            return FromSkBitmap(dst, src.SourceWidth, src.SourceHeight, src.ColorSpace, IccOf(src), src.Orientation,
+                decodeSource: src.DecodeSource);
         }
         catch (Exception ex)
         {
@@ -795,7 +802,8 @@ public static class SkiaImageCodec
                 }
 
                 return ImageBufferPool.CreateImage(buffer, width, height, stride, PixelEncoding.RgbaF16,
-                    source.ColorSpace, source.SourceWidth, source.SourceHeight, source.Orientation, IccOf(source));
+                    source.ColorSpace, source.SourceWidth, source.SourceHeight, source.Orientation, IccOf(source),
+                    source.DecodeSource);
             }
             catch
             {
@@ -925,7 +933,7 @@ public static class SkiaImageCodec
                 rotationCw is 90 or 270 ? src.SourceHeight : src.SourceWidth,
                 rotationCw is 90 or 270 ? src.SourceWidth : src.SourceHeight,
                 1,
-                IccOf(src));
+                IccOf(src), src.DecodeSource);
         }
         catch
         {
@@ -952,7 +960,7 @@ public static class SkiaImageCodec
             {
                 PixelTransform.Rgb24ToBgra32(src, dest, stride);
                 return ImageBufferPool.CreateImage(dest, w, h, stride, PixelEncoding.Bgra32, src.ColorSpace,
-                    src.SourceWidth, src.SourceHeight, src.Orientation, IccOf(src));
+                    src.SourceWidth, src.SourceHeight, src.Orientation, IccOf(src), src.DecodeSource);
             }
             catch
             {
@@ -1007,7 +1015,7 @@ public static class SkiaImageCodec
             return FromSkBitmap(dst,
                 swap ? src.SourceHeight : src.SourceWidth,
                 swap ? src.SourceWidth : src.SourceHeight,
-                src.ColorSpace, IccOf(src), orientation: 1);
+                src.ColorSpace, IccOf(src), orientation: 1, decodeSource: src.DecodeSource);
         }
         catch (Exception ex)
         {
@@ -1039,7 +1047,7 @@ public static class SkiaImageCodec
             Array.Copy(src.Pixels, (long)(y + row) * src.Stride + (long)x * bpp, dest, (long)row * rowBytes, rowBytes);
         }
         return ImageBufferPool.CreateImage(dest, width, height, rowBytes, src.Encoding, src.ColorSpace,
-            orientation: src.Orientation, iccProfile: IccOf(src));
+            orientation: src.Orientation, iccProfile: IccOf(src), decodeSource: src.DecodeSource);
     }
 
     /// <summary>
@@ -1052,9 +1060,11 @@ public static class SkiaImageCodec
     /// <param name="colorSpace">产物的色彩标签。</param>
     /// <param name="iccProfile">产物携带的 ICC profile。</param>
     /// <param name="orientation">产物仍待应用的方向。</param>
+    /// <param name="decodeSource">产物来源；缩放/方向等派生操作必须透传源图来源。</param>
     /// <returns>转换结果;尺寸非法或格式不符返回 null。</returns>
     public static DecodedImage? FromSkBitmap(SKBitmap? bmp, int sourceWidth = 0, int sourceHeight = 0,
-        ImageColorSpace colorSpace = ImageColorSpace.Legacy, byte[]? iccProfile = null, int orientation = 1)
+        ImageColorSpace colorSpace = ImageColorSpace.Legacy, byte[]? iccProfile = null, int orientation = 1,
+        DecodeSource decodeSource = DecodeSource.Standard)
     {
         if (bmp == null || bmp.Width <= 0 || bmp.Height <= 0) return null;
         if (EncodingOf(bmp.ColorType) is not { } encoding) return null;
@@ -1076,7 +1086,7 @@ public static class SkiaImageCodec
             }
         }
         return ImageBufferPool.CreateImage(bytes, bmp.Width, bmp.Height, bmp.RowBytes, encoding,
-            colorSpace, sourceWidth, sourceHeight, orientation, iccProfile);
+            colorSpace, sourceWidth, sourceHeight, orientation, iccProfile, decodeSource);
     }
 
     /// <summary>源的 ICC 字节副本;无 ICC 时返回 null(产物按"无 profile"记账,不额外分配空数组)。</summary>
@@ -1123,7 +1133,8 @@ public static class SkiaImageCodec
                         sampling, new SKPaint());
                 });
             }
-            return FromSkBitmap(dst, src.SourceWidth, src.SourceHeight, src.ColorSpace, IccOf(src), src.Orientation);
+            return FromSkBitmap(dst, src.SourceWidth, src.SourceHeight, src.ColorSpace, IccOf(src), src.Orientation,
+                decodeSource: src.DecodeSource);
         }
         catch (Exception ex)
         {
@@ -1153,7 +1164,8 @@ public static class SkiaImageCodec
             {
                 DrawMitchellScaled(sourceImage, dst, SKBlendMode.SrcOver, maxBands);
             }
-            return FromSkBitmap(dst, src.SourceWidth, src.SourceHeight, src.ColorSpace, IccOf(src), src.Orientation);
+            return FromSkBitmap(dst, src.SourceWidth, src.SourceHeight, src.ColorSpace, IccOf(src), src.Orientation,
+                decodeSource: src.DecodeSource);
         }
         catch (Exception ex)
         {

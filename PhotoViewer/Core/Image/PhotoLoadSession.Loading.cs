@@ -140,7 +140,8 @@ public sealed partial class PhotoLoadSession
                         if (_disposed || generation != _requestGeneration || cancellationToken.IsCancellationRequested) return false;
                         if (!_enhanceRequested || _image == null) return false;
                         if (proxyRequested && !IsSubstitute
-                            && (!IsProxy || Math.Max(image.Width, image.Height) <= Math.Max(_image.Width, _image.Height)))
+                            && (!IsProxy || (!(_image.IsFallbackPreview && !image.IsFallbackPreview)
+                                && Math.Max(image.Width, image.Height) <= Math.Max(_image.Width, _image.Height))))
                             return false;
                         SetEnhancing(true);
                         return true;
@@ -165,9 +166,10 @@ public sealed partial class PhotoLoadSession
                 }
                 if (initial) _initialLoading = false;
                 if (!proxyRequested) _fullLoading = false;
-                // 真产物永远替换顶替预览：顶替只补空窗，不代表本次解码已有结果，也不参与"小代理不得覆盖大代理"的比较。
+                // 真产物永远替换顶替预览；同尺寸下真开发代理优先取代回落预览代理。
                 if (proxyRequested && _image != null && !IsSubstitute
-                    && (!IsProxy || image != null && Math.Max(image.Width, image.Height) <= Math.Max(_image.Width, _image.Height)))
+                    && (!IsProxy || (image != null && !(_image.IsFallbackPreview && !image.IsFallbackPreview)
+                        && Math.Max(image.Width, image.Height) <= Math.Max(_image.Width, _image.Height))))
                     return;
                 if (image == null)
                 {
@@ -183,7 +185,8 @@ public sealed partial class PhotoLoadSession
                     return;
                 }
                 if (!proxyRequested) FullError = string.Empty;
-                bool proxy = proxyRequested && (image.Width < image.SourceWidth || image.Height < image.SourceHeight);
+                bool proxy = image.IsFallbackPreview || !IsSourceResolution(image);
+                if (!proxyRequested && image.IsFallbackPreview) _fullFallbackOnly = true;
                 var decoded = image;
                 image = null;
                 if (_enhanceRequested && precomputedEnhanced != null)
@@ -202,7 +205,7 @@ public sealed partial class PhotoLoadSession
                         storageEpoch: storageEpoch, shownRevision: storageRevision);
                 }
                 // 首次代理解码期间视口可能已要求 Full（放大/分析栏可见）；当时不并发解，等真代理上屏后补一次。
-                if (initial && proxy && _needsFull && !_fullLoading && !_fullFailed)
+                if (initial && proxyRequested && proxy && _needsFull && !_fullLoading && !_fullFailed && !_fullFallbackOnly)
                 {
                     _fullLoading = true;
                     _ = LoadAsync(file, generation, DecodeSizeHint.Full, _cancellation.Token);

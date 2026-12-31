@@ -171,15 +171,24 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
         cancellationToken.ThrowIfCancellationRequested();
         int width = checked((int)image.Width);
         int height = checked((int)image.Height);
+        DecodeSource decodeSource = FallbackPreviewSource(width, height, sourceWidth, sourceHeight);
         return encoding == PixelEncoding.RgbaF16
-            ? DecodeLinearF16(image, width, height, sourceWidth, sourceHeight, orientation, cancellationToken)
-            : DecodeDisplayP3(image, width, height, sourceWidth, sourceHeight, orientation, 0, cancellationToken);
+            ? DecodeLinearF16(image, width, height, sourceWidth, sourceHeight, orientation, decodeSource, cancellationToken)
+            : DecodeDisplayP3(image, width, height, sourceWidth, sourceHeight, orientation, 0, decodeSource, cancellationToken);
     }
 
     /// <summary>ImageIO / Core Image 只接受真实文件路径；SAF 等非本地来源明确报不支持。</summary>
     private static string RequireLocalPath(IFileRef file)
         => file.TryGetLocalPath()
             ?? throw new NotSupportedException($"Apple 展示解码需要本地文件路径：{file.Name}");
+
+    /// <summary>内嵌回落预览按是否达到源几何区分整幅与缩尺寸来源。</summary>
+    private static DecodeSource FallbackPreviewSource(int width, int height, int sourceWidth, int sourceHeight)
+        => sourceWidth > 0 && sourceHeight > 0
+            && Math.Max(width, height) >= Math.Max(sourceWidth, sourceHeight)
+            && Math.Min(width, height) >= Math.Min(sourceWidth, sourceHeight)
+            ? DecodeSource.EmbeddedFullPreview
+            : DecodeSource.EmbeddedReducedPreview;
 
     /// <summary>按格式选路：RAW 走 Core Image 的 RAW 引擎，其余走 ImageIO；RAW 失败时回退 ImageIO 并记录原因。</summary>
     /// <param name="path">图片路径。</param>
@@ -192,7 +201,8 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
         if (encoding is not (PixelEncoding.RgbaF16 or PixelEncoding.Rgba8))
             throw new NotSupportedException($"Apple 展示解码器不支持编码 {encoding}");
         using var pool = new NSAutoreleasePool();
-        if (RawLoader.IsRawFile(path))
+        bool raw = RawLoader.IsRawFile(path);
+        if (raw)
         {
             Interlocked.Increment(ref _rawDecodes);
             try
@@ -214,11 +224,12 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
             }
         }
 
-        return DecodeImageIo(path, target, encoding, cancellationToken);
+        return DecodeImageIo(path, target, encoding, cancellationToken, rawFallback: raw);
     }
 
     /// <summary>ImageIO 路径：JPEG/HEIF 常态，也是 RAW 在 Core Image 不可用时的兜底（ImageIO 对 RAW 只给内嵌预览）。</summary>
-    private unsafe DecodedImage DecodeImageIo(string path, ProxyDecodeTarget target, PixelEncoding encoding, CancellationToken cancellationToken)
+    private unsafe DecodedImage DecodeImageIo(string path, ProxyDecodeTarget target, PixelEncoding encoding,
+        CancellationToken cancellationToken, bool rawFallback = false)
     {
         using var url = NSUrl.FromFilename(path);
         using var source = CGImageSource.FromUrl(url, new CGImageOptions { ShouldCache = false })
@@ -247,6 +258,9 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
         using var inferredImage = InterpretUntaggedJpeg(image, properties, path);
         int width = checked((int)image.Width);
         int height = checked((int)image.Height);
+        DecodeSource decodeSource = rawFallback
+            ? FallbackPreviewSource(width, height, sourceWidth, sourceHeight)
+            : DecodeSource.Standard;
         string extension = Path.GetExtension(path);
         bool heif = extension.Equals(".heic", StringComparison.OrdinalIgnoreCase)
             || extension.Equals(".heif", StringComparison.OrdinalIgnoreCase)
@@ -258,7 +272,8 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
             try
             {
                 using var ci = CIImage.FromCGImage(image, sourceSpace);
-                return RenderCoreImage(ci, ci.Extent, width, height, encoding, sourceWidth, sourceHeight, orientation, cancellationToken);
+                return RenderCoreImage(ci, ci.Extent, width, height, encoding, sourceWidth, sourceHeight, orientation,
+                    decodeSource, cancellationToken);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception exception)
@@ -269,9 +284,9 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
         bool parallelP3 = _useCoreImage && heif && resolvedLimit is null && encoding == PixelEncoding.Rgba8
             && (long)width * height >= 4_000_000;
         return encoding == PixelEncoding.RgbaF16
-            ? DecodeLinearF16(inferredImage ?? image, width, height, sourceWidth, sourceHeight, orientation, cancellationToken)
+            ? DecodeLinearF16(inferredImage ?? image, width, height, sourceWidth, sourceHeight, orientation, decodeSource, cancellationToken)
             : DecodeDisplayP3(inferredImage ?? image, width, height, sourceWidth, sourceHeight, orientation,
-                parallelP3 ? ParallelBandCount(image) : 0, cancellationToken);
+                parallelP3 ? ParallelBandCount(image) : 0, decodeSource, cancellationToken);
     }
 
     /// <summary>
@@ -302,7 +317,8 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
         int width = (int)Math.Round(extent.Width);
         int height = (int)Math.Round(extent.Height);
         if (width <= 0 || height <= 0) throw new UserFacingException(Strings.Reason.RawDecodeFailed);
-        return RenderCoreImage(output, extent, width, height, encoding, sourceWidth, sourceHeight, orientation, cancellationToken);
+        return RenderCoreImage(output, extent, width, height, encoding, sourceWidth, sourceHeight, orientation,
+            DecodeSource.RawDeveloped, cancellationToken);
     }
 
     /// <summary>
@@ -343,7 +359,8 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
     /// RAW 开发与大型 HEIF 的 F16 转换共用，色彩与预乘口径保持不变。
     /// </summary>
     private static unsafe DecodedImage RenderCoreImage(CIImage output, CGRect extent, int width, int height,
-        PixelEncoding encoding, int sourceWidth, int sourceHeight, int orientation, CancellationToken cancellationToken)
+        PixelEncoding encoding, int sourceWidth, int sourceHeight, int orientation, DecodeSource decodeSource,
+        CancellationToken cancellationToken)
     {
         bool linear = encoding == PixelEncoding.RgbaF16;
         int stride = checked(width * (linear ? 8 : 4));
@@ -372,7 +389,8 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
                 context.RenderToBitmap(output, (IntPtr)pixels, stride, extent, format, space);
             cancellationToken.ThrowIfCancellationRequested();
             return ImageBufferPool.CreateImage(buffer, width, height, stride, encoding,
-                linear ? ImageColorSpace.LinearSrgb : ImageColorSpace.DisplayP3, sourceWidth, sourceHeight, orientation);
+                linear ? ImageColorSpace.LinearSrgb : ImageColorSpace.DisplayP3, sourceWidth, sourceHeight, orientation,
+                decodeSource: decodeSource);
         }
         catch
         {
@@ -403,7 +421,8 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
         ?? throw new UserFacingException(Strings.Reason.RawEnvironmentNotReady);
 
     /// <summary>绘制到扩展线性 sRGB 的半精度浮点缓冲；广色域原色允许超过一，由 scRGB 承载不裁剪。</summary>
-    private static unsafe DecodedImage DecodeLinearF16(CGImage image, int width, int height, int sourceWidth, int sourceHeight, int orientation, CancellationToken cancellationToken)
+    private static unsafe DecodedImage DecodeLinearF16(CGImage image, int width, int height, int sourceWidth, int sourceHeight,
+        int orientation, DecodeSource decodeSource, CancellationToken cancellationToken)
     {
         int stride = checked(width * 8);
         var buffer = ImageBufferPool.Rent(checked(stride * height));
@@ -420,7 +439,7 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
             }
             cancellationToken.ThrowIfCancellationRequested();
             return ImageBufferPool.CreateImage(buffer, width, height, stride, PixelEncoding.RgbaF16,
-                ImageColorSpace.LinearSrgb, sourceWidth, sourceHeight, orientation);
+                ImageColorSpace.LinearSrgb, sourceWidth, sourceHeight, orientation, decodeSource: decodeSource);
         }
         catch
         {
@@ -435,7 +454,7 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
     /// bands &gt; 1 时按行带并行转换（共享 <see cref="AppleBitmapConversion"/>），失败回退串行绘制。
     /// </summary>
     private static unsafe DecodedImage DecodeDisplayP3(CGImage image, int width, int height, int sourceWidth, int sourceHeight,
-        int orientation, int bands, CancellationToken cancellationToken)
+        int orientation, int bands, DecodeSource decodeSource, CancellationToken cancellationToken)
     {
         int stride = checked(width * 4);
         var buffer = ImageBufferPool.Rent(checked(stride * height));
@@ -466,7 +485,7 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
 
             cancellationToken.ThrowIfCancellationRequested();
             return ImageBufferPool.CreateImage(buffer, width, height, stride, PixelEncoding.Rgba8,
-                ImageColorSpace.DisplayP3, sourceWidth, sourceHeight, orientation);
+                ImageColorSpace.DisplayP3, sourceWidth, sourceHeight, orientation, decodeSource: decodeSource);
         }
         catch
         {

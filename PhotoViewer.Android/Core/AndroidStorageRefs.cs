@@ -320,6 +320,9 @@ internal static class AndroidStorageSupport
     /// <summary>新建子文件的 MIME；XMP 侧车文件按 XML，其余按扩展名，未知回落 octet-stream。</summary>
     internal static string MimeTypeForName(string name)
     {
+        if (PhotoViewer.Core.Imaging.RawFormatCatalog.TryGetMimeType(name) is { } rawMime)
+            return rawMime;
+
         string extension = Path.GetExtension(name).ToLowerInvariant();
         return extension switch
         {
@@ -330,8 +333,6 @@ internal static class AndroidStorageSupport
             ".gif" => "image/gif",
             ".webp" => "image/webp",
             ".tif" or ".tiff" => "image/tiff",
-            ".dng" => "image/x-adobe-dng",
-            ".arw" => "image/x-sony-arw",
             _ => "application/octet-stream",
         };
     }

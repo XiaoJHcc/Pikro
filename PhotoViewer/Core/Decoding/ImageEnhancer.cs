@@ -48,7 +48,8 @@ public static class ImageEnhancer
                 Array.Copy(source.Pixels, (long)y * source.Stride, pixels, (long)y * stride, stride);
             EqualizeLuminance(pixels, source.Width, source.Height, stride, source.Encoding, CancellationToken.None);
             return ImageBufferPool.CreateImage(pixels, source.Width, source.Height, stride, source.Encoding,
-                source.ColorSpace, source.SourceWidth, source.SourceHeight, source.Orientation, source.IccProfile.ToArray());
+                source.ColorSpace, source.SourceWidth, source.SourceHeight, source.Orientation, source.IccProfile.ToArray(),
+                source.DecodeSource);
         }
         catch
         {

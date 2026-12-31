@@ -1,17 +1,17 @@
+using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Storage;
 
 namespace PhotoViewer.Core.Exif;
 
 /// <summary>
-/// 按文件扩展名选择内嵌 XMP 评分来源。RAW 也写回内嵌（ARW/CR2/NEF/ORF/RW2/SRW 为 TIFF，
-/// CR3 为 HEIF）；不存在“专用 RAW 就写 sidecar”的隐式规则。
+/// 按文件扩展名拆分「容器只读」与「内嵌安全可写」两类能力（EXIF-02）。
+/// RAW 内嵌写入仅覆盖完成独占性证明的 TIFF 家族（ARW/SR2/CR2/NEF/NRW/DNG/ORF/ORI/RW2/RWL/PEF/3FR/IIQ/SRW）
+/// 与 Canon CR3（ISOBMFF）；Fujifilm <c>.raf</c> 与 <c>.png</c> 仅允许只读读取，绝不注册可写适配器。
 /// </summary>
 /// <remarks>
-/// <para>不支持的格式明确抛出 <see cref="StorageError.Unsupported"/>，绝不返回 null 或静默假成功。</para>
-/// <para>PNG 明确不支持写入：容器写入需要同步重建 iTXt 长度与 CRC，事务层不做冒险写；
-/// 读取仍可由 <see cref="PngXmpContainerAdapter"/> 或元数据读取路径完成。</para>
+/// <para>不支持写入的格式明确抛出 <see cref="StorageError.Unsupported"/>，绝不返回 null 或静默假成功。</para>
 /// <para><c>.xmp</c> 文件本身是一个已存在的评分来源；<see cref="CreateSidecar"/> 供同名 sidecar 使用，
-/// 两者都不创建文件——创建 sidecar 的能力已从本类移除。</para>
+/// 两者都不创建文件。</para>
 /// </remarks>
 public static class XmpRatingStoreFactory
 {
@@ -25,6 +25,8 @@ public static class XmpRatingStoreFactory
             return new ContainerRatingStore(file, new XmpFileContainerAdapter(), XmpRatingSource.Sidecar);
         if (HasExtension(extension, ".png"))
             throw Unsupported(file.Name, extension, "PNG 格式暂不支持直接写入内嵌 XMP");
+        if (RafReadOnlyXmpReader.IsRafFile(file.Name))
+            throw Unsupported(file.Name, extension, "Fujifilm RAF 暂不支持直接写入内嵌 XMP");
 
         var adapter = TryCreateEmbeddedAdapter(file.Name)
             ?? throw Unsupported(file.Name, extension);
@@ -44,14 +46,27 @@ public static class XmpRatingStoreFactory
     {
         if (string.IsNullOrWhiteSpace(fileName)) return false;
         var extension = Path.GetExtension(fileName);
-        return HasExtension(extension, ".xmp") || TryCreateEmbeddedAdapter(fileName) != null;
+        return HasExtension(extension, ".xmp") || CanWriteEmbedded(fileName);
     }
 
-    /// <summary>该扩展名是否有内嵌 XMP 容器适配器（决定它能否作为一个可写的内嵌来源）。</summary>
-    public static bool HasEmbeddedAdapter(string fileName) =>
+    /// <summary>该扩展名是否支持通过容器只读解析内嵌 XMP（包含只读的 <c>.raf</c> 与 <c>.png</c>）。</summary>
+    public static bool CanReadEmbedded(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return false;
+        if (CanWriteEmbedded(fileName)) return true;
+        return RafReadOnlyXmpReader.IsRafFile(fileName) ||
+               HasExtension(Path.GetExtension(fileName), ".png");
+    }
+
+    /// <summary>该扩展名是否有受支持的内嵌 XMP 可写容器适配器（<c>.raf</c> 与 <c>.png</c> 恒返回 false）。</summary>
+    public static bool CanWriteEmbedded(string fileName) =>
         TryCreateEmbeddedAdapter(fileName) != null;
 
-    /// <summary>按文件名选择内嵌 XMP 容器适配器；不支持的格式返回 null。</summary>
+    /// <summary>与 <see cref="CanWriteEmbedded"/> 同义，供既有调用方判断是否存在可写内嵌容器适配器。</summary>
+    public static bool HasEmbeddedAdapter(string fileName) =>
+        CanWriteEmbedded(fileName);
+
+    /// <summary>按文件名选择可写内嵌 XMP 容器适配器；不支持写入的格式（含 <c>.raf</c> / <c>.png</c>）返回 null。</summary>
     internal static IXmpContainerAdapter? TryCreateEmbeddedAdapter(string fileName)
     {
         var extension = Path.GetExtension(fileName);
@@ -61,7 +76,7 @@ public static class XmpRatingStoreFactory
             return new HeifXmpContainerAdapter();
         if (HasExtension(extension, ".webp"))
             return new WebpXmpContainerAdapter();
-        if (HasExtension(extension, ".tif", ".tiff", ".dng", ".arw", ".cr2", ".nef", ".orf", ".rw2", ".srw"))
+        if (HasExtension(extension, ".tif", ".tiff") || RawFormatCatalog.IsTiffFamilyRawExtension(extension))
             return new TiffXmpContainerAdapter();
         return null;
     }

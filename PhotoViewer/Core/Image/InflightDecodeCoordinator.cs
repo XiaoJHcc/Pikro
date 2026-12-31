@@ -557,21 +557,33 @@ internal sealed class InflightDecodeCoordinator
                     image.Release();
                     return null;
                 }
-                // 添加到缓存(Full 档;创建者租约归缓存持有)。同键若有并发收尾的旧条目,
-                // 原子替换并归还旧条目的缓存租约,不把旧像素泄漏在缓存之外。
-                if (!_cache.StoreFull(
-                        filePath, image, startEpoch, startRevision, file.Profile.RevisionTimeTolerance))
-                    return null;
-                if (_cache.GetStorageEpoch(filePath) != startEpoch) return null;
+                DecodedImage storedImage;
+                if (image.IsFallbackPreview)
+                {
+                    // Full 请求仅取得回落内嵌预览：只允许落入 Proxy 槽，绝不污染 Full 槽。
+                    storedImage = _cache.StoreProxy(
+                        filePath, image, out _, startEpoch, startRevision, file.Profile.RevisionTimeTolerance);
+                    if (_cache.GetStorageEpoch(filePath) != startEpoch) return null;
+                }
+                else
+                {
+                    // 添加到缓存(Full 档;创建者租约归缓存持有)。同键若有并发收尾的旧条目,
+                    // 原子替换并归还旧条目的缓存租约,不把旧像素泄漏在缓存之外。
+                    if (!_cache.StoreFull(
+                            filePath, image, startEpoch, startRevision, file.Profile.RevisionTimeTolerance))
+                        return null;
+                    if (_cache.GetStorageEpoch(filePath) != startEpoch) return null;
+                    storedImage = image;
+                }
 
                 // P0 链路计时埋点:供压力快照与验收门判读
                 PerfTrace.RecordDecode(file.Name, false, totalSw.Elapsed.TotalMilliseconds,
-                    decodeSw.Elapsed.TotalMilliseconds, image.Width, image.Height);
+                    decodeSw.Elapsed.TotalMilliseconds, storedImage.Width, storedImage.Height);
 
                 // 异步清理缓存
                 _eviction.ScheduleCleanup();
 
-                return image;
+                return storedImage;
             }
             catch (Exception ex)
             {

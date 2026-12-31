@@ -140,6 +140,9 @@ public static class PhotoShareJpegExporter
     /// <summary>根据扩展名推断 MIME 类型（Android 分享与系统识别共用）。</summary>
     public static string MimeTypeForFileName(string fileName)
     {
+        if (RawFormatCatalog.TryGetMimeType(fileName) is { } rawMime)
+            return rawMime;
+
         return Path.GetExtension(fileName).ToLowerInvariant() switch
         {
             ".jpg" or ".jpeg" => "image/jpeg",
@@ -151,15 +154,6 @@ public static class PhotoShareJpegExporter
             ".heic" => "image/heic",
             ".heif" or ".hif" => "image/heif",
             ".avif" => "image/avif",
-            ".dng" => "image/x-adobe-dng",
-            ".arw" => "image/x-sony-arw",
-            ".cr2" => "image/x-canon-cr2",
-            ".cr3" => "image/x-canon-cr3",
-            ".nef" => "image/x-nikon-nef",
-            ".raf" => "image/x-fuji-raf",
-            ".orf" => "image/x-olympus-orf",
-            ".rw2" => "image/x-panasonic-rw2",
-            ".srw" => "image/x-samsung-srw",
             _ => "application/octet-stream",
         };
     }

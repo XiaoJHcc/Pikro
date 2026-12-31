@@ -3,6 +3,7 @@ using PhotoViewer.Core.Database;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Exif;
 using PhotoViewer.Core.Identity;
+using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Storage;
 
 namespace PhotoViewer.Core.Rating.Sync;
@@ -14,17 +15,22 @@ namespace PhotoViewer.Core.Rating.Sync;
 /// </summary>
 public static class RatingSyncWorkspaceBuilder
 {
-    private static readonly HashSet<string> SupportedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".jpg", ".jpeg", ".jpe", ".jfif", ".hif", ".heic", ".heif", ".avif", ".png",
-        ".webp", ".tif", ".tiff", ".bmp", ".arw", ".dng", ".cr2", ".cr3", ".nef",
-        ".orf", ".rw2", ".srw",
-    };
+    private static readonly HashSet<string> SupportedImageExtensions = BuildSupportedImageExtensions();
 
-    private static readonly HashSet<string> RawExtensions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> RawExtensions =
+        new(RawFormatCatalog.Extensions, StringComparer.OrdinalIgnoreCase);
+
+    private static HashSet<string> BuildSupportedImageExtensions()
     {
-        ".arw", ".dng", ".cr2", ".cr3", ".nef", ".orf", ".rw2", ".srw",
-    };
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".jpg", ".jpeg", ".jpe", ".jfif", ".hif", ".heic", ".heif", ".avif", ".png",
+            ".webp", ".tif", ".tiff", ".bmp",
+        };
+        foreach (string ext in RawFormatCatalog.Extensions)
+            set.Add(ext);
+        return set;
+    }
 
     /// <summary>
     /// 扫描目录并生成矩阵工作区。没有目录时只查询 <c>library.db</c> 的资产与星级，

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using PhotoViewer.Core.Design;
+using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Input;
 
 namespace PhotoViewer.Core.Settings;
@@ -86,7 +87,7 @@ public static class SettingsCatalog
         new("png", "PNG", [".png"], true),
         new("tiff", "TIFF", [".tiff", ".tif"], false),
         new("webp", "WebP", [".webp"], true),
-        new("raw", "RAW", [".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".orf", ".rw2", ".srw"], true),
+        new("raw", "RAW", RawFormatCatalog.Extensions, true),
         new("bmp", "BMP", [".bmp"], false),
         new("gif", "GIF", [".gif"], false),
     ];

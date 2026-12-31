@@ -92,9 +92,11 @@ public static class ImageBufferPool
     /// <param name="sourceHeight">未旋转的全分辨率源高。</param>
     /// <param name="orientation">仍待渲染器应用的 EXIF 方向。</param>
     /// <param name="iccProfile">源 ICC 的副本。</param>
+    /// <param name="decodeSource">解码产物来源。</param>
     public static DecodedImage CreateImage(byte[] rentedPixels, int width, int height, int stride, PixelEncoding encoding,
-        ImageColorSpace colorSpace = ImageColorSpace.Legacy, int sourceWidth = 0, int sourceHeight = 0, int orientation = 1, byte[]? iccProfile = null)
-        => DecodedImage.CreatePooled(rentedPixels, width, height, stride, encoding, Return, colorSpace, sourceWidth, sourceHeight, orientation, iccProfile);
+        ImageColorSpace colorSpace = ImageColorSpace.Legacy, int sourceWidth = 0, int sourceHeight = 0, int orientation = 1, byte[]? iccProfile = null,
+        DecodeSource decodeSource = DecodeSource.Standard)
+        => DecodedImage.CreatePooled(rentedPixels, width, height, stride, encoding, Return, colorSpace, sourceWidth, sourceHeight, orientation, iccProfile, decodeSource);
 
     /// <summary>
     /// 归还缓冲。只有长度恰好是某个尺寸类的数组才入池(非本池产物、未对齐长度与超域缓冲直接丢给 GC)。

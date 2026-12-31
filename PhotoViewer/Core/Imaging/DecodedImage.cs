@@ -22,6 +22,25 @@ public enum PixelEncoding
 }
 
 /// <summary>
+/// 解码产物来源：区分常规解码、RAW 全分辨率开发与内嵌回落预览。
+/// 回落预览必须如实标记，缓存与全分辨率资格据此拒绝其冒充真 Full。
+/// </summary>
+public enum DecodeSource
+{
+    /// <summary>常规解码（JPEG/HEIF 等非 RAW 格式）。</summary>
+    Standard,
+
+    /// <summary>RAW 原生引擎全分辨率真实开发。</summary>
+    RawDeveloped,
+
+    /// <summary>RAW 原生开发失败后回落的内嵌整幅预览（尺寸达到源分辨率）。</summary>
+    EmbeddedFullPreview,
+
+    /// <summary>RAW 原生开发失败后回落的内嵌缩尺寸预览。</summary>
+    EmbeddedReducedPreview,
+}
+
+/// <summary>
 /// 平台中立的已解码图像:托管像素缓冲 + 尺寸 + 行距 + 编码;纯数据载体,无任何 UI 框架依赖。
 ///
 /// 采用**引用租约 + 可注入缓冲归还**模型:
@@ -47,14 +66,15 @@ public sealed class DecodedImage : IDisposable
     /// <param name="stride">每行字节数(含对齐填充)。</param>
     /// <param name="encoding">像素编码。</param>
     public DecodedImage(byte[] pixels, int width, int height, int stride, PixelEncoding encoding,
-        ImageColorSpace colorSpace = ImageColorSpace.Legacy, int sourceWidth = 0, int sourceHeight = 0, int orientation = 1, byte[]? iccProfile = null)
-        : this(pixels, width, height, stride, encoding, null, colorSpace, sourceWidth, sourceHeight, orientation, iccProfile)
+        ImageColorSpace colorSpace = ImageColorSpace.Legacy, int sourceWidth = 0, int sourceHeight = 0, int orientation = 1, byte[]? iccProfile = null,
+        DecodeSource decodeSource = DecodeSource.Standard)
+        : this(pixels, width, height, stride, encoding, null, colorSpace, sourceWidth, sourceHeight, orientation, iccProfile, decodeSource)
     {
     }
 
     /// <summary>验证像素与元数据并建立创建者租约，源尺寸为零时使用当前尺寸。</summary>
     private DecodedImage(byte[] pixels, int width, int height, int stride, PixelEncoding encoding, Action<byte[]>? returnToPool,
-        ImageColorSpace colorSpace, int sourceWidth, int sourceHeight, int orientation, byte[]? iccProfile)
+        ImageColorSpace colorSpace, int sourceWidth, int sourceHeight, int orientation, byte[]? iccProfile, DecodeSource decodeSource)
     {
         if (pixels == null) throw new ArgumentNullException(nameof(pixels));
         if (width <= 0) throw new ArgumentOutOfRangeException(nameof(width));
@@ -75,6 +95,7 @@ public sealed class DecodedImage : IDisposable
         SourceHeight = sourceHeight > 0 ? sourceHeight : height;
         Orientation = orientation;
         IccProfile = iccProfile == null ? ReadOnlyMemory<byte>.Empty : new ReadOnlyMemory<byte>((byte[])iccProfile.Clone());
+        DecodeSource = decodeSource;
     }
 
     /// <summary>像素缓冲。租约归零后返回空数组。</summary>
@@ -102,6 +123,10 @@ public sealed class DecodedImage : IDisposable
     public int Orientation { get; }
     /// <summary>源 ICC 的不可变副本，仅 Icc 色彩标签使用。</summary>
     public ReadOnlyMemory<byte> IccProfile { get; }
+    /// <summary>解码产物来源（常规/RAW 真开发/内嵌回落预览）。</summary>
+    public DecodeSource DecodeSource { get; }
+    /// <summary>是否为内嵌回落预览（整幅或缩尺寸），绝不冒充真开发产物。</summary>
+    public bool IsFallbackPreview => DecodeSource is DecodeSource.EmbeddedFullPreview or DecodeSource.EmbeddedReducedPreview;
 
     /// <summary>缓冲字节数(池化缓冲为分档对齐后的实际长度,即真实分配量)。</summary>
     public long ByteCount => _pixels.Length;
@@ -148,12 +173,13 @@ public sealed class DecodedImage : IDisposable
     /// <param name="sourceHeight">未旋转的全分辨率源高。</param>
     /// <param name="orientation">仍待渲染器应用的 EXIF 方向。</param>
     /// <param name="iccProfile">源 ICC 的副本。</param>
+    /// <param name="decodeSource">解码产物来源。</param>
     public static DecodedImage CreatePooled(byte[] rentedPixels, int width, int height, int stride, PixelEncoding encoding,
         Action<byte[]> returnToPool, ImageColorSpace colorSpace = ImageColorSpace.Legacy, int sourceWidth = 0, int sourceHeight = 0,
-        int orientation = 1, byte[]? iccProfile = null)
+        int orientation = 1, byte[]? iccProfile = null, DecodeSource decodeSource = DecodeSource.Standard)
     {
         ArgumentNullException.ThrowIfNull(returnToPool);
-        return new(rentedPixels, width, height, stride, encoding, returnToPool, colorSpace, sourceWidth, sourceHeight, orientation, iccProfile);
+        return new(rentedPixels, width, height, stride, encoding, returnToPool, colorSpace, sourceWidth, sourceHeight, orientation, iccProfile, decodeSource);
     }
 
     /// <summary>

@@ -448,6 +448,7 @@ public sealed partial class PhotoLoadSession
     {
         if (_disposed || requestGeneration != _requestGeneration || _file == null || _storageUnavailable
             || !string.IsNullOrEmpty(Error)) return;
+        if (_fullFallbackOnly) return;
         if (_needsFull && IsProxy && !_fullLoading && !_fullFailed)
         {
             _fullLoading = true;

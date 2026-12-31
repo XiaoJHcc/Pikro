@@ -454,8 +454,9 @@ public sealed class AnalysisPresenter : IDisposable
                     || enhanced != _host.EnhancedDisplay) return null;
                 var source = _host.DisplayImage;
                 if (source == null || source.TryAcquire() != true) return null;
-                // 即时计算照旧执行；只有确认为非增强的全分辨率原图才允许回写特征库。
-                allowPersist = !enhanced && !_host.DisplayIsSubstituteOrProxy && IsSourceResolution(source);
+                // 即时计算照旧执行；只有确认为非增强的非回落全分辨率原图才允许回写特征库。
+                allowPersist = !enhanced && !_host.DisplayIsSubstituteOrProxy
+                    && !source.IsFallbackPreview && IsSourceResolution(source);
                 return source;
             }).ConfigureAwait(false);
             if (image == null)

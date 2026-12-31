@@ -120,6 +120,12 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
                 .ConfigureAwait(false);
         }
 
+        if (RawLoader.IsRawFile(file))
+        {
+            return await DecodeRawThumbnailAsync(file, minShortEdge, targetLongEdge, exif?.OrientationValue ?? 1, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var decoded = await DecodeSkiaAsync(file, targetLongEdge).ConfigureAwait(false);
         if (decoded == null)
         {
@@ -136,6 +142,54 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
         {
             scaled?.Release();
             decoded.Release();
+        }
+    }
+
+    /// <summary>
+    /// RAW 缩略图:优先低开销取内嵌整幅预览,WIC 可用时失败回退全分辨率开发;
+    /// 与 HEIF/Skia 缩略图同出口口径,按 EXIF 方向转成显示朝向的 sRGB8。
+    /// </summary>
+    /// <param name="file">文件引用。</param>
+    /// <param name="minShortEdge">目标短边。</param>
+    /// <param name="targetLongEdge">按 EXIF 尺寸折算的长边上限;null 表示尺寸未知。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    /// <returns>显示朝向的 sRGB8;失败返回 null。</returns>
+    private static async Task<DecodedImage?> DecodeRawThumbnailAsync(
+        IFileRef file,
+        int minShortEdge,
+        int? targetLongEdge,
+        int exifOrientation,
+        CancellationToken cancellationToken)
+    {
+        var path = file.TryGetLocalPath();
+        if (string.IsNullOrEmpty(path)) return null;
+
+        DecodedImage? source = null;
+        DecodedImage? scaled = null;
+        try
+        {
+            int orientation = exifOrientation;
+            source = await Task.Run(() => WindowsRawDecoder.DecodeEmbeddedFullPreview(path), cancellationToken)
+                .ConfigureAwait(false);
+            if (source is null && WindowsRawDecoder.IsAvailable(Path.GetExtension(path)))
+            {
+                var developed = await DevelopRawSourceAsync(file, path, cancellationToken).ConfigureAwait(false);
+                source = developed.Image;
+                orientation = developed.Orientation ?? exifOrientation;
+            }
+            if (source is null) return null;
+
+            cancellationToken.ThrowIfCancellationRequested();
+            int maxLongEdge = targetLongEdge ?? Math.Max(minShortEdge * 2, 512);
+            var effective = source;
+            scaled = SkiaImageCodec.ScaleToLongEdge(source, maxLongEdge);
+            if (scaled is not null) effective = scaled;
+            return ColorEngine.ToAnalysisSrgb8(effective, orientation);
+        }
+        finally
+        {
+            scaled?.Release();
+            source?.Release();
         }
     }
 

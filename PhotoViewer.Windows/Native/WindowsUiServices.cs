@@ -166,11 +166,11 @@ internal sealed class WindowsFilePicker : IFilePickerService
 {
     /// <summary>通用图片项展开用的扩展名(Windows 选择器只接受显式扩展名)。</summary>
     private static readonly string[] GenericImageExtensions =
-    {
+    [
         ".jpg", ".jpeg", ".png", ".heic", ".heif", ".hif", ".avif",
-        ".tif", ".tiff", ".webp", ".bmp", ".gif", ".arw", ".cr2", ".cr3",
-        ".nef", ".nrw", ".raf", ".rw2", ".orf", ".dng", ".pef", ".srw",
-    };
+        ".tif", ".tiff", ".webp", ".bmp", ".gif",
+        .. PhotoViewer.Core.Imaging.RawFormatCatalog.Extensions,
+    ];
 
     private readonly Func<IntPtr> _windowHandleProvider;
 

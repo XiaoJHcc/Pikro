@@ -115,8 +115,8 @@ UAP10_NAMESPACE = "http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
 # 与 WindowsFilePicker 的通用图片扩展名一致：MSIX 文件关联必须覆盖这些类型。
 FILE_ASSOCIATION_EXTENSIONS = (
     ".jpg", ".jpeg", ".png", ".heic", ".heif", ".hif", ".avif", ".tif", ".tiff",
-    ".webp", ".bmp", ".gif", ".arw", ".cr2", ".cr3", ".nef", ".nrw", ".raf", ".rw2",
-    ".orf", ".dng", ".pef", ".srw",
+    ".webp", ".bmp", ".gif", ".arw", ".sr2", ".cr2", ".cr3", ".nef", ".nrw",
+    ".raf", ".rw2", ".rwl", ".orf", ".ori", ".dng", ".pef", ".3fr", ".iiq", ".srw",
 )
 
 MODEL_NAME = "dinov3_vits16.onnx"

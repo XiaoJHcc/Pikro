@@ -1,6 +1,7 @@
 using System.Globalization;
 using PhotoViewer.Core.Decoding;
 using PhotoViewer.Core.Design;
+using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Library;
 
 namespace PhotoViewer.ViewModels.Main;
@@ -98,11 +99,16 @@ public static class PhotoShareMenuCatalog
         ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif",
     };
 
-    private static readonly HashSet<string> RawExtensions = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> RawExtensions = BuildRawExtensions();
+
+    private static HashSet<string> BuildRawExtensions()
     {
-        ".cr2", ".cr3", ".nef", ".arw", ".dng", ".raf", ".orf", ".rw2", ".srw",
-        ".nrw", ".pef", ".x3f", ".3fr", ".iiq", ".mos", ".erf", ".mef", ".mrw",
-    };
+        var set = new HashSet<string>(RawFormatCatalog.Extensions, StringComparer.OrdinalIgnoreCase)
+        {
+            ".x3f", ".mos", ".erf", ".mef", ".mrw",
+        };
+        return set;
+    }
 
     /// <summary>为当前照片生成分享选项；无照片时返回空列表。</summary>
     /// <param name="currentFile">当前选中的照片。</param>

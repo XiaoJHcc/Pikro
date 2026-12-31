@@ -62,7 +62,7 @@ internal static class AndroidBitmapPixels
     /// <param name="orientation">待渲染的 EXIF 方向。</param>
     /// <returns>RGBA8 产物；位图格式或色域无法如实解释时返回 null。</returns>
     internal static DecodedImage? ToRgba8(Bitmap bitmap, ImageColorSpace targetColorSpace,
-        int sourceWidth, int sourceHeight, int orientation)
+        int sourceWidth, int sourceHeight, int orientation, DecodeSource decodeSource = DecodeSource.Standard)
     {
         if (bitmap.Width <= 0 || bitmap.Height <= 0) return null;
 
@@ -95,7 +95,7 @@ internal static class AndroidBitmapPixels
                 actual = targetColorSpace;
             }
 
-            var raw = ReadPixels(source, actual.Value, sourceWidth, sourceHeight, orientation);
+            var raw = ReadPixels(source, actual.Value, sourceWidth, sourceHeight, orientation, decodeSource);
             if (raw == null) return null;
             if (raw.ColorSpace == targetColorSpace) return raw;
             // 位图实际色域与展示目标不一致（如旧系统无色彩管理、平台按 sRGB 原样输出码值）：
@@ -141,7 +141,7 @@ internal static class AndroidBitmapPixels
                 Buffer.BlockCopy(source.Pixels, checked(y * source.Stride), buffer, y * stride, stride);
             return ImageBufferPool.CreateImage(buffer, width, height, stride, PixelEncoding.Rgba8, colorSpace,
                 Math.Max(sourceWidth, width), Math.Max(sourceHeight, height), orientation,
-                colorSpace == ImageColorSpace.Icc ? source.IccProfile.ToArray() : null);
+                colorSpace == ImageColorSpace.Icc ? source.IccProfile.ToArray() : null, source.DecodeSource);
         }
         catch
         {
@@ -176,7 +176,8 @@ internal static class AndroidBitmapPixels
                 }
             }
             return ImageBufferPool.CreateImage(buffer, width, height, checked(width * 4), PixelEncoding.Bgra32,
-                source.ColorSpace, source.SourceWidth, source.SourceHeight, source.Orientation);
+                source.ColorSpace, source.SourceWidth, source.SourceHeight, source.Orientation,
+                decodeSource: source.DecodeSource);
         }
         catch
         {
@@ -260,7 +261,7 @@ internal static class AndroidBitmapPixels
                 }
             }
             var result = ImageBufferPool.CreateImage(outBuffer, width, height, width * 4, PixelEncoding.Rgba8,
-                colorSpace, sourceWidth, sourceHeight, orientation);
+                colorSpace, sourceWidth, sourceHeight, orientation, decodeSource: source.DecodeSource);
             outBuffer = null;   // 所有权已转移
             return result;
         }
@@ -340,7 +341,7 @@ internal static class AndroidBitmapPixels
     /// <param name="orientation">待渲染的 EXIF 方向。</param>
     /// <returns>RGBA8 产物；读取失败返回 null。</returns>
     private static DecodedImage? ReadPixels(Bitmap bitmap, ImageColorSpace colorSpace,
-        int sourceWidth, int sourceHeight, int orientation)
+        int sourceWidth, int sourceHeight, int orientation, DecodeSource decodeSource = DecodeSource.Standard)
     {
         int width = bitmap.Width, height = bitmap.Height;
         int stride = checked(width * 4);
@@ -353,7 +354,7 @@ internal static class AndroidBitmapPixels
                 return null;
             }
             return ImageBufferPool.CreateImage(buffer, width, height, stride, PixelEncoding.Rgba8, colorSpace,
-                Math.Max(sourceWidth, width), Math.Max(sourceHeight, height), orientation);
+                Math.Max(sourceWidth, width), Math.Max(sourceHeight, height), orientation, decodeSource: decodeSource);
         }
         catch
         {

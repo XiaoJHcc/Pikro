@@ -341,9 +341,11 @@ public static class StressFlipDriver
             var latencies = new List<double>(flips);
             var nextLatencies = new List<double>(flips);
             var jumpLatencies = new List<double>(flips);
+            var substituteLatencies = new List<double>(flips);
             var timeouts = 0;
             var proxyShown = 0;
             var fullShown = 0;
+            var substituteCount = 0;
             var cacheHits = 0;
             var nextHits = 0;
             var jumpHits = 0;
@@ -368,9 +370,14 @@ public static class StressFlipDriver
                 var flipSw = new Stopwatch();
                 double pixelsReadyMs = -1;
                 double submittedMs = -1;
+                double substituteMs = -1;
                 using var readySubscription = signal.SubscribePixelsReady(file =>
                 {
                     if (ReferenceEquals(file, target.File) && pixelsReadyMs < 0) pixelsReadyMs = flipSw.Elapsed.TotalMilliseconds;
+                });
+                using var substituteSubscription = signal.SubscribeSubstituteReady((file, _) =>
+                {
+                    if (ReferenceEquals(file, target.File) && substituteMs < 0) substituteMs = flipSw.Elapsed.TotalMilliseconds;
                 });
                 using var subscription = signal.Subscribe(file =>
                 {
@@ -382,6 +389,11 @@ public static class StressFlipDriver
                 await UiDispatcher.InvokeAsync(() => { vm.CurrentFile = target; });
                 var winner = await Task.WhenAny(loaded.Task, Task.Delay(PerFlipTimeoutMs));
                 flipSw.Stop();
+                if (substituteMs >= 0)
+                {
+                    substituteCount++;
+                    substituteLatencies.Add(substituteMs);
+                }
                 // 读数在计时结束后采样:采样开销不进入上屏延迟
                 long footprintBytes = MemoryGovernor.FootprintBytes;
                 long cacheBytes = BitmapLoader.CurrentCacheSize;
@@ -427,6 +439,7 @@ public static class StressFlipDriver
                     + ",\"delta\":" + step.DeltaFromPrevious
                     + ",\"ms\":" + F(ms)
                     + ",\"pixelsReadyMs\":" + F(pixelsReadyMs)
+                    + ",\"substituteMs\":" + F(substituteMs)
                     + ",\"submitAfterReadyMs\":" + F(ms >= 0 && pixelsReadyMs >= 0 ? ms - pixelsReadyMs : -1)
                     + ",\"timeout\":" + B(timedOut)
                     + ",\"cacheHit\":" + B(cacheHit)
@@ -457,6 +470,7 @@ public static class StressFlipDriver
             latencies.Sort();
             nextLatencies.Sort();
             jumpLatencies.Sort();
+            substituteLatencies.Sort();
             var miss = PerfTrace.RecentMissStats(Math.Min(latencies.Count, 200));
             var extra = ExtraSummary?.Invoke();
             Log("{\"type\":\"done\""
@@ -478,6 +492,8 @@ public static class StressFlipDriver
                 + (TextureHitCountProvider is null ? "" : ",\"texHitRate\":" + Rate(texHits, latencies.Count))
                 + ",\"proxyShown\":" + proxyShown
                 + ",\"fullShown\":" + fullShown
+                + ",\"substituteCount\":" + substituteCount
+                + ",\"substituteP50Ms\":" + F(Pct(substituteLatencies, 0.50))
                 + ",\"decodeMissP50Ms\":" + F(miss.P50)
                 + ",\"decodeMissMeanMs\":" + F(miss.Mean)
                 + ",\"elapsedSec\":" + F(runSw.Elapsed.TotalSeconds)
