@@ -38,7 +38,6 @@ internal sealed class WindowsRatingSourcesFlyout : IDisposable
     private bool _presenting;
     private bool _disposed;
     private bool _requireConflict = true;
-    private bool _singleCardMode;
 
     internal WindowsRatingSourcesFlyout(MainViewModel main, FrameworkElement root, Func<Rect?> visibleWorkArea)
     {
@@ -106,7 +105,6 @@ internal sealed class WindowsRatingSourcesFlyout : IDisposable
         if (!TryGetAnchorRect(anchor, out var anchorRect)) return;
 
         _requireConflict = true;
-        _singleCardMode = false;
         _main.ShowRatingSources(target);
         if (_main.RatingSources.Items.Count == 0)
         {
@@ -123,23 +121,14 @@ internal sealed class WindowsRatingSourcesFlyout : IDisposable
         Close();
         if (!TryGetAnchorRect(anchor, out var anchorRect)) return;
 
-        if (target.HasRatingConflict == true)
+        _requireConflict = target.HasRatingConflict == true;
+        _main.ShowRatingSources(target);
+        if (target.HasRatingConflict == true && _main.RatingSources.Items.Count == 0)
         {
-            _requireConflict = true;
-            _singleCardMode = false;
-            _main.ShowRatingSources(target);
-            if (_main.RatingSources.Items.Count == 0)
-            {
-                _main.RatingSources.Close();
-                return;
-            }
-
-            Present(target, anchor, anchorRect, controlBarAnchor: false, controlHorizontal);
+            _main.RatingSources.Close();
             return;
         }
 
-        _requireConflict = false;
-        _singleCardMode = true;
         Present(target, anchor, anchorRect, controlBarAnchor: false, controlHorizontal);
     }
 
@@ -226,7 +215,6 @@ internal sealed class WindowsRatingSourcesFlyout : IDisposable
         _displayedWhenOpened = null;
         LastPlacement = null;
         _requireConflict = true;
-        _singleCardMode = false;
     }
 
     private void OnClosed(object? sender, object e)
@@ -239,7 +227,8 @@ internal sealed class WindowsRatingSourcesFlyout : IDisposable
     private void OnSourcesChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_disposed) return;
-        if (e.PropertyName == nameof(RatingSourcesViewModel.Items) && _anchor != null)
+        if ((e.PropertyName is nameof(RatingSourcesViewModel.Items)
+                or nameof(RatingSourcesViewModel.ShowAllSources)) && _anchor != null)
         {
             RefreshEntries();
         }
@@ -334,7 +323,7 @@ internal sealed class WindowsRatingSourcesFlyout : IDisposable
         _body.Children.Clear();
         _entries.Clear();
         var layouts = new List<RatingSourcesEntryLayout>();
-        if (_singleCardMode && _target is { } cardTarget)
+        if (!_main.RatingSources.ShowAllSources && _target is { } cardTarget)
         {
             var entry = CreateSingleCardEntry(cardTarget);
             _entries.Add(entry);

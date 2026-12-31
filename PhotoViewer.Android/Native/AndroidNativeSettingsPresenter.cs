@@ -195,6 +195,7 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
     private readonly TextView _back;
     private readonly LinearLayout _header;
     private readonly List<(TextView Label, Func<string> Text, Func<PerfInfoLevel>? Level)> _dynamicTexts = [];
+    private readonly List<Action> _settingRefreshers = [];
     private readonly List<TextView> _fileInfoLabels = [];
     private bool _refreshingDynamicTexts;
     private string _page = "root";
@@ -203,6 +204,8 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
     private AndroidSettingsReorderList? _hotkeyList;
     private AndroidSettingsReorderList? _formatList;
     private AndroidSettingsReorderList? _exifList;
+    private AndroidSettingsReorderList? _ratingSourceList;
+    private PopupWindow? _infoPopup;
     private SettingsViewModel.HotkeyItem? _recordingItem;
     private bool _recordingPrimary;
     private View? _layoutSection;
@@ -210,6 +213,7 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
     private View? _navigationSection;
     private View? _commandSection;
     private View? _exifRatingSection;
+    private View? _exifRatingSourcesSection;
     private View? _exifDisplaySection;
 
     /// <summary>当前工作设置副本（验收读取关闭回写后的值）。</summary>
@@ -327,6 +331,7 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
     {
         if (_closed) return;
         _closed = true;
+        DismissInfoPopup();
         CancelRecording();
         _dismiss();
     }
@@ -334,16 +339,28 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
     /// <summary>内存读数与能力提示随周期探测更新（SETTINGS-06）：只刷提示行，不重建页面结构、不动设置值。</summary>
     private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is not (nameof(SettingsViewModel.PerformanceBudgetInfo)
+        if (args.PropertyName is nameof(SettingsViewModel.PerformanceBudgetInfo)
             or nameof(SettingsViewModel.BitmapCacheCountInfo)
             or nameof(SettingsViewModel.PerformanceBudgetInfoLevel)
-            or nameof(SettingsViewModel.BitmapCacheCountInfoLevel))) return;
-        // 其他页面没有提示行，不必排队刷新；回调可能来自探测线程，统一回 UI 线程刷新。
-        if (_dynamicTexts.Count == 0) return;
-        Post(() =>
+            or nameof(SettingsViewModel.BitmapCacheCountInfoLevel))
         {
-            if (!_closed) RefreshDynamicTexts();
-        });
+            // 其他页面没有提示行，不必排队刷新；回调可能来自探测线程，统一回 UI 线程刷新。
+            if (_dynamicTexts.Count == 0) return;
+            Post(() =>
+            {
+                if (!_closed) RefreshDynamicTexts();
+            });
+            return;
+        }
+        if (args.PropertyName is nameof(SettingsViewModel.AutoCreateXmpSidecar)
+            or nameof(SettingsViewModel.CanEditAutoCreateXmpSidecar))
+        {
+            if (_settingRefreshers.Count == 0) return;
+            Post(() =>
+            {
+                if (!_closed) RefreshSettingBindings();
+            });
+        }
     }
 
     /// <summary>外设连接/断开：取消不再可用的录制，刷新控制页行，不触碰工作副本或草稿。</summary>
@@ -365,6 +382,7 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
         {
             _closed = true;
             _recordingItem = null;
+            DismissInfoPopup();
             _viewport.Detach();
             AndroidInputDevices.Changed -= OnInputDevicesChanged;
             Settings.PropertyChanged -= OnSettingsPropertyChanged;
@@ -382,14 +400,18 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
         _hotkeyList = null;
         _formatList = null;
         _exifList = null;
+        _ratingSourceList = null;
+        DismissInfoPopup();
         _layoutSection = null;
         _zoomIndicatorSection = null;
         _navigationSection = null;
         _commandSection = null;
         _exifRatingSection = null;
+        _exifRatingSourcesSection = null;
         _exifDisplaySection = null;
         _content.RemoveAllViews();
         _dynamicTexts.Clear();
+        _settingRefreshers.Clear();
         _fileInfoLabels.Clear();
         _back.Visibility = page == "root" ? ViewStates.Invisible : ViewStates.Visible;
         _title.Text = page switch
@@ -712,11 +734,28 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
             },
             (from, to) => Settings.MoveExifDisplay(from, to));
         _exifList = items;
+        var ratingSources = new AndroidSettingsReorderList(_activity,
+            () => Settings.RatingSources.Count,
+            index =>
+            {
+                var item = Settings.RatingSources[index];
+                return new AndroidSettingsReorderList.SettingsReorderItem(
+                    item.DisplayName, null,
+                    () => item.IsEnabled, value => item.IsEnabled = value,
+                    showInfo: item.HasInfoButton ? ShowRatingSourceInfo : null);
+            },
+            (from, to) => Settings.MoveRatingSource(from, to));
+        _ratingSourceList = ratingSources;
         _exifRatingSection = Section(null,
             SwitchRow(Strings.Settings.ExifShowRating, null, () => Settings.ShowRating, value => Settings.ShowRating = value),
             SwitchRow(Strings.Settings.ExifSafeRating, Strings.Settings.ExifSafeRatingSubtitle,
-                () => Settings.SafeSetRating, value => Settings.SafeSetRating = value));
+                () => Settings.SafeSetRating, value => Settings.SafeSetRating = value),
+            SwitchRow(Strings.Settings.ExifAutoCreateXmp, null,
+                () => Settings.AutoCreateXmpSidecar, value => Settings.AutoCreateXmpSidecar = value,
+                () => Settings.CanEditAutoCreateXmpSidecar));
         Add(_content, _exifRatingSection);
+        _exifRatingSourcesSection = SectionView(Strings.Settings.ExifRatingSourcesGroup, ratingSources);
+        Add(_content, _exifRatingSourcesSection);
         _exifDisplaySection = SectionView(Strings.Settings.ExifGroupTitle, items);
         Add(_content, _exifDisplaySection);
     }
@@ -872,6 +911,13 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
     /// <summary>验收：EXIF/星级页「EXIF显示」分组。</summary>
     internal View? ExifDisplaySectionForChecks => _exifDisplaySection;
 
+    /// <summary>验收：EXIF/星级页「星级来源」分组。</summary>
+    internal View? ExifRatingSourcesSectionForChecks => _exifRatingSourcesSection;
+
+    /// <summary>验收：星级来源行的布局快照。</summary>
+    internal AndroidSettingsReorderList.RowLayoutSnapshot? RatingSourceRowLayoutForChecks(int index)
+        => _ratingSourceList?.LayoutForChecks(index);
+
     /// <summary>分组标题文本：分组视图的第一个子视图是标题文本时取它，否则视为不带标题。</summary>
     /// <param name="section">分组视图。</param>
     /// <returns>标题文本或空串。</returns>
@@ -958,15 +1004,31 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
     }
 
     /// <summary>开关行。</summary>
-    private View SwitchRow(string title, string? subtitle, Func<bool> getter, Action<bool> setter)
+    private View SwitchRow(string title, string? subtitle, Func<bool> getter, Action<bool> setter,
+        Func<bool>? canEdit = null)
     {
         var row = Row();
         var column = TextColumn(title, subtitle);
         var toggle = new SwitchMaterial(_activity)
         {
             Checked = getter(),
+            Enabled = canEdit?.Invoke() ?? true,
         };
-        toggle.CheckedChange += (_, args) => setter(args.IsChecked);
+        var binding = false;
+        toggle.CheckedChange += (_, args) =>
+        {
+            if (!binding) setter(args.IsChecked);
+        };
+        if (canEdit != null)
+        {
+            _settingRefreshers.Add(() =>
+            {
+                binding = true;
+                toggle.Checked = getter();
+                toggle.Enabled = canEdit();
+                binding = false;
+            });
+        }
         row.AddView(column, new LinearLayout.LayoutParams(0, LayoutParams.WrapContent, 1));
         row.AddView(toggle, new LinearLayout.LayoutParams(LayoutParams.WrapContent, LayoutParams.WrapContent));
         return row;
@@ -1105,6 +1167,56 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
         finally
         {
             _refreshingDynamicTexts = false;
+        }
+    }
+
+    /// <summary>按工作副本刷新带可用态绑定的设置控件（不改页面结构）。</summary>
+    private void RefreshSettingBindings()
+    {
+        foreach (var refresh in _settingRefreshers) refresh();
+    }
+
+    /// <summary>SETTINGS-09：常规来源行的圆圈 i 信息按钮轻量浮窗，仅显示非 RAW 可写内嵌格式清单。</summary>
+    /// <param name="anchor">信息按钮。</param>
+    private void ShowRatingSourceInfo(View anchor)
+    {
+        DismissInfoPopup();
+        var label = Text(Strings.Settings.RatingSourceStandardFormats,
+            DesignTokens.TooltipFontSize, AndroidUiTheme.TextPrimary);
+        label.SetSingleLine(true);
+        label.SetIncludeFontPadding(false);
+        label.SetPadding(
+            (int)AndroidUiTheme.Dp(_activity, DesignTokens.TooltipPaddingLeft),
+            (int)AndroidUiTheme.Dp(_activity, DesignTokens.TooltipPaddingTop),
+            (int)AndroidUiTheme.Dp(_activity, DesignTokens.TooltipPaddingRight),
+            (int)AndroidUiTheme.Dp(_activity, DesignTokens.TooltipPaddingBottom));
+        var background = new GradientDrawable();
+        background.SetColor(AndroidUiTheme.FromToken(DesignTokens.ColorPopupBackground));
+        background.SetCornerRadius((float)AndroidUiTheme.Dp(_activity, DesignTokens.TooltipCornerRadius));
+        label.Background = background;
+        var popup = new PopupWindow(label,
+            ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent, true)
+        {
+            OutsideTouchable = true,
+            Focusable = true,
+        };
+        popup.SetBackgroundDrawable(new ColorDrawable(Color.Transparent));
+        popup.ShowAsDropDown(anchor, 0, (int)AndroidUiTheme.Dp(_activity, 4));
+        _infoPopup = popup;
+    }
+
+    /// <summary>收起来源格式信息轻量浮窗。</summary>
+    private void DismissInfoPopup()
+    {
+        var popup = _infoPopup;
+        _infoPopup = null;
+        if (popup == null) return;
+        try
+        {
+            if (popup.IsShowing) popup.Dismiss();
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 

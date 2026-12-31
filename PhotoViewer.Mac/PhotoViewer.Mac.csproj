@@ -145,6 +145,30 @@
     </Target>
 
     <!--
+      RAW 稀疏预览与单帧兜底原生库：
+      已编译的 libpvrawdevelop.dylib 落入 .app/Contents/Frameworks/，由 _FixDylibCodeSigning 统一签名；
+      未编译时跳过复制，运行时按 DEC-01/07 优雅降级至原生解码与回落预览。
+    -->
+    <Target Name="_BundlePvRawDevelopDylib"
+            BeforeTargets="_CodesignAppBundle"
+            Condition="$([MSBuild]::IsOSPlatform('osx'))">
+        <PropertyGroup>
+            <_PvRawDevelopSource>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '..', 'PhotoViewer.RawDevelop.Native', 'pvrawdevelop', 'target', 'release', 'libpvrawdevelop.dylib'))</_PvRawDevelopSource>
+            <_PvRawDevelopDestDir>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(AppBundleDir)', 'Contents', 'Frameworks'))</_PvRawDevelopDestDir>
+            <_PvRawDevelopDest>$(_PvRawDevelopDestDir)/libpvrawdevelop.dylib</_PvRawDevelopDest>
+        </PropertyGroup>
+        <MakeDir Condition="Exists('$(_PvRawDevelopSource)')" Directories="$(_PvRawDevelopDestDir)" />
+        <Copy Condition="Exists('$(_PvRawDevelopSource)')"
+              SourceFiles="$(_PvRawDevelopSource)"
+              DestinationFiles="$(_PvRawDevelopDest)"
+              SkipUnchangedFiles="true" />
+        <Message Condition="Exists('$(_PvRawDevelopSource)')" Importance="high"
+                 Text="[pvrawdevelop] 打包原生库 → Contents/Frameworks/libpvrawdevelop.dylib" />
+        <Message Condition="!Exists('$(_PvRawDevelopSource)')" Importance="normal"
+                 Text="[pvrawdevelop] 未发现 $(_PvRawDevelopSource)，跳过打包（运行时优雅降级）" />
+    </Target>
+
+    <!--
       macOS 26+ Code Signing 修正：
       dotnet build 产出的 .app 中部分原生 dylib 的 adhoc 签名不完整，
       内核会因 cs_invalid_page 拒绝加载并发送 SIGKILL。

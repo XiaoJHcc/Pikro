@@ -217,7 +217,8 @@ internal sealed class AndroidSettingsReorderList : RecyclerView
             Action<bool> setChecked, string? accessibilityDescription = null,
             SettingsViewModel.HotkeyItem? hotkey = null, Func<bool>? recordingEnabled = null,
             Action<bool>? beginRecording = null, Action<bool>? clearBinding = null,
-            Func<bool, bool>? isRecording = null, bool showHandle = true, Func<bool>? inactiveCheck = null)
+            Func<bool, bool>? isRecording = null, bool showHandle = true, Func<bool>? inactiveCheck = null,
+            Action<View>? showInfo = null)
         {
             ShowHandle = showHandle;
             InactiveCheck = inactiveCheck;
@@ -231,6 +232,7 @@ internal sealed class AndroidSettingsReorderList : RecyclerView
             BeginRecording = beginRecording;
             ClearBinding = clearBinding;
             IsRecording = isRecording;
+            ShowInfo = showInfo;
         }
 
         internal string Title { get; }
@@ -252,6 +254,8 @@ internal sealed class AndroidSettingsReorderList : RecyclerView
         internal bool ShowHandle { get; }
         /// <summary>已勾选但当前形态下不生效（手机形态仅淡化勾号，行与勾选仍可操作）。</summary>
         internal Func<bool>? InactiveCheck { get; }
+        /// <summary>行内信息按钮（SETTINGS-09）：存在时显示圆圈 i 图标，点击以按钮为锚点展示轻量浮窗。</summary>
+        internal Action<View>? ShowInfo { get; }
     }
 
     /// <summary>设配器：行数取工作副本，内容在绑定时读取。</summary>
@@ -293,6 +297,7 @@ internal sealed class AndroidSettingsReorderList : RecyclerView
         private readonly LinearLayout _column;
         private readonly TextView _title;
         private readonly TextView _subtitle;
+        private readonly TextView _info;
         private readonly TextView _handle;
         private readonly LinearLayout _bindings;
         private readonly TextView _primaryChip;
@@ -352,6 +357,20 @@ internal sealed class AndroidSettingsReorderList : RecyclerView
             _column.AddView(_title, new LayoutParams(LayoutParams.MatchParent, LayoutParams.WrapContent));
             _column.AddView(_subtitle, new LayoutParams(LayoutParams.MatchParent, LayoutParams.WrapContent));
 
+            _info = new TextView(context)
+            {
+                Text = AndroidIcons.SettingsInfo,
+                Gravity = GravityFlags.Center,
+                Clickable = true,
+                Focusable = true,
+                Visibility = ViewStates.Gone,
+                ContentDescription = Strings.Settings.RatingSourceStandardFormats,
+            };
+            _info.SetTextSize(global::Android.Util.ComplexUnitType.Dip, 20);
+            _info.SetTypeface(AndroidUiTheme.IconTypeface(context), TypefaceStyle.Normal);
+            _info.SetTextColor(AndroidUiTheme.TextSecondary);
+            _info.Click += (_, _) => _item?.ShowInfo?.Invoke(_info);
+
             _handle = new TextView(context)
             {
                 Text = AndroidIcons.DragHandle,
@@ -376,6 +395,7 @@ internal sealed class AndroidSettingsReorderList : RecyclerView
             line.AddView(_check, new LayoutParams(_checkHit, _checkHit));
             line.AddView(_icon, iconParameters);
             line.AddView(_column, new LayoutParams(0, LayoutParams.WrapContent, 1));
+            line.AddView(_info, new LayoutParams(_checkHit, _checkHit));
             line.AddView(_handle, new LayoutParams(_checkHit, _checkHit));
             AddView(line, new LayoutParams(LayoutParams.MatchParent, LayoutParams.WrapContent));
 
@@ -491,6 +511,7 @@ internal sealed class AndroidSettingsReorderList : RecyclerView
             bool hasSubtitle = !string.IsNullOrWhiteSpace(item.Subtitle);
             _subtitle.Text = item.Subtitle ?? "";
             _subtitle.Visibility = hasSubtitle ? ViewStates.Visible : ViewStates.Gone;
+            _info.Visibility = item.ShowInfo != null ? ViewStates.Visible : ViewStates.Gone;
             RefreshBindings();
         }
 

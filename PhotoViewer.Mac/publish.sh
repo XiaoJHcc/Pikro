@@ -150,6 +150,13 @@ if [[ ! -f "${SCANNER}" ]]; then
 fi
 if [[ "${STAPLE_ONLY}" -eq 0 ]]; then
     python3 "${REPO_ROOT}/Tools/generate-app-icons.py"
+    PVRAW_MANIFEST="${REPO_ROOT}/PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml"
+    if [[ -f "${PVRAW_MANIFEST}" ]] && command -v cargo >/dev/null 2>&1; then
+        echo "=== 构建 pvrawdevelop 原生库（Release） ==="
+        cargo build --release --manifest-path "${PVRAW_MANIFEST}"
+    elif [[ ! -f "${REPO_ROOT}/PhotoViewer.RawDevelop.Native/pvrawdevelop/target/release/libpvrawdevelop.dylib" ]]; then
+        echo "[提示] 未检测到 cargo 或预构建 libpvrawdevelop.dylib，发布包将按契约在运行时优雅降级。"
+    fi
 fi
 
 IDENTITY=""

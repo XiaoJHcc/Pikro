@@ -2516,6 +2516,16 @@
       "spec": "SETTINGS-09",
       "desc": "数据库写入方式：仅写入数据库"
     },
+    "settings.exif.ratingSourcesGroup": {
+      "group": "settings",
+      "spec": "SETTINGS-09",
+      "desc": "EXIF/星级页星级来源分组标题"
+    },
+    "settings.exif.autoCreateXmp": {
+      "group": "settings",
+      "spec": "SETTINGS-09",
+      "desc": "允许自动新建 XMP 开关"
+    },
     "settings.ratingSource.sidecar": {
       "group": "settings",
       "spec": "SETTINGS-09",
@@ -2530,6 +2540,11 @@
       "group": "settings",
       "spec": "SETTINGS-09",
       "desc": "星级来源：常规"
+    },
+    "settings.ratingSource.standardFormats": {
+      "group": "settings",
+      "spec": "SETTINGS-09",
+      "desc": "常规来源可写非 RAW 内嵌格式清单"
     },
     "settings.ratingSource.database": {
       "group": "settings",

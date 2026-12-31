@@ -85,6 +85,12 @@ internal sealed class MacSettingsLabelsDto
     public string ExifSafeRating { get; set; } = string.Empty;
     /// <summary>EXIF 页：安全修改文件星级说明。</summary>
     public string ExifSafeRatingSubtitle { get; set; } = string.Empty;
+    /// <summary>EXIF 页：星级来源分组标题。</summary>
+    public string ExifRatingSourcesGroup { get; set; } = string.Empty;
+    /// <summary>EXIF 页：允许自动新建 XMP 开关。</summary>
+    public string ExifAutoCreateXmp { get; set; } = string.Empty;
+    /// <summary>EXIF 页：常规来源可写非 RAW 内嵌格式清单。</summary>
+    public string ExifRatingSourceStandardFormats { get; set; } = string.Empty;
     /// <summary>AI 页：相似度阈值。</summary>
     public string AiThreshold { get; set; } = string.Empty;
     /// <summary>AI 页：最多数量。</summary>
@@ -217,6 +223,19 @@ internal sealed class MacExifItemDto
     public bool Enabled { get; set; }
 }
 
+/// <summary>星级来源条目。</summary>
+internal sealed class MacRatingSourceDto
+{
+    /// <summary>稳定来源 Id。</summary>
+    public string Id { get; set; } = string.Empty;
+    /// <summary>来源显示名。</summary>
+    public string Name { get; set; } = string.Empty;
+    /// <summary>是否勾选写入与冲突参与。</summary>
+    public bool Enabled { get; set; }
+    /// <summary>行内是否附带格式信息按钮（仅常规来源）。</summary>
+    public bool HasInfoButton { get; set; }
+}
+
 /// <summary>EXIF 分页状态。</summary>
 internal sealed class MacExifStateDto
 {
@@ -226,12 +245,14 @@ internal sealed class MacExifStateDto
     public bool ShowRating { get; set; }
     /// <summary>安全修改文件星级。</summary>
     public bool SafeSetRating { get; set; }
-    /// <summary>是否启用星级数据库。</summary>
-    public bool EnableRatingDatabase { get; set; }
-    /// <summary>数据库写入方式选项文本。</summary>
-    public List<string> RatingDatabaseWriteModes { get; set; } = [];
-    /// <summary>数据库写入方式当前选中索引。</summary>
-    public int RatingDatabaseWriteMode { get; set; }
+    /// <summary>是否允许按需自动新建同名 XMP sidecar。</summary>
+    public bool AutoCreateXmpSidecar { get; set; }
+    /// <summary>自动新建 XMP 开关是否可编辑（外置 XMP 来源勾选时）。</summary>
+    public bool CanEditAutoCreateXmpSidecar { get; set; }
+    /// <summary>星级来源列表（顺序即展示优先级）。</summary>
+    public List<MacRatingSourceDto> RatingSources { get; set; } = [];
+    /// <summary>格式信息按钮 SF Symbol 名（取自 IconCatalog.SettingsInfo）。</summary>
+    public string InfoSymbol { get; set; } = string.Empty;
 }
 
 /// <summary>AI 分页状态。</summary>

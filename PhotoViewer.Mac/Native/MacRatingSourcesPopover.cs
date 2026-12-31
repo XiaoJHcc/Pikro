@@ -62,7 +62,8 @@ internal sealed class MacRatingSourcesPopover : IDisposable
     private void OnSourcesChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (_disposed) return;
-        if (args.PropertyName == nameof(RatingSourcesViewModel.Items))
+        if (args.PropertyName is nameof(RatingSourcesViewModel.Items)
+            or nameof(RatingSourcesViewModel.ShowAllSources))
         {
             if (IsOpen) Refresh();
             return;
@@ -151,6 +152,12 @@ internal sealed class MacRatingSourcesPopover : IDisposable
         if (_singleCardTarget is { } single)
         {
             RefreshSingleCard(presentation, single);
+            return;
+        }
+        // RATING-04：仅一个实际来源且无冲突时收拢为单条目，不带来源标签。
+        if (_main.RatingSources.Target is { } target && !_main.RatingSources.ShowAllSources)
+        {
+            RefreshSingleCard(presentation, target);
             return;
         }
         ClearEntries(presentation);

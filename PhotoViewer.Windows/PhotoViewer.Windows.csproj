@@ -139,6 +139,17 @@
                  Link="%(Filename)%(Extension)" TargetPath="%(Filename)%(Extension)"
                  CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
                  ExcludeFromSingleFile="false" />
+        <!-- RAW 稀疏预览与单帧兜底原生库（按存在性随包交付，缺库时运行时按 DEC-01/07 优雅降级）。 -->
+        <Content Include="NativeLibs\win-x64\pvrawdevelop.dll"
+                 Condition="Exists('NativeLibs\win-x64\pvrawdevelop.dll')"
+                 Link="pvrawdevelop.dll" TargetPath="pvrawdevelop.dll"
+                 CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+                 ExcludeFromSingleFile="false" />
+        <Content Include="..\PhotoViewer.RawDevelop.Native\pvrawdevelop\target\release\pvrawdevelop.dll"
+                 Condition="!Exists('NativeLibs\win-x64\pvrawdevelop.dll') And Exists('..\PhotoViewer.RawDevelop.Native\pvrawdevelop\target\release\pvrawdevelop.dll')"
+                 Link="pvrawdevelop.dll" TargetPath="pvrawdevelop.dll"
+                 CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
+                 ExcludeFromSingleFile="false" />
         <Content Include="..\PhotoViewer\Assets\icon.ico" Link="icon.ico"
                  CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
                  ExcludeFromSingleFile="false" />

@@ -1244,19 +1244,47 @@ internal sealed class iOSNativeFileSettingsViewController : iOSNativeSettingsFor
 /// </summary>
 internal sealed class iOSNativeExifSettingsViewController : iOSNativeSettingsFormViewController
 {
+    private SettingsSection? _ratingSourcesSection;
     private SettingsSection? _exifDisplaySection;
+    private UISwitch? _autoCreateXmpSwitch;
+    private bool _autoXmpHooked;
+    private readonly Dictionary<SettingsViewModel.RatingSourceItem, UIButton> _infoButtons = [];
+    private WeakReference<iOSInfoPopoverViewController>? _presentedInfoPopover;
+
+    /// <summary>星级来源分组的当前 section 索引（验收定位真实分组）。</summary>
+    internal int RatingSourcesSectionIndex => SectionIndexOf(_ratingSourcesSection);
 
     /// <summary>EXIF 显示分组的当前 section 索引（验收定位真实分组）。</summary>
     internal int ExifDisplaySectionIndex => SectionIndexOf(_exifDisplaySection);
+
+    /// <summary>自动新建 XMP 开关（验收核对禁用态绑定）。</summary>
+    internal UISwitch? AutoCreateXmpSwitch => _autoCreateXmpSwitch;
 
     public iOSNativeExifSettingsViewController(SettingsViewModel settings)
         : base(settings)
     {
     }
 
+    public override void ViewDidLoad()
+    {
+        base.ViewDidLoad();
+        if (_autoXmpHooked) return;
+        _autoXmpHooked = true;
+        Settings.PropertyChanged += OnSettingsPropertyChanged;
+    }
+
     protected override void BuildSections(List<SettingsSection> sections)
     {
         Title = Strings.Settings.CategoryExif;
+
+        var autoCreateXmpRow = CreateSwitchRow(
+            Strings.Settings.ExifAutoCreateXmp,
+            null,
+            () => Settings.AutoCreateXmpSidecar,
+            value => Settings.AutoCreateXmpSidecar = value);
+        _autoCreateXmpSwitch = autoCreateXmpRow.AccessoryView as UISwitch;
+        if (_autoCreateXmpSwitch is { } autoSwitch)
+            autoSwitch.Enabled = Settings.CanEditAutoCreateXmpSidecar;
 
         sections.Add(CreateSection(
             null,
@@ -1270,7 +1298,23 @@ internal sealed class iOSNativeExifSettingsViewController : iOSNativeSettingsFor
                 Strings.Settings.ExifSafeRating,
                 Strings.Settings.ExifSafeRatingSubtitle,
                 () => Settings.SafeSetRating,
-                value => Settings.SafeSetRating = value)));
+                value => Settings.SafeSetRating = value),
+            autoCreateXmpRow));
+
+        _ratingSourcesSection = new CheckableListSection<SettingsViewModel.RatingSourceItem>(
+            headerTitle: Strings.Settings.ExifRatingSourcesGroup,
+            itemsProvider: () => Settings.RatingSources,
+            titleSelector: item => item.DisplayName,
+            subtitleSelector: _ => null,
+            isEnabledGetter: item => item.IsEnabled,
+            isEnabledSetter: (item, value) => item.IsEnabled = value,
+            moveAction: Settings.MoveRatingSource,
+            rowHeight: iOSNativeSettingsMetrics.ListRowHeight,
+            showsSubtitle: false,
+            showsReorderControls: true,
+            trailingAccessorySelector: InfoAccessory,
+            onChanged: RefreshAutoCreateXmpEnabled);
+        sections.Add(_ratingSourcesSection);
 
         _exifDisplaySection = new CheckableListSection<SettingsViewModel.ExifDisplayItem>(
             headerTitle: Strings.Settings.ExifGroupTitle,
@@ -1284,6 +1328,149 @@ internal sealed class iOSNativeExifSettingsViewController : iOSNativeSettingsFor
             showsSubtitle: false,
             showsReorderControls: true);
         sections.Add(_exifDisplaySection);
+    }
+
+    /// <summary>常规来源行内的格式信息按钮；点按只打开格式清单浮窗，不触发勾选或拖拽。</summary>
+    private UIView? InfoAccessory(SettingsViewModel.RatingSourceItem item)
+    {
+        if (!item.HasInfoButton) return null;
+        if (_infoButtons.TryGetValue(item, out var existing)) return existing;
+
+        var button = new UIButton(UIButtonType.System);
+        var image = UIImage.GetSystemImage(IconCatalog.Apple(IconCatalog.SettingsInfo));
+        button.SetImage(image, UIControlState.Normal);
+        button.TintColor = UIColor.SecondaryLabel;
+        button.AccessibilityLabel = Strings.Settings.RatingSourceStandardFormats;
+        button.TranslatesAutoresizingMaskIntoConstraints = false;
+        button.WidthAnchor.ConstraintEqualTo(32).Active = true;
+        button.HeightAnchor.ConstraintEqualTo(32).Active = true;
+        button.TouchUpInside += (_, _) => PresentInfoPopover(button);
+        _infoButtons[item] = button;
+        return button;
+    }
+
+    private void PresentInfoPopover(UIButton anchor)
+    {
+        if (_presentedInfoPopover != null && _presentedInfoPopover.TryGetTarget(out var presented))
+            presented.DismissViewController(false, null);
+        var popover = new iOSInfoPopoverViewController(Strings.Settings.RatingSourceStandardFormats);
+        popover.ConfigureAnchor(anchor);
+        _presentedInfoPopover = new WeakReference<iOSInfoPopoverViewController>(popover);
+        PresentViewController(popover, true, null);
+    }
+
+    private void RefreshAutoCreateXmpEnabled()
+    {
+        if (_autoCreateXmpSwitch is { } toggle)
+            toggle.Enabled = Settings.CanEditAutoCreateXmpSidecar;
+    }
+
+    private void OnSettingsPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is not (nameof(SettingsViewModel.CanEditAutoCreateXmpSidecar)
+            or nameof(SettingsViewModel.AutoCreateXmpSidecar))) return;
+        void Sync()
+        {
+            RefreshAutoCreateXmpEnabled();
+            if (_autoCreateXmpSwitch is { } toggle && toggle.On != Settings.AutoCreateXmpSidecar)
+                toggle.On = Settings.AutoCreateXmpSidecar;
+        }
+        if (NSThread.IsMain) Sync();
+        else BeginInvokeOnMainThread(Sync);
+    }
+
+    public override void ViewWillDisappear(bool animated)
+    {
+        if (_presentedInfoPopover != null && _presentedInfoPopover.TryGetTarget(out var presented))
+            presented.DismissViewController(false, null);
+        _presentedInfoPopover = null;
+        base.ViewWillDisappear(animated);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && _autoXmpHooked)
+        {
+            _autoXmpHooked = false;
+            Settings.PropertyChanged -= OnSettingsPropertyChanged;
+        }
+        _infoButtons.Clear();
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>
+/// 常规来源格式信息浮窗：只显示共享格式清单，iPhone 也保持气泡形态（RATING-04 / SETTINGS-09）。
+/// </summary>
+internal sealed class iOSInfoPopoverViewController : UIViewController
+{
+    private readonly string _text;
+    private readonly InfoPopoverDelegate _popoverDelegate = new();
+
+    internal iOSInfoPopoverViewController(string text)
+    {
+        _text = text;
+        ModalPresentationStyle = UIModalPresentationStyle.Popover;
+        OverrideUserInterfaceStyle = UIUserInterfaceStyle.Dark;
+    }
+
+    internal void ConfigureAnchor(UIView sourceView)
+    {
+        if (PopoverPresentationController is not { } popover) return;
+        popover.Delegate = _popoverDelegate;
+        popover.SourceView = sourceView;
+        popover.SourceRect = sourceView.Bounds;
+        popover.PermittedArrowDirections = UIPopoverArrowDirection.Up | UIPopoverArrowDirection.Down;
+    }
+
+    public override void ViewDidLoad()
+    {
+        base.ViewDidLoad();
+        View!.BackgroundColor = UIColor.Clear;
+        var label = new UILabel
+        {
+            Text = _text,
+            Font = UIFont.PreferredBody!,
+            AdjustsFontForContentSizeCategory = true,
+            TextColor = UIColor.Label,
+            Lines = 1,
+            TranslatesAutoresizingMaskIntoConstraints = false,
+        };
+        View.AddSubview(label);
+        NSLayoutConstraint.ActivateConstraints(
+        [
+            label.TopAnchor.ConstraintEqualTo(View.TopAnchor, 10),
+            label.LeadingAnchor.ConstraintEqualTo(View.LeadingAnchor, 16),
+            label.TrailingAnchor.ConstraintEqualTo(View.TrailingAnchor, -16),
+            label.BottomAnchor.ConstraintEqualTo(View.BottomAnchor, -10),
+        ]);
+        UpdatePreferredSize();
+    }
+
+    public override void ViewDidLayoutSubviews()
+    {
+        base.ViewDidLayoutSubviews();
+        UpdatePreferredSize();
+    }
+
+    private void UpdatePreferredSize()
+    {
+        var font = UIFont.PreferredBody!;
+        var size = new NSString(_text).GetSizeUsingAttributes(new UIStringAttributes { Font = font });
+        var target = new CGSize(Math.Ceiling((double)size.Width) + 32, Math.Ceiling((double)size.Height) + 20);
+        if (Math.Abs((double)(PreferredContentSize.Width - target.Width)) > .5
+            || Math.Abs((double)(PreferredContentSize.Height - target.Height)) > .5)
+            PreferredContentSize = target;
+    }
+
+    private sealed class InfoPopoverDelegate : UIPopoverPresentationControllerDelegate
+    {
+        public override UIModalPresentationStyle GetAdaptivePresentationStyle(UIPresentationController forPresentationController)
+            => UIModalPresentationStyle.None;
+
+        public override UIModalPresentationStyle GetAdaptivePresentationStyle(
+            UIPresentationController controller, UITraitCollection traitCollection)
+            => UIModalPresentationStyle.None;
     }
 }
 

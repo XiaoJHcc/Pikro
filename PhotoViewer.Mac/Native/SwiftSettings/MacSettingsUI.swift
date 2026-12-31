@@ -27,6 +27,14 @@ struct SVExifItem: Codable {
     var enabled: Bool
 }
 
+/// 星级来源条目。
+struct SVRatingSource: Codable {
+    var id: String
+    var name: String
+    var enabled: Bool
+    var hasInfoButton: Bool
+}
+
 /// 控制栏功能（快捷键）条目。
 struct SVHotkey: Codable {
     var name: String
@@ -85,9 +93,10 @@ struct SVExifState: Codable {
     var items: [SVExifItem]
     var showRating: Bool
     var safeSetRating: Bool
-    var enableRatingDatabase: Bool
-    var ratingDatabaseWriteModes: [String]
-    var ratingDatabaseWriteMode: Int
+    var autoCreateXmpSidecar: Bool
+    var canEditAutoCreateXmpSidecar: Bool
+    var ratingSources: [SVRatingSource]
+    var infoSymbol: String
 }
 
 /// AI 分页状态。
@@ -130,6 +139,9 @@ struct SVSettingsLabels: Codable {
     var exifShowRating: String = ""
     var exifSafeRating: String = ""
     var exifSafeRatingSubtitle: String = ""
+    var exifRatingSourcesGroup: String = ""
+    var exifAutoCreateXmp: String = ""
+    var exifRatingSourceStandardFormats: String = ""
     var aiThreshold: String = ""
     var aiMaxResults: String = ""
     var aiDiagnosisGroup: String = ""
@@ -179,9 +191,8 @@ struct SVState: Codable {
                 commandTarget: 1, optionTarget: 2, controlTarget: 1, recordingActive: false),
             exif: SVExifState(
                 items: [], showRating: true, safeSetRating: true,
-                enableRatingDatabase: false,
-                ratingDatabaseWriteModes: [],
-                ratingDatabaseWriteMode: 0),
+                autoCreateXmpSidecar: true, canEditAutoCreateXmpSidecar: true,
+                ratingSources: [], infoSymbol: "info.circle"),
             ai: SVAiState(
                 dinoEnabled: false, similarityThreshold: 85, maxResults: 8,
                 immediateCompute: false, immediateCvCompute: false,
@@ -1042,11 +1053,12 @@ struct MappingPicker: View {
 
 // MARK: - EXIF 分页
 
-/// EXIF 分页：显示项勾选排序、星级显示与安全写回。
+/// EXIF 分页：显示项勾选排序、星级显示与安全写回、星级来源与自动新建 XMP。
 struct ExifSettingsPage: View {
     @ObservedObject var vm: SettingsBridge
     private var exif: SVExifState { vm.state.exif }
     private var labels: SVSettingsLabels { vm.state.labels }
+    @State private var infoSourceId: String?
 
     var body: some View {
         Form {
@@ -1062,6 +1074,48 @@ struct ExifSettingsPage: View {
                     }
                 }
                 .toggleStyle(.switch)
+                Toggle(labels.exifAutoCreateXmp,
+                       isOn: vm.bindBool("exif.autoCreateXmp") { vm.state.exif.autoCreateXmpSidecar })
+                    .toggleStyle(.switch)
+                    .disabled(!exif.canEditAutoCreateXmpSidecar)
+            }
+            Section(labels.exifRatingSourcesGroup) {
+                List {
+                    ForEach(Array(exif.ratingSources.enumerated()), id: \.element.id) { index, source in
+                        CheckableRow(
+                            enabled: vm.bindBool("exif.ratingSource.\(index)") { vm.state.exif.ratingSources[index].enabled },
+                            title: source.name
+                        ) {
+                            if source.hasInfoButton {
+                                Button {
+                                    infoSourceId = source.id
+                                } label: {
+                                    Image(systemName: exif.infoSymbol.isEmpty ? "info.circle" : exif.infoSymbol)
+                                        .font(.system(size: 13, weight: .regular))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 22, height: 22)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(Text(labels.exifRatingSourceStandardFormats))
+                                .popover(isPresented: infoBinding(source.id), arrowEdge: .bottom) {
+                                    Text(labels.exifRatingSourceStandardFormats)
+                                        .font(.callout)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .fixedSize()
+                                }
+                            }
+                        }
+                        .settingsListRow(SettingsMetrics.rowHeight)
+                    }
+                    .onMove { offsets, destination in
+                        if let move = convertMoveOffset(from: offsets, to: destination) {
+                            vm.send(["type": "moveRatingSource", "from": move.from, "to": move.to])
+                        }
+                    }
+                }
+                .settingsReorderList(rows: exif.ratingSources.count, rowHeight: SettingsMetrics.rowHeight)
             }
             Section(labels.exifGroupTitle) {
                 List {
@@ -1082,6 +1136,15 @@ struct ExifSettingsPage: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    /// 仅当前来源的格式信息浮窗为展开态。
+    private func infoBinding(_ id: String) -> Binding<Bool> {
+        Binding(
+            get: { infoSourceId == id },
+            set: { isPresented in
+                if !isPresented && infoSourceId == id { infoSourceId = nil }
+            })
     }
 }
 

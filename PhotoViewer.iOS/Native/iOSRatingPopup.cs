@@ -421,7 +421,8 @@ internal sealed class iOSRatingPopup : IDisposable
             UiDispatcher.Post(() => OnSourcesChanged(sender, args));
             return;
         }
-        if (args.PropertyName == nameof(RatingSourcesViewModel.Items))
+        if (args.PropertyName is nameof(RatingSourcesViewModel.Items)
+            or nameof(RatingSourcesViewModel.ShowAllSources))
         {
             Refresh();
             return;
@@ -470,7 +471,10 @@ internal sealed class iOSRatingPopup : IDisposable
         if (Panel is not { } panel) return;
         var content = panel.ContentView;
         var bounds = EdgeBounds();
-        Mode = RatingPopupLayout.ResolveMode(AnchorKind, file.HasRatingConflict);
+        // RATING-04：冲突或存在两个及以上实际来源时逐条列出全部来源及标签；控件无冲突入口仍走选择器。
+        bool showSources = file.HasRatingConflict
+            || (AnchorKind == RatingPopupAnchor.Card && _main.RatingSources.ShowAllSources);
+        Mode = RatingPopupLayout.ResolveMode(AnchorKind, showSources);
         bool selector = Mode == RatingPopupMode.Selector;
         bool horizontal = !selector || _horizontalRow;
         var items = Mode == RatingPopupMode.Sources ? _main.RatingSources.Items : [];

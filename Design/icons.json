@@ -77,6 +77,7 @@
     { "id": "settings.add", "title": "添加", "group": "设置", "apple": "plus", "fluent": "ic_fluent_add_20_regular" },
     { "id": "settings.remove", "title": "删除", "group": "设置", "apple": "minus", "fluent": "ic_fluent_subtract_20_regular" },
     { "id": "settings.drag", "title": "排序把手", "group": "设置", "apple": "line.3.horizontal", "fluent": "ic_fluent_line_horizontal_3_20_regular" },
+    { "id": "settings.info", "title": "格式信息", "group": "设置", "apple": "info.circle", "fluent": "ic_fluent_info_20_regular" },
 
     { "id": "tools.exif", "title": "EXIF 工具", "group": "工具", "apple": "info.circle", "fluent": "ic_fluent_info_20_regular" },
     { "id": "tools.stats", "title": "统计工具", "group": "工具", "apple": "chart.bar", "fluent": "ic_fluent_data_bar_vertical_20_regular" },

@@ -6,6 +6,7 @@ using System.Collections.Specialized;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using PhotoViewer.Core.Design;
 using Windows.UI;
 
 namespace PhotoViewer.Windows.Native;
@@ -42,6 +43,7 @@ internal sealed class WindowsSettingsList : Grid
             var row = rowFactory(item);
             row.Item = item;
             row.Height = rowHeight;
+            AttachMoveMenu(row);
             _rows.Add(row);
         }
 
@@ -142,6 +144,41 @@ internal sealed class WindowsSettingsList : Grid
                 _move(current, target);
             }
         }
+    }
+
+    /// <summary>行内右键菜单提供「上移/下移」非拖拽等价入口(SETTINGS-13)，键盘可经上下文菜单键打开。</summary>
+    /// <param name="row">列表行</param>
+    private void AttachMoveMenu(WindowsSettingsRowElement row)
+    {
+        var up = new MenuFlyoutItem { Text = Strings.Settings.HotkeyMoveUp };
+        var down = new MenuFlyoutItem { Text = Strings.Settings.HotkeyMoveDown };
+        var menu = new MenuFlyout();
+        menu.Items.Add(up);
+        menu.Items.Add(down);
+        up.Click += (_, _) => MoveRow(row, -1);
+        down.Click += (_, _) => MoveRow(row, 1);
+        menu.Opening += (_, _) =>
+        {
+            var index = _rows.IndexOf(row);
+            up.IsEnabled = index > 0;
+            down.IsEnabled = index >= 0 && index < _rows.Count - 1;
+        };
+        row.ContextFlyout = menu;
+    }
+
+    /// <summary>按偏移移动一行；与拖拽重排走同一回写路径。</summary>
+    /// <param name="row">列表行</param>
+    /// <param name="delta">偏移(-1 上移 / 1 下移)</param>
+    private void MoveRow(WindowsSettingsRowElement row, int delta)
+    {
+        var from = _rows.IndexOf(row);
+        var to = from + delta;
+        if (from < 0 || to < 0 || to >= _rows.Count)
+        {
+            return;
+        }
+
+        _rows.Move(from, to);
     }
 
     /// <summary>按行数同步列表高度;滚动交给外层页面。</summary>

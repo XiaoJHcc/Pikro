@@ -225,6 +225,21 @@ $pythonPath = Resolve-PythonExecutable
 if ($LASTEXITCODE -ne 0) {
     throw "应用图标生成失败，退出码：$LASTEXITCODE"
 }
+$pvRawStaged = Join-Path $PSScriptRoot 'NativeLibs\win-x64\pvrawdevelop.dll'
+$pvRawManifest = Join-Path $repoRoot 'PhotoViewer.RawDevelop.Native\pvrawdevelop\Cargo.toml'
+$pvRawBuilt = Join-Path $repoRoot 'PhotoViewer.RawDevelop.Native\pvrawdevelop\target\release\pvrawdevelop.dll'
+if (-not (Test-Path -LiteralPath $pvRawStaged -PathType Leaf) -and (Test-Path -LiteralPath $pvRawManifest -PathType Leaf)) {
+    $cargoCommand = Get-Command cargo -ErrorAction SilentlyContinue
+    if ($null -ne $cargoCommand) {
+        Write-Host '[发布] 构建 pvrawdevelop 原生库（Release）'
+        & $cargoCommand.Source build --release --manifest-path $pvRawManifest | Out-Host
+        if ($LASTEXITCODE -ne 0) {
+            throw "pvrawdevelop 原生库构建失败，退出码：$LASTEXITCODE"
+        }
+    } elseif (-not (Test-Path -LiteralPath $pvRawBuilt -PathType Leaf)) {
+        Write-Warning '[发布] 未检测到 cargo 或预构建 pvrawdevelop.dll，发布包将按契约在运行时优雅降级。'
+    }
+}
 $scanner = Join-Path $repoRoot 'Tools\check-windows-package.py'
 $editions = if ($Edition -eq 'both') { @('standard', 'ai') } else { @($Edition) }
 $runId = [guid]::NewGuid().ToString('N')

@@ -30,6 +30,7 @@ internal static class AndroidIcons
     internal static string Add => IconCatalog.FluentGlyph(IconCatalog.SettingsAdd);
     internal static string Remove => IconCatalog.FluentGlyph(IconCatalog.SettingsRemove);
     internal static string DragHandle => IconCatalog.FluentGlyph(IconCatalog.SettingsDrag);
+    internal static string SettingsInfo => IconCatalog.FluentGlyph(IconCatalog.SettingsInfo);
     internal static string SettingsFile => IconCatalog.FluentGlyph(IconCatalog.SettingsFile);
     internal static string SettingsControl => IconCatalog.FluentGlyph(IconCatalog.SettingsControl);
     internal static string SettingsExif => IconCatalog.FluentGlyph(IconCatalog.SettingsExif);

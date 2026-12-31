@@ -883,7 +883,8 @@ public sealed partial class MacMainWindow : IDisposable
         if (_main.FolderVM.IsFolderUnavailable) return;
         _shakePopover.Close();
         _ratingSources.Close();
-        if (file.HasRatingConflict)
+        int sourceCount = file.Group?.RatingSources.Count ?? file.RatingSources.Count;
+        if (file.HasRatingConflict || sourceCount > 1)
         {
             ShowRatingSources(file, anchor);
             return;

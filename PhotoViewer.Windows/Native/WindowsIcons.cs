@@ -62,6 +62,7 @@ internal static class WindowsIcons
     public static string BlockedGlyph => IconCatalog.FluentGlyph(IconCatalog.FilterRejected);
     public static string RemoveGlyph => IconCatalog.FluentGlyph(IconCatalog.SettingsRemove);
     public static string DragHandleGlyph => IconCatalog.FluentGlyph(IconCatalog.SettingsDrag);
+    public static string SettingsInfoGlyph => IconCatalog.FluentGlyph(IconCatalog.SettingsInfo);
     public static string PhotoPlaceholderGlyph => IconCatalog.FluentGlyph(IconCatalog.CommonPhotoPlaceholder);
 
     private static readonly Dictionary<string, string> CommandIds = new(StringComparer.Ordinal)

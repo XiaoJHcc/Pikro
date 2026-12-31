@@ -109,7 +109,7 @@ internal sealed class AndroidRatingPopup : IDisposable
         _main.ShowRatingSources(target);
         var panel = new RatingPanel(_host.Context!, Choose, Close);
         _panel = panel;
-        var frame = BuildPanel(RatingPopupLayout.ResolveMode(kind, target.HasRatingConflict));
+        var frame = BuildPanel(ResolveMode(target));
         AndroidGlassPopupSession? opened = null;
         opened = _popupLayer.Show(new AndroidGlassPopupRequest(panel, frame,
             CornerRadius(frame), AndroidUiTheme.FromToken(DesignTokens.ColorPopupBackground),
@@ -200,12 +200,23 @@ internal sealed class AndroidRatingPopup : IDisposable
     private void Refresh()
     {
         if (_target == null || _session == null || _gesture != null || _compactGesture != null) return;
-        var mode = RatingPopupLayout.ResolveMode(_kind, _target.HasRatingConflict);
+        var mode = ResolveMode(_target);
         var entries = ReadEntries(mode);
         if (_mode == mode && _entries.SequenceEqual(entries)) return;
         var frame = BuildPanel(mode, entries);
         _popupLayer.Update(_session, frame, CornerRadius(frame));
     }
+
+    /// <summary>
+    /// RATING-04：有冲突时按实际来源逐条列出；无冲突卡片入口仅在存在多个实际来源时逐条列出，
+    /// 单个实际来源保持无标签单条目；无冲突控制栏入口维持 RATING-07 纯星级胶囊。
+    /// </summary>
+    /// <param name="target">目标照片。</param>
+    /// <returns>弹窗模式。</returns>
+    private RatingPopupMode ResolveMode(ImageFile target)
+        => _kind == RatingPopupAnchor.Card && _main.RatingSources.ShowAllSources
+            ? RatingPopupMode.Sources
+            : RatingPopupLayout.ResolveMode(_kind, target.HasRatingConflict);
 
     private double CornerRadius(Rect frame) => _mode == RatingPopupMode.Selector
         ? Math.Min(frame.Width(), frame.Height()) / (2 * Density)
@@ -259,7 +270,7 @@ internal sealed class AndroidRatingPopup : IDisposable
 
     internal bool BeginExternal(View source, MotionEvent e)
     {
-        if (!IsOpen || !ReferenceEquals(_entry, source) || _target?.HasRatingConflict != false) return false;
+        if (!IsOpen || !ReferenceEquals(_entry, source) || _mode == RatingPopupMode.Sources || _target?.HasRatingConflict != false) return false;
         _gestureOwner = source;
         _downTime = e.DownTime;
         if (_kind == RatingPopupAnchor.Control && _mode == RatingPopupMode.Selector && _panel is { } panel)

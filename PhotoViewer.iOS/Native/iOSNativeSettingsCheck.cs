@@ -265,9 +265,13 @@ internal static class iOSNativeSettingsCheck
             VerifyNativeInsetGroupedPage(page, "EXIF 设置页");
             if (page.TitleForHeader(page.TableView, 0) != null)
                 throw new InvalidOperationException("EXIF 页顶部星级区块不应显示分组小标题");
+            int ratingSection = page.RatingSourcesSectionIndex;
+            if (ratingSection != 1
+                || page.TitleForHeader(page.TableView, ratingSection) != Strings.Settings.ExifRatingSourcesGroup)
+                throw new InvalidOperationException($"EXIF 页缺少紧随顶部区块的星级来源分组：{ratingSection}");
             int section = page.ExifDisplaySectionIndex;
-            if (section != 1)
-                throw new InvalidOperationException($"EXIF 显示分组应紧随星级分组：{section}");
+            if (section != ratingSection + 1)
+                throw new InvalidOperationException($"EXIF 显示分组应紧随星级来源分组：{section}");
             if (page.TitleForHeader(page.TableView, section) != Strings.Settings.ExifGroupTitle)
                 throw new InvalidOperationException("EXIF 设置页缺少 EXIF 显示分组标题");
             page.TableView.ScrollToRow(NSIndexPath.FromRowSection(0, section), UITableViewScrollPosition.Top, false);
