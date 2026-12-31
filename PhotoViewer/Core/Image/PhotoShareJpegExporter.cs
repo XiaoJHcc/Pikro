@@ -135,10 +135,20 @@ public static class PhotoShareJpegExporter
                 sourceFile = new MaterializedFileRef(file, materialized);
             }
 
-            await using var source = await sourceFile.OpenReadAsync(cancellationToken).ConfigureAwait(false);
-            await using var destination = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.Read,
-                bufferSize: 81920, useAsync: true);
-            await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+            if (sourceFile.TryGetLocalPath() is { Length: > 0 } localSource && File.Exists(localSource))
+            {
+                // 已落地本地路径（含物化缓存文件）：直接走系统级 File.Copy（APFS 自动浅克隆），避免大文件经托管流二次拷贝。
+                await Task.Run(() => File.Copy(localSource, targetPath, overwrite: true), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await using var source = await sourceFile.OpenReadAsync(cancellationToken).ConfigureAwait(false);
+                await using var destination = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.Read,
+                    bufferSize: 81920, useAsync: true);
+                await source.CopyToAsync(destination, cancellationToken).ConfigureAwait(false);
+            }
+
             return targetPath;
         }
         catch

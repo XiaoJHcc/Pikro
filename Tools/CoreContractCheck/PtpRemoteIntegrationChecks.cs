@@ -734,10 +734,10 @@ internal static class PtpRemoteIntegrationChecks
             }
 
             c.True("首次物化下载被取消", canceled);
-            string? stagingPartial = await WaitForStagingPartialAsync(cacheDir, 2L * 1024 * 1024).ConfigureAwait(false);
-            c.True("取消后保留 2 MiB 断点半包", stagingPartial is not null,
+            string? stagingPartial = await WaitForStagingPartialAsync(cacheDir, 1L * 1024 * 1024).ConfigureAwait(false);
+            c.True("取消后保留 1 MiB 断点半包", stagingPartial is not null,
                 string.Join(",", Directory.EnumerateFiles(cacheDir, "*", SearchOption.AllDirectories)));
-            c.True("首次下载只提交了首个 2 MiB 块",
+            c.True("首次下载只提交了首个 1 MiB 块",
                 harness.TransportFor(0).CountOperation((ushort)SdiOperationCode.GetContentData) == 1);
 
             state.ChunkGate = null;
@@ -752,7 +752,7 @@ internal static class PtpRemoteIntegrationChecks
             c.True("续传发起后续分块请求", allChunkRequests.Length > resumeStartRequestIndex);
             ulong resumedOffset = allChunkRequests[resumeStartRequestIndex].Parameters[2]
                 | ((ulong)allChunkRequests[resumeStartRequestIndex].Parameters[3] << 32);
-            c.Equal("续传从 journal 已提交偏移（2 MiB）继续", 2UL * 1024 * 1024, resumedOffset);
+            c.Equal("续传从 journal 已提交偏移（1 MiB）继续", 1UL * 1024 * 1024, resumedOffset);
         }
 
         // (c) ContentInfoListRegenerateTime 变更：丢弃半包从零重下。
@@ -770,7 +770,7 @@ internal static class PtpRemoteIntegrationChecks
             }).ConfigureAwait(false);
             c.True("regenerate 场景首次下载取消", canceled);
             c.True("regenerate 场景保留半包",
-                await WaitForStagingPartialAsync(cacheDir, 2L * 1024 * 1024).ConfigureAwait(false) is not null);
+                await WaitForStagingPartialAsync(cacheDir, 1L * 1024 * 1024).ConfigureAwait(false) is not null);
 
             state.RegenerateTimes[1] = baseTime + 50;
             await harness.LastClient!.RefreshPropertiesAsync().ConfigureAwait(false);
@@ -1374,6 +1374,13 @@ internal static class PtpRemoteIntegrationChecks
             c.True("范围打开后标记已交接", vm.IsHandedOffToMain);
             await vm.OnSheetDismissedAsync().ConfigureAwait(false);
             c.Equal("已交接主屏后关闭浮窗保留会话", CameraConnectionState.Connected, harness.Service.State);
+
+            // CAM-02 回归：已连接主屏浏览期间重开新浮窗后直接关闭，不得误断主屏活动相机会话。
+            using var reopenedVm = new CameraConnectionViewModel(harness.Service, _ => Task.CompletedTask);
+            await reopenedVm.InitializeAsync().ConfigureAwait(false);
+            c.True("重开浮窗识别已有活动连接并标记保留", reopenedVm.IsHandedOffToMain);
+            await reopenedVm.OnSheetDismissedAsync().ConfigureAwait(false);
+            c.Equal("已连接状态重开浮窗直接关闭仍保持连接", CameraConnectionState.Connected, harness.Service.State);
         }
     }
 

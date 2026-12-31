@@ -100,9 +100,9 @@ public static class ThumbnailService
         ct.ThrowIfCancellationRequested();
 
         // 协议源（如 PTP 相机）直接给出独立缩略图流时优先消费，避免为了缩略图整文件下载。
-        if (file is IEmbeddedThumbnailProvider embeddedProvider)
+        if (RemoteCompressedPreviewDecoder.UnwrapProvider(file) is { } embeddedProvider)
         {
-            var direct = await TryDecodeProvidedThumbnailAsync(embeddedProvider, targetShortSide, ct)
+            var direct = await TryDecodeProvidedThumbnailAsync(file, embeddedProvider, targetShortSide, ct)
                 .ConfigureAwait(false);
             if (direct != null) return direct;
             if (!file.Profile.AllowFullScanMetadata) return null;
@@ -203,6 +203,7 @@ public static class ThumbnailService
     }
 
     private static async Task<DecodedImage?> TryDecodeProvidedThumbnailAsync(
+        IFileRef file,
         IEmbeddedThumbnailProvider provider,
         int targetShortSide,
         CancellationToken ct)
@@ -215,37 +216,13 @@ public static class ThumbnailService
                 await using var stream = await provider.OpenThumbnailStreamAsync(tier, ct).ConfigureAwait(false);
                 if (stream == null) continue;
 
-                using var memory = new MemoryStream();
-                await stream.CopyToAsync(memory, ct).ConfigureAwait(false);
-                var bytes = memory.ToArray();
-                if (bytes.Length < 100 || !IsJpegBytes(bytes)) continue;
-
-                var decoded = DecodeJpegToShortSide(bytes, targetShortSide);
-                if (decoded == null) continue;
-
-                // 协议缩略图流本身可能携带 EXIF 方向：按流内 EXIF 方向对齐并统一转为 sRGB8。
-                try
+                var bytes = await RemoteCompressedPreviewDecoder.ReadStreamBytesAsync(stream, ct)
+                    .ConfigureAwait(false);
+                if (await RemoteCompressedPreviewDecoder.DecodeThumbnailAsync(file, bytes, targetShortSide, ct)
+                    .ConfigureAwait(false) is { } thumbnail)
                 {
-                    memory.Position = 0;
-                    var dirs = ImageMetadataReader.ReadMetadata(memory);
-                    var orientation = ImageOrientationInfo.FromDirectories(dirs, isHeif: false);
-                    if (orientation.RotationDegreesCw != 0 || orientation.MirrorHorizontal)
-                    {
-                        var rotated = SkiaImageCodec.ApplyOrientation(
-                            decoded, orientation.RotationDegreesCw, orientation.MirrorHorizontal);
-                        if (rotated != null && !ReferenceEquals(rotated, decoded))
-                        {
-                            decoded.Dispose();
-                            decoded = rotated;
-                        }
-                    }
+                    return thumbnail;
                 }
-                catch
-                {
-                    // 协议缩略图可能不含 EXIF 头，保持解码原方向。
-                }
-
-                if (ToSrgb(decoded) is { } thumbnail) return thumbnail;
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)

@@ -9,7 +9,7 @@ namespace PhotoViewer.Core.Remote.Ptp;
 /// </summary>
 internal sealed class PtpContentReadStream : Stream
 {
-    public const int ChunkSize = 2 * 1024 * 1024;
+    public const int ChunkSize = 1 * 1024 * 1024;
 
     private readonly IPtpContentAccessProvider _provider;
     private readonly uint _slotId;

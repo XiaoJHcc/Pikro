@@ -420,7 +420,7 @@ internal static class RemoteProtocolPipelineChecks
                 quickPreview: preview6,
                 logicalKey: "media/1/100/206");
 
-            // F16 策略 + 方向 6
+            // 1) 适屏浏览（needsFull: false）：远端 Screennail 直接作为 Proxy 入缓存，零原文件下载。
             decoder.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             decoder.QuickPreviewCalls = 0;
             using (var session = new PhotoLoadSession())
@@ -428,31 +428,69 @@ internal static class RemoteProtocolPipelineChecks
                 session.UpdateViewport(300, 200, needsFull: false);
                 session.SetFile(remote6);
                 var shown = await WaitUntilAsync(
-                    () => session.Image != null && session.IsSubstitute, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-                c.True("远端 Screennail 顶替预览上屏", shown,
-                    $"image={session.Image?.Width}x{session.Image?.Height} substitute={session.IsSubstitute}");
+                    () => session.Image != null && session.IsProxy && !session.IsSubstitute,
+                    TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                c.True("远端适屏直接以 Screennail 作为 Proxy 上屏", shown,
+                    $"image={session.Image?.Width}x{session.Image?.Height} proxy={session.IsProxy} substitute={session.IsSubstitute}");
+                c.Equal("Screennail 代理零原文件下载", 0, remote6.DownloadCount);
                 c.Equal("远端文件不走平台本地 QuickPreviewDecoder", 0, decoder.QuickPreviewCalls);
                 var preview = session.Image;
-                c.True("远端顶替 F16 编码合规",
+                c.True("远端 Screennail 代理 F16 编码合规",
                     preview != null
                     && preview.Encoding == PixelEncoding.RgbaF16
                     && preview.ColorSpace == ImageColorSpace.LinearSrgb,
                     $"{preview?.Encoding}/{preview?.ColorSpace}");
-                c.Equal("远端顶替保留未旋转像素尺寸", (1200, 800),
+                c.Equal("远端 Screennail 保留未旋转像素尺寸", (1200, 800),
                     preview == null ? (0, 0) : (preview.Width, preview.Height));
-                c.Equal("远端顶替保留流内 EXIF 方向 6", 6, preview?.Orientation);
-                c.Equal("远端顶替源尺寸取预取 PixelSize", (6000, 4000),
+                c.Equal("远端 Screennail 保留流内 EXIF 方向 6", 6, preview?.Orientation);
+                c.Equal("远端 Screennail 源尺寸取预取 PixelSize", (6000, 4000),
                     preview == null ? (0, 0) : (preview.SourceWidth, preview.SourceHeight));
-                c.True("远端顶替不入展示缓存",
-                    !BitmapLoader.IsInCache(remote6.StorageId.Value, ImageSizeClass.Proxy)
+                c.True("远端 Screennail 代理写入 Proxy 缓存（不入 Full）",
+                    BitmapLoader.IsInCache(remote6.StorageId.Value, ImageSizeClass.Proxy)
                     && !BitmapLoader.IsInCache(remote6.StorageId.Value, ImageSizeClass.Full));
 
-                // 修订刷新后 RevisionFreshFileRef 仍保留内嵌缩略图与预取元数据能力。
-                var oldPreview = preview;
-                var openCountBefore = remote6.QuickPreviewOpenCount;
-                BitmapLoader.InvalidateStorage(remote6.StorageId.Value);
+                // 大屏视口增长但仍为适屏（needsFull: false）：不触发原文件下载。
+                session.UpdateViewport(2500, 1600, needsFull: false);
+                await Task.Delay(80).ConfigureAwait(false);
+                c.Equal("大屏适屏不因超出 Screennail 分辨率触发原文件下载", 0, remote6.DownloadCount);
+
+                // 放大超出覆盖率（needsFull: true）：按需触发原文件下载。
+                decoder.Gate.TrySetResult();
+                session.UpdateViewport(2500, 1600, needsFull: true);
+                var upgraded = await WaitUntilAsync(
+                    () => remote6.DownloadCount == 1,
+                    TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                c.True("放大触发 needsFull 后按需物化原文件", upgraded);
+            }
+
+            // 2) 初始即需要 Full（needsFull: true，例如分析栏开启）：Screennail 作为顶替预览先上屏，
+            //    支持修订刷新；真图失败时必须撤下顶替预览并报错。
+            BitmapLoader.ClearCache();
+            var remote6Full = new SimulatedProtocolFileRef(
+                "quick-preview-6-full",
+                "DSC02016.ARW",
+                content,
+                metadata,
+                quickPreview: preview6,
+                logicalKey: "media/1/100/216");
+            decoder.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using (var session = new PhotoLoadSession())
+            {
+                session.UpdateViewport(300, 200, needsFull: true);
+                session.SetFile(remote6Full);
+                var shown = await WaitUntilAsync(
+                    () => session.Image != null && session.IsSubstitute, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                c.True("needsFull 场景远端 Screennail 顶替预览上屏", shown,
+                    $"image={session.Image?.Width}x{session.Image?.Height} substitute={session.IsSubstitute}");
+                c.True("顶替预览不入展示缓存",
+                    !BitmapLoader.IsInCache(remote6Full.StorageId.Value, ImageSizeClass.Proxy)
+                    && !BitmapLoader.IsInCache(remote6Full.StorageId.Value, ImageSizeClass.Full));
+
+                var oldPreview = session.Image;
+                var openCountBefore = remote6Full.QuickPreviewOpenCount;
+                BitmapLoader.InvalidateStorage(remote6Full.StorageId.Value);
                 var reloaded = await WaitUntilAsync(
-                    () => remote6.QuickPreviewOpenCount > openCountBefore
+                    () => remote6Full.QuickPreviewOpenCount > openCountBefore
                         && session.Image != null
                         && session.IsSubstitute,
                     TimeSpan.FromSeconds(10)).ConfigureAwait(false);
@@ -463,7 +501,6 @@ internal static class RemoteProtocolPipelineChecks
                 c.Equal("刷新后仍保留流内方向", 6, session.Image?.Orientation);
                 c.Equal("刷新后仍不误入平台本地顶替", 0, decoder.QuickPreviewCalls);
 
-                // 真图失败必须撤下顶替预览并给出错误态。
                 decoder.Gate.TrySetResult();
                 var failed = await WaitUntilAsync(
                     () => !session.IsSubstitute && session.Image == null && session.Error.Length > 0,
@@ -472,7 +509,7 @@ internal static class RemoteProtocolPipelineChecks
                     $"sub={session.IsSubstitute} img={session.Image != null} err={session.Error}");
             }
 
-            // Rgba8 策略 + 方向 8
+            // 3) Rgba8 策略 + 方向 8（needsFull: true 顶替 + 适屏代理）
             policy.Proxy = PixelEncoding.Rgba8;
             decoder.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var remote8 = new SimulatedProtocolFileRef(
@@ -484,7 +521,7 @@ internal static class RemoteProtocolPipelineChecks
                 logicalKey: "media/1/100/208");
             using (var session = new PhotoLoadSession())
             {
-                session.UpdateViewport(300, 200, needsFull: false);
+                session.UpdateViewport(300, 200, needsFull: true);
                 session.SetFile(remote8);
                 var shown = await WaitUntilAsync(
                     () => session.Image != null && session.IsSubstitute, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
@@ -508,6 +545,36 @@ internal static class RemoteProtocolPipelineChecks
                     () => !session.IsSubstitute && session.Image == null && session.Error.Length > 0,
                     TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             }
+
+            // 4) 真实 HEIF 容器载荷（ftypheix）：0x923E 返回 HEIF 缩略图与屏幕图时走 HeifLoader 解码而非丢弃。
+            var heifBytes = await File.ReadAllBytesAsync("Fixtures/heif/color-srgb.heic").ConfigureAwait(false);
+            var stubHeif = new StubMemoryHeifDecoder();
+            HeifLoader.Initialize(stubHeif);
+            var heifRemote = new SimulatedProtocolFileRef(
+                "heif-compressed-preview",
+                "DSC03001.HIF",
+                content,
+                metadata,
+                listThumb: heifBytes,
+                quickPreview: heifBytes,
+                logicalKey: "media/1/100/301");
+
+            var thumb = await ThumbnailService
+                .GetThumbnailAsync(heifRemote, targetShortSide: 120, ct: CancellationToken.None)
+                .ConfigureAwait(false);
+            c.True("0x923E 返回真实 HEIF 缩略图时可成功解码", thumb is { Width: > 0, Height: > 0 });
+            c.Equal("HEIF 缩略图命中首档不重复拉 Screennail", 0, heifRemote.QuickPreviewOpenCount);
+            c.Equal("HEIF 缩略图经 HeifLoader 零落盘内存解码", 1, stubHeif.DecodeCalls);
+            thumb?.Dispose();
+
+            policy.Proxy = PixelEncoding.RgbaF16;
+            var heifProxy = await BitmapLoader.GetBitmapAsync(
+                heifRemote, DecodeSizeHint.ProxyTo(1600), DecodePriority.P0_Current, CancellationToken.None)
+                .ConfigureAwait(false);
+            c.True("0x923E 返回真实 HEIF Screennail 时直接产出 F16 代理",
+                heifProxy is { Encoding: PixelEncoding.RgbaF16, ColorSpace: ImageColorSpace.LinearSrgb });
+            c.Equal("HEIF Screennail 代理零原文件下载", 0, heifRemote.DownloadCount);
+            heifProxy?.Release();
         }
         finally
         {
@@ -986,11 +1053,15 @@ internal static class RemoteProtocolPipelineChecks
         private static readonly System.Reflection.FieldInfo MissingPreviewDecoderField =
             typeof(ThumbnailService).GetField("_missingPreviewDecoder",
                 System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        private static readonly System.Reflection.FieldInfo HeifDecoderField =
+            typeof(HeifLoader).GetField("_decoder",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
 
         private readonly object? _presentationDecoder = PresentationDecoderField.GetValue(null);
         private readonly object? _encodingPolicy = EncodingPolicyField.GetValue(null);
         private readonly object? _fileMaterializer = FileMaterializerField.GetValue(null);
         private readonly object? _missingPreviewDecoder = MissingPreviewDecoderField.GetValue(null);
+        private readonly object? _heifDecoder = HeifDecoderField.GetValue(null);
 
         public static BitmapInjection Capture() => new();
 
@@ -999,6 +1070,7 @@ internal static class RemoteProtocolPipelineChecks
             PresentationDecoderField.SetValue(null, _presentationDecoder);
             EncodingPolicyField.SetValue(null, _encodingPolicy);
             MissingPreviewDecoderField.SetValue(null, _missingPreviewDecoder);
+            HeifDecoderField.SetValue(null, _heifDecoder);
         }
 
         public void RestoreMaterializer() => FileMaterializerField.SetValue(null, _fileMaterializer);
@@ -1029,6 +1101,38 @@ internal static class RemoteProtocolPipelineChecks
 
         public PixelEncoding Select(ImageSizeClass sizeClass, PressureLevel pressure)
             => Proxy;
+    }
+
+    private sealed class StubMemoryHeifDecoder : IHeifDecoder
+    {
+        private int _decodeCalls;
+
+        public bool IsSupported => true;
+
+        public bool OutputPreRotated => true;
+
+        public int DecodeCalls => Volatile.Read(ref _decodeCalls);
+
+        public async Task<DecodedImage?> DecodeAsync(IFileRef file, int? maxSize)
+        {
+            Interlocked.Increment(ref _decodeCalls);
+            await using var stream = await file.OpenReadAsync().ConfigureAwait(false);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms).ConfigureAwait(false);
+            var bytes = ms.ToArray();
+            if (bytes.Length < 12 || bytes[4] != (byte)'f' || bytes[5] != (byte)'t'
+                || bytes[6] != (byte)'y' || bytes[7] != (byte)'p')
+            {
+                return null;
+            }
+
+            int width = maxSize is { } limit ? Math.Min(320, limit) : 1616;
+            int height = Math.Max(1, width * 2 / 3);
+            int stride = width * 4;
+            var pixels = new byte[stride * height];
+            for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+            return new DecodedImage(pixels, width, height, stride, PixelEncoding.Bgra32, ImageColorSpace.Srgb);
+        }
     }
 
     private sealed class TestPresentationDecoder : IPresentationImageDecoder, IQuickPreviewDecoder
@@ -1067,6 +1171,7 @@ internal static class RemoteProtocolPipelineChecks
     {
         private readonly byte[] _content;
         private readonly PrefetchedPhotoMetadata? _metadata;
+        private readonly byte[]? _listThumb;
         private readonly byte[]? _quickPreview;
         private readonly DateTimeOffset _modified;
         private int _openReadCount;
@@ -1082,13 +1187,15 @@ internal static class RemoteProtocolPipelineChecks
             byte[]? quickPreview = null,
             StorageProfile? profile = null,
             StorageCapabilities? capabilities = null,
-            DateTimeOffset? modified = null)
+            DateTimeOffset? modified = null,
+            byte[]? listThumb = null)
         {
             StorageId = StorageItemId.FromProvider("sim-ptp", storageKey);
             Name = name;
             _content = content;
             _metadata = metadata;
             LogicalKey = logicalKey;
+            _listThumb = listThumb;
             _quickPreview = quickPreview;
             Profile = profile ?? StorageProfile.RemoteProtocol;
             Capabilities = capabilities ?? new StorageCapabilities
@@ -1130,13 +1237,18 @@ internal static class RemoteProtocolPipelineChecks
             EmbeddedThumbnailTier tier,
             CancellationToken cancellationToken = default)
         {
-            if (tier != EmbeddedThumbnailTier.QuickPreview)
-                return Task.FromResult<Stream?>(null);
-            Interlocked.Increment(ref _quickPreviewOpenCount);
             cancellationToken.ThrowIfCancellationRequested();
+            if (tier == EmbeddedThumbnailTier.ListThumb)
+            {
+                return Task.FromResult<Stream?>(_listThumb == null
+                    ? null
+                    : new MemoryStream(_listThumb, 0, _listThumb.Length, writable: false, publiclyVisible: true));
+            }
+
+            Interlocked.Increment(ref _quickPreviewOpenCount);
             return Task.FromResult<Stream?>(_quickPreview == null
                 ? null
-                : new MemoryStream(_quickPreview, writable: false));
+                : new MemoryStream(_quickPreview, 0, _quickPreview.Length, writable: false, publiclyVisible: true));
         }
 
         public async Task DownloadToFileAsync(

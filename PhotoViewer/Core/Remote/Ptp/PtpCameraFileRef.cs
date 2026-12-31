@@ -36,10 +36,16 @@ internal sealed class PtpCameraFileRef
         PersistAccess = StorageCapability.Unsupported,
     };
 
+    /// <summary>1 MiB 分块：平衡单次往返开销与切图取消/缩略图穿插响应延迟。</summary>
+    private const int DownloadChunkSize = 1 * 1024 * 1024;
+
     private readonly IPtpContentAccessProvider _session;
     private readonly PtpCameraFileDescriptor _descriptor;
     private readonly string _name;
     private readonly Uri _path;
+    private readonly object _previewFlightGate = new();
+    private Task<byte[]>? _listThumbInFlight;
+    private Task<byte[]>? _quickPreviewInFlight;
 
     internal PtpCameraFileRef(
         IPtpContentAccessProvider session,
@@ -148,21 +154,53 @@ internal sealed class PtpCameraFileRef
         EmbeddedThumbnailTier tier,
         CancellationToken cancellationToken = default)
     {
-        PtpContentSession session = await _session
-            .RequireContentSessionAsync(_descriptor.SlotId, cancellationToken)
-            .ConfigureAwait(false);
-        SdiCompressedDataType type = tier == EmbeddedThumbnailTier.QuickPreview
-            ? SdiCompressedDataType.Screennail
-            : SdiCompressedDataType.Thumbnail;
-        byte[] data = await session.Contents.GetContentCompressedDataAsync(
-                _descriptor.Content.ContentId,
-                _descriptor.SlotId,
-                _descriptor.File.FileId,
-                type,
-                cancellationToken)
-            .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        return new MemoryStream(data, writable: false);
+        Task<byte[]> fetchTask;
+        lock (_previewFlightGate)
+        {
+            ref Task<byte[]>? slot = ref tier == EmbeddedThumbnailTier.QuickPreview
+                ? ref _quickPreviewInFlight
+                : ref _listThumbInFlight;
+            if (slot is null || slot.IsCompleted)
+            {
+                slot = FetchCompressedPreviewAsync(tier);
+            }
+
+            fetchTask = slot;
+        }
+
+        byte[] data = await fetchTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (data.Length == 0) return null;
+        return new MemoryStream(data, 0, data.Length, writable: false, publiclyVisible: true);
+    }
+
+    private async Task<byte[]> FetchCompressedPreviewAsync(EmbeddedThumbnailTier tier)
+    {
+        try
+        {
+            PtpContentSession session = await _session
+                .RequireContentSessionAsync(_descriptor.SlotId, CancellationToken.None)
+                .ConfigureAwait(false);
+            SdiCompressedDataType type = tier == EmbeddedThumbnailTier.QuickPreview
+                ? SdiCompressedDataType.Screennail
+                : SdiCompressedDataType.Thumbnail;
+            return await session.Contents.GetContentCompressedDataAsync(
+                    _descriptor.Content.ContentId,
+                    _descriptor.SlotId,
+                    _descriptor.File.FileId,
+                    type,
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_previewFlightGate)
+            {
+                if (tier == EmbeddedThumbnailTier.QuickPreview) _quickPreviewInFlight = null;
+                else _listThumbInFlight = null;
+            }
+        }
     }
 
     public async Task DownloadToFileAsync(
@@ -184,7 +222,7 @@ internal sealed class PtpCameraFileRef
 
         if (_descriptor.HasStableUmid && _descriptor.File.FileSize > 0)
         {
-            var downloader = new ResumableContentDownloader(session.Contents);
+            var downloader = new ResumableContentDownloader(session.Contents, DownloadChunkSize);
             await downloader.DownloadAsync(
                     _descriptor.DatabaseInfo,
                     _descriptor.Content,
@@ -212,7 +250,7 @@ internal sealed class PtpCameraFileRef
                 _descriptor.File.FileSize,
                 destination,
                 startOffset: 0,
-                chunkSize: SdiContentClient.DefaultChunkSize,
+                chunkSize: DownloadChunkSize,
                 progress: null,
                 cancellationToken)
             .ConfigureAwait(false);

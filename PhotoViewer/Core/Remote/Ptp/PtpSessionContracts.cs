@@ -55,6 +55,9 @@ internal interface IPtpSessionProvider : IPtpContentAccessProvider
     /// <summary>读取或按代会话代际回退的卡槽介质短标识。</summary>
     string GetMediaKey(uint slotId, long generation);
 
+    /// <summary>记录目录枚举中观测到的真实卡槽介质短标识，使重连后目录身份保持稳定。</summary>
+    void RecordMediaKey(uint slotId, long generation, string mediaKey);
+
     /// <summary>读取指定卡槽的日期桶（复用卡槽探测缓存或按需拉取）。</summary>
     Task<IReadOnlyList<CameraDateBucket>> GetDateBucketsAsync(
         uint slotId,

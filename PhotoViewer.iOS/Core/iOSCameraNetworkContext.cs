@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using CoreFoundation;
 using Network;
@@ -103,7 +104,7 @@ internal static class iOSCameraNetworkContext
         });
         parameters.RequiredInterfaceType = NWInterfaceType.Wifi;
 
-        NWEndpoint endpoint = NWEndpoint.Create(host.Trim(), port.ToString(CultureInfo.InvariantCulture))
+        using NWEndpoint endpoint = NWEndpoint.Create(host.Trim(), port.ToString(CultureInfo.InvariantCulture))
             ?? throw new IOException($"无法创建相机连接地址 {host}:{port}。");
         var connection = new NWConnection(endpoint, parameters);
         var stream = new NWConnectionStream(connection, host.Trim(), port);
@@ -127,13 +128,16 @@ internal static class iOSCameraNetworkContext
     {
         private const uint MaxReadChunk = 64 * 1024;
         private const int MaxBufferedChunks = 16;
-        private static readonly DispatchQueue NetworkQueue = new("cc.xiaojh.pikro.camera.network");
+        private static long s_queueSequence;
 
+        private readonly record struct PooledChunk(byte[] Buffer, int Length);
+
+        private readonly DispatchQueue _queue;
         private readonly NWConnection _connection;
         private readonly string _host;
         private readonly int _port;
         private readonly TaskCompletionSource<bool> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly Channel<byte[]> _receive = Channel.CreateBounded<byte[]>(
+        private readonly Channel<PooledChunk> _receive = Channel.CreateBounded<PooledChunk>(
             new BoundedChannelOptions(MaxBufferedChunks)
             {
                 FullMode = BoundedChannelFullMode.Wait,
@@ -148,8 +152,10 @@ internal static class iOSCameraNetworkContext
         private Exception? _failure;
         private string? _waitingMessage;
         private byte[]? _readBuffer;
+        private int _readLength;
         private int _readOffset;
         private int _disposed;
+        private int _nativeDisposed;
         private int _receiveStarted;
 
         internal NWConnectionStream(NWConnection connection, string host, int port)
@@ -157,7 +163,9 @@ internal static class iOSCameraNetworkContext
             _connection = connection;
             _host = host;
             _port = port;
-            _connection.SetQueue(NetworkQueue);
+            long id = Interlocked.Increment(ref s_queueSequence);
+            _queue = new DispatchQueue($"cc.xiaojh.pikro.camera.net.{id}");
+            _connection.SetQueue(_queue);
             _connection.SetStateChangeHandler(OnStateChanged);
             _connection.Start();
         }
@@ -207,15 +215,17 @@ internal static class iOSCameraNetworkContext
                 ThrowIfFailed();
                 while (true)
                 {
-                    if (_readBuffer is { } pending && _readOffset < pending.Length)
+                    if (_readBuffer is { } pending && _readOffset < _readLength)
                     {
-                        int take = Math.Min(buffer.Length, pending.Length - _readOffset);
+                        int take = Math.Min(buffer.Length, _readLength - _readOffset);
                         pending.AsSpan(_readOffset, take).CopyTo(buffer.Span);
                         _readOffset += take;
-                        if (_readOffset == pending.Length)
+                        if (_readOffset == _readLength)
                         {
                             _readBuffer = null;
+                            _readLength = 0;
                             _readOffset = 0;
+                            ArrayPool<byte>.Shared.Return(pending);
                         }
 
                         return take;
@@ -238,9 +248,10 @@ internal static class iOSCameraNetworkContext
                         return 0;
                     }
 
-                    if (_receive.Reader.TryRead(out byte[]? chunk))
+                    if (_receive.Reader.TryRead(out PooledChunk chunk))
                     {
-                        _readBuffer = chunk;
+                        _readBuffer = chunk.Buffer;
+                        _readLength = chunk.Length;
                         _readOffset = 0;
                     }
                 }
@@ -287,7 +298,12 @@ internal static class iOSCameraNetworkContext
             try
             {
                 ThrowIfFailed();
-                byte[] payload = buffer.ToArray();
+                byte[] payload = MemoryMarshal.TryGetArray(buffer, out ArraySegment<byte> segment)
+                    && segment.Array is not null
+                    && segment.Offset == 0
+                    && segment.Count == segment.Array.Length
+                    ? segment.Array
+                    : buffer.ToArray();
                 var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _connection.Send(payload, NWContentContext.DefaultMessage, false, error =>
                 {
@@ -346,26 +362,42 @@ internal static class iOSCameraNetworkContext
                 lock (_gate) _failure ??= disposedException;
                 _ready.TrySetException(disposedException);
                 _receive.Writer.TryComplete(disposedException);
+                DrainBufferedChunks();
                 try
                 {
+                    // NWConnection.Cancel 为异步终结，原生句柄释放延后至 Cancelled 回调执行，避免与在途回调竞态。
                     _connection.Cancel();
                 }
                 catch (Exception)
                 {
-                    // 释放路径尽力而为。
-                }
-
-                try
-                {
-                    _connection.Dispose();
-                }
-                catch (Exception)
-                {
-                    // 释放路径尽力而为。
+                    DisposeNativeHandlesOnce();
                 }
             }
 
             base.Dispose(disposing);
+        }
+
+        private void DrainBufferedChunks()
+        {
+            while (_receive.Reader.TryRead(out PooledChunk chunk))
+            {
+                ArrayPool<byte>.Shared.Return(chunk.Buffer);
+            }
+
+            byte[]? pending = Interlocked.Exchange(ref _readBuffer, null);
+            if (pending is not null)
+            {
+                _readLength = 0;
+                _readOffset = 0;
+                ArrayPool<byte>.Shared.Return(pending);
+            }
+        }
+
+        private void DisposeNativeHandlesOnce()
+        {
+            if (Interlocked.Exchange(ref _nativeDisposed, 1) != 0) return;
+            try { _connection.Dispose(); } catch (Exception) { }
+            try { _queue.Dispose(); } catch (Exception) { }
         }
 
         public override ValueTask DisposeAsync()
@@ -376,6 +408,14 @@ internal static class iOSCameraNetworkContext
 
         private void OnStateChanged(NWConnectionState state, NWError? error)
         {
+            if (state == NWConnectionState.Cancelled)
+            {
+                if (Volatile.Read(ref _disposed) == 0)
+                    RecordFailure(new IOException($"连接相机 {_host}:{_port} 已取消。"));
+                DisposeNativeHandlesOnce();
+                return;
+            }
+
             if (Volatile.Read(ref _disposed) != 0) return;
             switch (state)
             {
@@ -396,10 +436,6 @@ internal static class iOSCameraNetworkContext
                     RecordFailure(error is null
                         ? new IOException($"连接相机 {_host}:{_port} 失败。")
                         : MapError(error, _host, _port));
-                    break;
-
-                case NWConnectionState.Cancelled:
-                    RecordFailure(new IOException($"连接相机 {_host}:{_port} 已取消。"));
                     break;
             }
         }
@@ -438,13 +474,12 @@ internal static class iOSCameraNetworkContext
                 return;
             }
 
-            byte[]? chunk = null;
+            PooledChunk? chunk = null;
             if (data is not null)
             {
                 try
                 {
-                    byte[] extracted = data.ToArray();
-                    if (extracted.Length > 0) chunk = extracted;
+                    chunk = CopyDispatchDataToPooledChunk(data);
                 }
                 finally
                 {
@@ -452,17 +487,17 @@ internal static class iOSCameraNetworkContext
                 }
             }
 
-            if (chunk is not null)
+            if (chunk is { } item)
             {
-                if (_receive.Writer.TryWrite(chunk))
+                if (_receive.Writer.TryWrite(item))
                 {
                     if (isComplete) _receive.Writer.TryComplete();
                     else BeginReceive();
                     return;
                 }
 
-                // 背压：不阻塞 NetworkQueue，待消费方腾出槽位后再继续拉下一块。
-                _ = WriteChunkAndResumeAsync(chunk, isComplete);
+                // 背压：不阻塞当前连接队列，待消费方腾出槽位后再继续拉下一块。
+                _ = WriteChunkAndResumeAsync(item, isComplete);
                 return;
             }
 
@@ -475,13 +510,33 @@ internal static class iOSCameraNetworkContext
             BeginReceive();
         }
 
-        private async Task WriteChunkAndResumeAsync(byte[] chunk, bool isComplete)
+        private static unsafe PooledChunk? CopyDispatchDataToPooledChunk(DispatchData data)
         {
+            using DispatchData mapped = data.CreateMap(out IntPtr pointer, out nuint mappedSize);
+            int size = checked((int)mappedSize);
+            if (size <= 0 || pointer == IntPtr.Zero) return null;
+            byte[] rented = ArrayPool<byte>.Shared.Rent(size);
+            try
+            {
+                new ReadOnlySpan<byte>((void*)pointer, size).CopyTo(rented);
+                return new PooledChunk(rented, size);
+            }
+            catch
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+                throw;
+            }
+        }
+
+        private async Task WriteChunkAndResumeAsync(PooledChunk chunk, bool isComplete)
+        {
+            bool handedOff = false;
             try
             {
                 await _receive.Writer.WriteAsync(chunk).ConfigureAwait(false);
+                handedOff = true;
                 if (isComplete) _receive.Writer.TryComplete();
-                else if (Volatile.Read(ref _disposed) == 0) NetworkQueue.DispatchAsync(BeginReceive);
+                else if (Volatile.Read(ref _disposed) == 0) _queue.DispatchAsync(BeginReceive);
             }
             catch (ChannelClosedException)
             {
@@ -489,6 +544,10 @@ internal static class iOSCameraNetworkContext
             catch (Exception exception)
             {
                 if (Volatile.Read(ref _disposed) == 0) RecordFailure(exception);
+            }
+            finally
+            {
+                if (!handedOff) ArrayPool<byte>.Shared.Return(chunk.Buffer);
             }
         }
 

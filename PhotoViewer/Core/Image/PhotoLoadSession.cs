@@ -318,19 +318,21 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
         // 缓存复核可能已推进像素代际；解码请求以最新代际为基线。
         long requestStorageEpoch = BitmapLoader.GetStorageEpoch(file.StorageId.Value);
         lock (_revisionGate) _requestStorageEpoch = requestStorageEpoch;
-        // 真解码先发：顶替预览只补空窗，不占真解码的队位，也不拖慢它。
-        _ = LoadAsync(file, _requestGeneration, hint, cancellationToken, initial: true);
-        // STATE-01 低分辨率顶替：远端协议 Screennail 与本地 RAW 顶替互斥且远端优先；
-        // 未实现任何顶替能力的平台与引入前完全一致（黑屏加载）。
-        if (file.Profile.Tier == StorageAccessTier.RemoteProtocol
-            && file is IEmbeddedThumbnailProvider remoteThumbnails)
+        // 远端协议直接请求 Full（如分析栏开启或初始即要求 100% 细节）时，先启动 Screennail 顶替再发 Full，
+        // 避免 0x923D 大块先占满单条 PTP 通道把轻量的 0x923E 屏幕图堵在后面；
+        // 常规适屏 Proxy 请求自身即直出 Screennail 代理，无需重复发起第二路 0x923E。
+        if (file.Profile.Tier == StorageAccessTier.RemoteProtocol)
         {
-            _ = LoadRemoteQuickPreviewAsync(file, remoteThumbnails, _requestGeneration, cancellationToken);
+            if (!proxyRequested && RemoteCompressedPreviewDecoder.UnwrapProvider(file) is { } remoteThumbnails)
+                _ = LoadRemoteQuickPreviewAsync(file, remoteThumbnails, _requestGeneration, cancellationToken);
+            _ = LoadAsync(file, _requestGeneration, hint, cancellationToken, initial: true);
         }
-        else if (file.Profile.Tier != StorageAccessTier.RemoteProtocol
-            && BitmapLoader.QuickPreviewDecoder is { } quickPreview && quickPreview.HasQuickPreview(file))
+        else
         {
-            _ = LoadQuickPreviewAsync(quickPreview, file, _requestGeneration, cancellationToken);
+            // 真解码先发：顶替预览只补空窗，不占真解码的队位，也不拖慢它。
+            _ = LoadAsync(file, _requestGeneration, hint, cancellationToken, initial: true);
+            if (BitmapLoader.QuickPreviewDecoder is { } quickPreview && quickPreview.HasQuickPreview(file))
+                _ = LoadQuickPreviewAsync(quickPreview, file, _requestGeneration, cancellationToken);
         }
         // STATE-01：延迟暴露加载态，快速翻页在门槛内完成时不显示提示。
         _ = ShowLoadingAfterDelayAsync(_requestGeneration, cancellationToken);
@@ -558,7 +560,7 @@ public sealed partial class PhotoLoadSession : IDisposable, IMemoryClient, IDisp
             _fullLoading = true;
             _ = LoadAsync(_file, _requestGeneration, DecodeSizeHint.Full, _cancellation.Token);
         }
-        else if (grow && IsProxy && !_fullLoading)
+        else if (grow && IsProxy && !_fullLoading && !BitmapLoader.UseRemoteScreennailProxy(_file))
             _ = LoadAsync(_file, _requestGeneration, DecodeSizeHint.ProxyFit(box), _cancellation.Token);
     }
 

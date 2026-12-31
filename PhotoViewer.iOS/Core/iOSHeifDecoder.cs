@@ -43,10 +43,20 @@ public sealed class iOSHeifDecoder : IHeifDecoder
             if (!string.IsNullOrEmpty(path) && File.Exists(path))
                 return (path, null);
 
-            // 路径不可用 -> 内存读取
-            await using var stream = await file.OpenReadAsync();
+            // 路径不可用 -> 内存读取（已是可暴露缓冲的 MemoryStream 时零拷贝复用）
+            await using var stream = await file.OpenReadAsync().ConfigureAwait(false);
+            if (stream is MemoryStream existing
+                && existing.Position == 0
+                && existing.TryGetBuffer(out var seg)
+                && seg.Array != null
+                && seg.Offset == 0
+                && seg.Count == seg.Array.Length)
+            {
+                return (null, seg.Array);
+            }
+
             using var ms = new MemoryStream();
-            await stream.CopyToAsync(ms);
+            await stream.CopyToAsync(ms).ConfigureAwait(false);
             return (null, ms.ToArray());
         }
         catch

@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using Microsoft.Extensions.Logging;
 using PhotoViewer.Core.Design;
+using PhotoViewer.Core.Diagnostics;
 using PhotoViewer.Core.Storage;
 using PtpRemote.Sdi.Contents;
 
@@ -12,6 +14,7 @@ namespace PhotoViewer.Core.Remote.Ptp;
 /// </summary>
 internal sealed class PtpCameraFolderRef : IFolderRef, IRemoteFolderSession
 {
+    private static readonly ILogger Log = AppLog.For<PtpCameraFolderRef>();
     private const uint PageSize = 200;
 
     private static readonly StorageCapabilities ReadOnlyCapabilities = new()
@@ -120,7 +123,15 @@ internal sealed class PtpCameraFolderRef : IFolderRef, IRemoteFolderSession
         {
             cancellationToken.ThrowIfCancellationRequested();
             ContentPage page = await browser.GetPageAsync(cursor, cancellationToken).ConfigureAwait(false);
-            if (page.HasPossibleGap) HasPossibleGap = true;
+            string pageMediaKey = PtpCameraIdentity.MediaKey(page.DatabaseInfo, session.Generation);
+            _provider.RecordMediaKey(page.DatabaseInfo.SlotId, session.Generation, pageMediaKey);
+            if (page.HasPossibleGap)
+            {
+                HasPossibleGap = true;
+                Log.LogWarning(
+                    "[Camera] 卡槽 {SlotId} 内容分页出现可疑缺口（HasPossibleGap），列表可能不完整",
+                    _slotId);
+            }
             bool reachedUpperBound = false;
 
             foreach (ContentInfo content in page.Contents)
@@ -138,7 +149,7 @@ internal sealed class PtpCameraFolderRef : IFolderRef, IRemoteFolderSession
                 if (creationLocal < startTimeMs) continue;
 
                 ContentDatabaseInfo databaseInfo = page.DatabaseInfo;
-                string mediaKey = PtpCameraIdentity.MediaKey(databaseInfo, session.Generation);
+                string mediaKey = pageMediaKey;
                 string logicalKey = string.Create(
                     CultureInfo.InvariantCulture,
                     $"{mediaKey}/{databaseInfo.SlotId}/{content.DirNumber}/{content.ContentId}");

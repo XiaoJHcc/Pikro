@@ -93,6 +93,7 @@ internal sealed class InflightDecodeCoordinator
         var filePath = file.StorageId.Value;
         using var storageTracking = _cache.TrackStorage(filePath);
         var tolerance = file.Profile.RevisionTimeTolerance;
+        bool useRemoteScreennailProxy = BitmapLoader.UseRemoteScreennailProxy(file);
 
         for (int attempt = 0; attempt < 3; attempt++)
         {
@@ -104,7 +105,11 @@ internal sealed class InflightDecodeCoordinator
             // 代理命中规则:已有代理长边 ≥ 目标（±1px 平台取整容差）且编码保真度不低于需求即复用(更大代理向下兼容,显示侧 GPU 缩放)；
             // 跨档复用:同路径 Full 已够大且保真度不低于本次需求时直接返回 Full,不再解代理
             // (Mac F16 Full 满足 F16 代理请求;iPad 8 位 Full 不满足 F16 代理请求,不得降保真度)。
-            if (_cache.TryAcquireProxy(filePath, hint, encoding, currentRev, tolerance) is { } cached)
+            // 远端协议尚未物化原文件时，Proxy 档直接由 Screennail 承接（按保真度复用，不因大屏框反复重拉）。
+            var cached = useRemoteScreennailProxy
+                ? _cache.TryAcquireRemoteProxy(filePath, encoding, currentRev, tolerance)
+                : _cache.TryAcquireProxy(filePath, hint, encoding, currentRev, tolerance);
+            if (cached != null)
             {
                 PerfTrace.RecordDecode(file.Name, true, 0, 0, cached.Width, cached.Height);
                 return cached;
@@ -113,10 +118,12 @@ internal sealed class InflightDecodeCoordinator
             long startEpoch = _cache.GetStorageEpoch(filePath);
             StorageRevision? startRevision = currentRev ?? await TryReadRevisionAsync(file, ct).ConfigureAwait(false);
 
-            // 在途键区分适应区框与长边上限口径：不同框的请求不得互相合并。
-            var flightKey = hint.FitBox.IsValid
-                ? $"{filePath}#fit{hint.FitBox.Width}x{hint.FitBox.Height}"
-                : $"{filePath}#proxy{hint.MaxLongEdge}";
+            // 在途键区分适应区框与长边上限口径：不同框的请求不得互相合并；远端 Screennail 代理合并为单飞键。
+            var flightKey = useRemoteScreennailProxy
+                ? $"{filePath}#remote-proxy"
+                : hint.FitBox.IsValid
+                    ? $"{filePath}#fit{hint.FitBox.Width}x{hint.FitBox.Height}"
+                    : $"{filePath}#proxy{hint.MaxLongEdge}";
             var decode = _inFlight.GetOrAdd(flightKey,
                 _ => StartProxyDecode(file, filePath, hint, encoding, ct, priority, startEpoch, startRevision));
             // 合并到在途解码的请求提升票面:翻到"预取已经在解的那一张"时,这条解码就地按 P0 排队,
@@ -144,7 +151,10 @@ internal sealed class InflightDecodeCoordinator
                 return null;
             }
             // 与已有在途任务合并时该任务的编码或长边可能低于本次需求（压力刚抬高/取整偏差）：按完整复用规则复核
-            if (BitmapCacheStore.Reusable(img, hint, EncodingFor(ImageSizeClass.Proxy)) && img.TryAcquire()) return img;
+            bool reusable = useRemoteScreennailProxy
+                ? BitmapCacheStore.RemoteProxyFidelityOk(img.Encoding, EncodingFor(ImageSizeClass.Proxy))
+                : BitmapCacheStore.Reusable(img, hint, EncodingFor(ImageSizeClass.Proxy));
+            if (reusable && img.TryAcquire()) return img;
         }
         return null;
     }
@@ -441,11 +451,28 @@ internal sealed class InflightDecodeCoordinator
         IMaterializedFile? lease = null;
         try
         {
-            IFileRef decodeFile = file;
-            (lease, decodeFile) = await AcquireDecodeFileAsync(file, ct).ConfigureAwait(false);
-
             using var storageTracking = _cache.TrackStorage(filePath);
             var totalSw = Stopwatch.StartNew();
+
+            // 远端协议尚未物化原文件时，Proxy 档优先直接走 0x923E Screennail（~150–512 KB），
+            // 避免适屏翻页触发 7–46 MB 原文件整包下载；Screennail 不可用时再回落完整物化解码。
+            if (file.Profile.Tier == StorageAccessTier.RemoteProtocol && file.TryGetLocalPath() == null)
+            {
+                lease = BitmapLoader.GetOrCreateFileMaterializer().TryAcquireCompleted(file);
+                if (lease == null && RemoteCompressedPreviewDecoder.UnwrapProvider(file) is { } previewProvider)
+                {
+                    var screennail = await TryLoadRemoteScreennailProxyAsync(
+                        file, filePath, previewProvider, encoding, ticket, ct, startEpoch, startRevision, totalSw)
+                        .ConfigureAwait(false);
+                    if (screennail != null) return screennail;
+                }
+            }
+
+            IFileRef decodeFile = lease != null
+                ? new MaterializedFileRef(file, lease)
+                : file;
+            if (lease == null)
+                (lease, decodeFile) = await AcquireDecodeFileAsync(file, ct).ConfigureAwait(false);
 
             // 适应区目标按框内 3:2 常规画幅取两种朝向较大者估算；长边上限口径沿用 3:2 横图公式。
             // 解码完成后 permit.SetActual 精确校正，编码必须取本次目标档的实际字节数。
@@ -507,6 +534,70 @@ internal sealed class InflightDecodeCoordinator
         finally
         {
             lease?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// 协议源低分辨率代理快路径：经 <see cref="IEmbeddedThumbnailProvider"/> 拉取 Screennail（JPEG/HEIF 双格式），
+    /// 按目标展示编码转换后直接入 Proxy 缓存；不可用时返回 null 由调用方回退原文件物化。
+    /// </summary>
+    private async Task<DecodedImage?> TryLoadRemoteScreennailProxyAsync(
+        IFileRef file,
+        string filePath,
+        IEmbeddedThumbnailProvider provider,
+        PixelEncoding encoding,
+        DecodeTicket ticket,
+        CancellationToken ct,
+        long startEpoch,
+        StorageRevision? startRevision,
+        Stopwatch totalSw)
+    {
+        long estimate = 1616L * 1080L * DecodedImage.BytesPerPixel(encoding);
+        if (!MemoryGovernor.TryAcquire(estimate, ticket.Priority, out var permit))
+            return null;
+
+        using (permit)
+        {
+            try
+            {
+                if (!await _eviction.EnsureCapacityAsync(estimate, ticket.Priority, filePath).ConfigureAwait(false))
+                    return null;
+
+                var decodeSw = Stopwatch.StartNew();
+                var image = await RemoteCompressedPreviewDecoder.DecodePresentationAsync(
+                        file,
+                        provider,
+                        encoding,
+                        ticket.Priority,
+                        ct,
+                        manageAdmission: false)
+                    .ConfigureAwait(false);
+                decodeSw.Stop();
+                if (image == null) return null;
+
+                permit!.SetActual(image.ByteCount);
+                if (_cache.GetStorageEpoch(filePath) != startEpoch)
+                {
+                    image.Release();
+                    return null;
+                }
+
+                var stored = _cache.StoreProxy(
+                    filePath, image, out bool inserted, startEpoch, startRevision, file.Profile.RevisionTimeTolerance);
+                if (_cache.GetStorageEpoch(filePath) != startEpoch) return null;
+                if (!inserted) return stored;
+
+                PerfTrace.RecordDecode(file.Name, false, totalSw.Elapsed.TotalMilliseconds,
+                    decodeSw.Elapsed.TotalMilliseconds, image.Width, image.Height);
+                _eviction.ScheduleCleanup();
+                return image;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                Log.LogWarning(ex, "Remote Screennail proxy decode failed ({FileName}); falling back to full materialization", file.Name);
+                return null;
+            }
         }
     }
 

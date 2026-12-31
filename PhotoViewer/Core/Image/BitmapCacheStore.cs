@@ -540,6 +540,54 @@ internal sealed class BitmapCacheStore
             ?? TryAcquireReusable(
                 new BitmapCacheKey(filePath, ImageSizeClass.Full), hint, requiredEncoding, currentRevision, tolerance);
 
+    /// <summary>
+    /// 远端协议代理请求（Screennail 档位上限固定，如 1616×1080）：只要缓存中已有同身份的 Proxy 或 Full
+    /// 且编码保真度达标即直接复用，避免大屏适应区超过 Screennail 分辨率时反复向相机重复拉流；
+    /// 全分辨率升级由视口 <c>NeedsFull</c> 显式走 Full 档触发。
+    /// </summary>
+    internal DecodedImage? TryAcquireRemoteProxy(
+        string filePath, PixelEncoding requiredEncoding,
+        StorageRevision? currentRevision = null, TimeSpan tolerance = default)
+    {
+        return TryAcquireRemoteProxyClass(ImageSizeClass.Full)
+            ?? TryAcquireRemoteProxyClass(ImageSizeClass.Proxy);
+
+        DecodedImage? TryAcquireRemoteProxyClass(ImageSizeClass sizeClass)
+        {
+            var key = new BitmapCacheKey(filePath, sizeClass);
+            if (!_cache.TryGetValue(key, out var item)) return null;
+            if (IsRevisionStale(item, filePath, currentRevision, tolerance)) return null;
+            if (!RemoteProxyFidelityOk(item.Image.Encoding, requiredEncoding) || !item.Image.TryAcquire()) return null;
+            item.UpdateAccessTime();
+            return item.Image;
+        }
+    }
+
+    /// <summary>无副作用查询远端协议是否已有可复用的 Screennail 代理或 Full 产物。</summary>
+    internal bool HasReusableRemoteProxy(
+        string filePath, PixelEncoding requiredEncoding,
+        StorageRevision? currentRevision = null, TimeSpan tolerance = default)
+    {
+        if (_cache.TryGetValue(new BitmapCacheKey(filePath, ImageSizeClass.Full), out var fullItem))
+        {
+            if (IsRevisionStale(fullItem, filePath, currentRevision, tolerance)) return false;
+            if (RemoteProxyFidelityOk(fullItem.Image.Encoding, requiredEncoding)) return true;
+        }
+
+        if (_cache.TryGetValue(new BitmapCacheKey(filePath, ImageSizeClass.Proxy), out var proxyItem))
+        {
+            if (IsRevisionStale(proxyItem, filePath, currentRevision, tolerance)) return false;
+            return RemoteProxyFidelityOk(proxyItem.Image.Encoding, requiredEncoding);
+        }
+
+        return false;
+    }
+
+    internal static bool RemoteProxyFidelityOk(PixelEncoding candidate, PixelEncoding required)
+        => required is PixelEncoding.Rgba8 or PixelEncoding.RgbaF16
+            ? candidate is PixelEncoding.Rgba8 or PixelEncoding.RgbaF16 && FidelityAtLeast(candidate, required)
+            : candidate == required;
+
     /// <summary>Full 请求：先查 Full 档，再借已达源分辨率的代理档产物。</summary>
     internal DecodedImage? TryAcquireFullFor(
         string filePath, PixelEncoding requiredEncoding,

@@ -65,6 +65,9 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         _connectionState = manager.State;
         _connectionInfo = manager.CurrentConnection;
         _pendingHostKeyChallenge = manager.PendingHostKeyChallenge;
+        // CAM-02：浮窗打开前主屏已存在活动相机会话时，直接关闭浮窗不得误断开主屏会话；
+        // 仅当用户在本次浮窗内发起新试连且尚未向主屏交接时，关闭浮窗才断开试连。
+        _handedOffToMain = manager.State is CameraConnectionState.Connected or CameraConnectionState.Reconnecting;
         _manager.StateChanged += OnManagerStateChanged;
     }
 
@@ -256,16 +259,24 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
     /// <summary>读取历史相机档案并同步当前管理器状态。</summary>
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
+        IReadOnlyList<SavedCameraProfile>? profiles = null;
+        string? error = null;
         try
         {
-            SavedProfiles = await _manager.GetSavedProfilesAsync(cancellationToken).ConfigureAwait(false);
+            profiles = await _manager.GetSavedProfilesAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            ErrorMessage = DescribeException(exception);
+            error = DescribeException(exception);
         }
 
-        ApplyManagerState(_manager.State, _manager.CurrentConnection, _manager.PendingHostKeyChallenge);
+        await RunOnUiAsync(() =>
+        {
+            if (_disposed) return;
+            if (profiles is not null) SavedProfiles = profiles;
+            if (error is not null) ErrorMessage = error;
+            ApplyManagerState(_manager.State, _manager.CurrentConnection, _manager.PendingHostKeyChallenge);
+        }).ConfigureAwait(false);
     }
 
     /// <summary>进入 Sony 连接方式选择页。</summary>
@@ -297,19 +308,28 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
     /// <summary>使用指定主机地址发起连接（本地局域网 IP 或相机热点地址）。</summary>
     public async Task ConnectHostAsync(string? host = null, CancellationToken cancellationToken = default)
     {
-        if (host is not null) HostAddress = host;
-        string normalizedHost = HostAddress.Trim();
+        string normalizedHost = (host ?? HostAddress).Trim();
         if (string.IsNullOrWhiteSpace(normalizedHost))
         {
-            ErrorMessage = Strings.Camera.ConnectFailed;
+            await RunOnUiAsync(() =>
+            {
+                if (host is not null) HostAddress = host;
+                ErrorMessage = Strings.Camera.ConnectFailed;
+            }).ConfigureAwait(false);
             return;
         }
 
-        HostAddress = normalizedHost;
-        ErrorMessage = null;
-        _connectInProgress = true;
-        _handedOffToMain = false;
-        IsBusy = true;
+        IReadOnlyList<SavedCameraProfile> savedSnapshot = [];
+        await RunOnUiAsync(() =>
+        {
+            HostAddress = normalizedHost;
+            ErrorMessage = null;
+            _connectInProgress = true;
+            _handedOffToMain = false;
+            IsBusy = true;
+            savedSnapshot = SavedProfiles;
+        }).ConfigureAwait(false);
+
         try
         {
             CameraDiscoveredDevice? discovered = null;
@@ -329,7 +349,7 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
             SavedCameraProfile? existing = null;
             if (discovered is not null && IsNonZero(discovered.SerialNumber))
             {
-                existing = SavedProfiles.FirstOrDefault(profile =>
+                existing = savedSnapshot.FirstOrDefault(profile =>
                     IsNonZero(profile.SerialNumber)
                     && string.Equals(profile.SerialNumber.Trim(), discovered.SerialNumber.Trim(), StringComparison.Ordinal));
             }
@@ -363,8 +383,11 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            _connectInProgress = false;
-            IsBusy = false;
+            await RunOnUiAsync(() =>
+            {
+                _connectInProgress = false;
+                IsBusy = false;
+            }).ConfigureAwait(false);
         }
     }
 
@@ -377,7 +400,7 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         if (_manager.State == CameraConnectionState.Connected
             && string.Equals(_manager.CurrentConnection?.ProfileId, profile.ProfileId, StringComparison.Ordinal))
         {
-            ConnectionInfo = _manager.CurrentConnection;
+            await RunOnUiAsync(() => ConnectionInfo = _manager.CurrentConnection).ConfigureAwait(false);
             await LoadSlotsAsync(cancellationToken).ConfigureAwait(false);
             return;
         }
@@ -387,34 +410,49 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
 
     private async Task ConnectProfileAsync(SavedCameraProfile profile, CancellationToken cancellationToken)
     {
-        ErrorMessage = null;
-        _connectInProgress = true;
-        _handedOffToMain = false;
-        IsBusy = true;
+        await RunOnUiAsync(() =>
+        {
+            ErrorMessage = null;
+            _connectInProgress = true;
+            _handedOffToMain = false;
+            IsBusy = true;
+        }).ConfigureAwait(false);
         try
         {
             await ConnectProfileCoreAsync(profile, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
-            _connectInProgress = false;
-            IsBusy = false;
+            await RunOnUiAsync(() =>
+            {
+                _connectInProgress = false;
+                IsBusy = false;
+            }).ConfigureAwait(false);
         }
     }
 
     private async Task ConnectProfileCoreAsync(SavedCameraProfile profile, CancellationToken cancellationToken)
     {
         _lastAttemptProfile = profile;
-        Slots = [];
-        SelectedSlotId = null;
-        DateBuckets = [];
+        await RunOnUiAsync(() =>
+        {
+            Slots = [];
+            SelectedSlotId = null;
+            DateBuckets = [];
+        }).ConfigureAwait(false);
         try
         {
             await _manager.ConnectAsync(profile, cancellationToken).ConfigureAwait(false);
-            ConnectionInfo = _manager.CurrentConnection;
-            _pendingAutoCredentials = null;
-            SshPassword = string.Empty;
-            SavedProfiles = await _manager.GetSavedProfilesAsync(cancellationToken).ConfigureAwait(false);
+            IReadOnlyList<SavedCameraProfile> saved = await _manager
+                .GetSavedProfilesAsync(cancellationToken)
+                .ConfigureAwait(false);
+            await RunOnUiAsync(() =>
+            {
+                ConnectionInfo = _manager.CurrentConnection;
+                _pendingAutoCredentials = null;
+                SshPassword = string.Empty;
+                SavedProfiles = saved;
+            }).ConfigureAwait(false);
             await LoadSlotsAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -425,21 +463,25 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         catch (Exception exception)
         {
             _pendingAutoCredentials = null;
-            ErrorMessage = DescribeException(exception);
+            string message = DescribeException(exception);
+            await RunOnUiAsync(() => ErrorMessage = message).ConfigureAwait(false);
         }
     }
 
     /// <summary>执行可选的 SSDP 发现并列出附近相机。</summary>
     public async Task DiscoverAsync(CancellationToken cancellationToken = default)
     {
-        ErrorMessage = null;
-        IsBusy = true;
+        await RunOnUiAsync(() =>
+        {
+            ErrorMessage = null;
+            IsBusy = true;
+        }).ConfigureAwait(false);
         try
         {
             IReadOnlyList<CameraDiscoveredDevice> devices = await _manager
                 .DiscoverAsync(TimeSpan.FromSeconds(3), cancellationToken)
                 .ConfigureAwait(false);
-            DiscoveredDevices = devices;
+            await RunOnUiAsync(() => DiscoveredDevices = devices).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -447,11 +489,12 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
         catch (Exception exception)
         {
-            ErrorMessage = DescribeException(exception);
+            string message = DescribeException(exception);
+            await RunOnUiAsync(() => ErrorMessage = message).ConfigureAwait(false);
         }
         finally
         {
-            IsBusy = false;
+            await RunOnUiAsync(() => IsBusy = false).ConfigureAwait(false);
         }
     }
 
@@ -460,11 +503,11 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
     {
         if (string.IsNullOrWhiteSpace(SshUsername))
         {
-            ErrorMessage = Strings.Camera.Credentials;
+            await RunOnUiAsync(() => ErrorMessage = Strings.Camera.Credentials).ConfigureAwait(false);
             return;
         }
 
-        ErrorMessage = null;
+        await RunOnUiAsync(() => ErrorMessage = null).ConfigureAwait(false);
         var credentials = new CameraSshCredentials(SshUsername.Trim(), SshPassword);
         if (_manager.State == CameraConnectionState.AwaitingCredentials)
         {
@@ -476,7 +519,8 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
             }
             catch (Exception exception)
             {
-                ErrorMessage = DescribeException(exception);
+                string message = DescribeException(exception);
+                await RunOnUiAsync(() => ErrorMessage = message).ConfigureAwait(false);
             }
 
             return;
@@ -499,40 +543,43 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
     /// <summary>响应主机密钥质询；拒绝将中止连接。</summary>
     public async Task ResolveHostKeyAsync(bool trust, CancellationToken cancellationToken = default)
     {
-        ErrorMessage = null;
+        await RunOnUiAsync(() => ErrorMessage = null).ConfigureAwait(false);
         try
         {
             await _manager.ResolveHostKeyChallengeAsync(trust, cancellationToken).ConfigureAwait(false);
-            if (trust)
+            await RunOnUiAsync(() =>
             {
                 PendingHostKeyChallenge = null;
-            }
-            else
-            {
-                PendingHostKeyChallenge = null;
-                Page = CameraConnectPage.Home;
-            }
+                if (!trust) Page = CameraConnectPage.Home;
+            }).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            ErrorMessage = DescribeException(exception);
+            string message = DescribeException(exception);
+            await RunOnUiAsync(() => ErrorMessage = message).ConfigureAwait(false);
         }
     }
 
     /// <summary>断开当前相机会话并回到相机首页。</summary>
     public async Task DisconnectAsync(CancellationToken cancellationToken = default)
     {
-        ErrorMessage = null;
-        _connectInProgress = false;
-        _handedOffToMain = false;
-        _pendingAutoCredentials = null;
-        SshPassword = string.Empty;
-        this.RaisePropertyChanged(nameof(IsHandedOffToMain));
+        await RunOnUiAsync(() =>
+        {
+            ErrorMessage = null;
+            _connectInProgress = false;
+            _handedOffToMain = false;
+            _pendingAutoCredentials = null;
+            SshPassword = string.Empty;
+            this.RaisePropertyChanged(nameof(IsHandedOffToMain));
+        }).ConfigureAwait(false);
         try
         {
             await _manager.DisconnectAsync(cancellationToken).ConfigureAwait(false);
-            ApplyManagerState(_manager.State, _manager.CurrentConnection, _manager.PendingHostKeyChallenge);
-            Page = CameraConnectPage.Home;
+            await RunOnUiAsync(() =>
+            {
+                ApplyManagerState(_manager.State, _manager.CurrentConnection, _manager.PendingHostKeyChallenge);
+                Page = CameraConnectPage.Home;
+            }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -540,7 +587,8 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
         catch (Exception exception)
         {
-            ErrorMessage = DescribeException(exception);
+            string message = DescribeException(exception);
+            await RunOnUiAsync(() => ErrorMessage = message).ConfigureAwait(false);
         }
     }
 
@@ -548,11 +596,14 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
     public async Task DeleteSavedProfileAsync(string profileId, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(profileId);
-        ErrorMessage = null;
+        await RunOnUiAsync(() => ErrorMessage = null).ConfigureAwait(false);
         try
         {
             await _manager.DeleteProfileAsync(profileId, cancellationToken).ConfigureAwait(false);
-            SavedProfiles = await _manager.GetSavedProfilesAsync(cancellationToken).ConfigureAwait(false);
+            IReadOnlyList<SavedCameraProfile> saved = await _manager
+                .GetSavedProfilesAsync(cancellationToken)
+                .ConfigureAwait(false);
+            await RunOnUiAsync(() => SavedProfiles = saved).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -560,25 +611,29 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
         catch (Exception exception)
         {
-            ErrorMessage = DescribeException(exception);
+            string message = DescribeException(exception);
+            await RunOnUiAsync(() => ErrorMessage = message).ConfigureAwait(false);
         }
     }
 
     /// <summary>读取卡槽并进入卡槽与拍摄日期选择页。</summary>
     public async Task LoadSlotsAsync(CancellationToken cancellationToken = default)
     {
-        ErrorMessage = null;
+        await RunOnUiAsync(() => ErrorMessage = null).ConfigureAwait(false);
         try
         {
             IReadOnlyList<CameraSlotInfo> slots = await _manager.GetSlotsAsync(cancellationToken).ConfigureAwait(false);
-            Slots = slots;
-            CameraSlotInfo? selected = null;
-            if (SelectedSlotId is { } previous)
-                selected = slots.FirstOrDefault(slot => slot.SlotId == previous);
-            selected ??= slots.FirstOrDefault(slot => !slot.IsEmpty) ?? slots.FirstOrDefault();
-            SelectedSlotId = selected?.SlotId;
-            ApplySelectedSlot(selected);
-            Page = CameraConnectPage.ScopeSelect;
+            await RunOnUiAsync(() =>
+            {
+                Slots = slots;
+                CameraSlotInfo? selected = null;
+                if (SelectedSlotId is { } previous)
+                    selected = slots.FirstOrDefault(slot => slot.SlotId == previous);
+                selected ??= slots.FirstOrDefault(slot => !slot.IsEmpty) ?? slots.FirstOrDefault();
+                SelectedSlotId = selected?.SlotId;
+                ApplySelectedSlot(selected);
+                Page = CameraConnectPage.ScopeSelect;
+            }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -586,7 +641,8 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
         catch (Exception exception)
         {
-            ErrorMessage = DescribeException(exception);
+            string message = DescribeException(exception);
+            await RunOnUiAsync(() => ErrorMessage = message).ConfigureAwait(false);
         }
     }
 
@@ -606,21 +662,27 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
     {
         if (SelectedSlotId is not { } slotId)
         {
-            ErrorMessage = Strings.Camera.EmptySlot;
+            await RunOnUiAsync(() => ErrorMessage = Strings.Camera.EmptySlot).ConfigureAwait(false);
             return;
         }
 
-        ErrorMessage = null;
-        IsBusy = true;
+        await RunOnUiAsync(() =>
+        {
+            ErrorMessage = null;
+            IsBusy = true;
+        }).ConfigureAwait(false);
         try
         {
             IFolderRef folder = await _manager
                 .OpenFolderAsync(slotId, dateBucket, cancellationToken)
                 .ConfigureAwait(false);
             await _openFolderAsync(folder).ConfigureAwait(false);
-            SelectedDateBucket = dateBucket;
-            _handedOffToMain = true;
-            this.RaisePropertyChanged(nameof(IsHandedOffToMain));
+            await RunOnUiAsync(() =>
+            {
+                SelectedDateBucket = dateBucket;
+                _handedOffToMain = true;
+                this.RaisePropertyChanged(nameof(IsHandedOffToMain));
+            }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -628,13 +690,17 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
         catch (Exception exception)
         {
-            ErrorMessage = DescribeException(exception);
-            _handedOffToMain = false;
-            this.RaisePropertyChanged(nameof(IsHandedOffToMain));
+            string message = DescribeException(exception);
+            await RunOnUiAsync(() =>
+            {
+                ErrorMessage = message;
+                _handedOffToMain = false;
+                this.RaisePropertyChanged(nameof(IsHandedOffToMain));
+            }).ConfigureAwait(false);
         }
         finally
         {
-            IsBusy = false;
+            await RunOnUiAsync(() => IsBusy = false).ConfigureAwait(false);
         }
     }
 
@@ -651,8 +717,18 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
         catch (Exception exception)
         {
-            ErrorMessage = DescribeException(exception);
+            string message = DescribeException(exception);
+            await RunOnUiAsync(() => ErrorMessage = message).ConfigureAwait(false);
         }
+    }
+
+    private Task RunOnUiAsync(Action action)
+    {
+        if (_disposed) return Task.CompletedTask;
+        if (UiDispatcher.CurrentOrNull is IUiDispatcher dispatcher && !dispatcher.CheckAccess())
+            return dispatcher.InvokeAsync(() => { if (!_disposed) action(); });
+        action();
+        return Task.CompletedTask;
     }
 
     private async Task SubmitAutoCredentialsAsync(CameraSshCredentials credentials)
@@ -663,7 +739,8 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
         catch (Exception exception)
         {
-            ErrorMessage = DescribeException(exception);
+            string message = DescribeException(exception);
+            await RunOnUiAsync(() => ErrorMessage = message).ConfigureAwait(false);
         }
     }
 
@@ -675,7 +752,8 @@ public sealed class CameraConnectionViewModel : ViewModelBase, IDisposable
         }
         catch (Exception exception)
         {
-            ErrorMessage = DescribeException(exception);
+            string message = DescribeException(exception);
+            await RunOnUiAsync(() => ErrorMessage = message).ConfigureAwait(false);
         }
     }
 

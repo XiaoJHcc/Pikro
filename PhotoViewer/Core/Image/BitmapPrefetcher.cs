@@ -449,6 +449,18 @@ public class BitmapPrefetcher : IDisposable
                     _settings.PreloadForwardCount,
                     _settings.PreloadBackwardCount,
                     _settings.AlongsideP0Depth);
+                // 具备协议内嵌 Screennail 能力的无线源，Proxy 档仅 ~150–512 KB：
+                // 允许做轻量近邻 Screennail 预取（前 2 后 1，不沿 P0 并行），让 P0 与 P1 缩略图先完成后预热下一张实现瞬切。
+                if (!profilePlan.CanPrefetch && BitmapLoader.UseRemoteScreennailProxy(current.File))
+                {
+                    profilePlan = new PrefetchProfilePlan(
+                        Forward: Math.Min(Math.Max(0, _settings.PreloadForwardCount), 2),
+                        Backward: Math.Min(Math.Max(0, _settings.PreloadBackwardCount), 1),
+                        AlongsideDepth: 0,
+                        RawAlongsideDepth: 0,
+                        CanPrefetch: true,
+                        AllowLongRawLookahead: false);
+                }
                 long? screenCapacity = DeviceCacheCapability.PhotoCount(
                     BitmapLoader.EffectiveCacheCapacityBytes,
                     DeviceCacheCapability.ScreenPhotoPixels(fitBox),
@@ -678,9 +690,8 @@ public class BitmapPrefetcher : IDisposable
 
                 try
                 {
-                    var path = target.File.StorageId.Value;
                     // 无副作用命中查询:不刷 LRU、不取租约,已有可复用代理就直接跳过。
-                    if (!BitmapLoader.HasReusableProxy(path, hint))
+                    if (!BitmapLoader.HasReusableProxy(target.File, hint))
                     {
                         // 代理档预取(内部走 P2 准入,被拒即跳过)
                         var image = await BitmapLoader.GetBitmapAsync(

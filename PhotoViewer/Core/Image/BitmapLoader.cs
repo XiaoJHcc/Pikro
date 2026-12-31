@@ -403,6 +403,39 @@ public static class BitmapLoader
         return Store.HasReusableProxy(filePath, hint, encoding, currentRevision, tolerance);
     }
 
+    /// <summary>无副作用查询文件是否已有可复用代理（远端协议 Screennail 代理按协议上限口径复用）。</summary>
+    internal static bool HasReusableProxy(
+        IFileRef file, DecodeSizeHint hint, PixelEncoding? requiredEncoding = null,
+        StorageRevision? currentRevision = null)
+    {
+        if (hint.ToDecodeTarget().IsFull) return false;
+        var encoding = requiredEncoding ?? DefaultProxyReuseEncoding;
+        if (UseRemoteScreennailProxy(file))
+        {
+            return Store.HasReusableRemoteProxy(
+                file.StorageId.Value, encoding, currentRevision, file.Profile.RevisionTimeTolerance);
+        }
+
+        return Store.HasReusableProxy(
+            file.StorageId.Value, hint, encoding, currentRevision, file.Profile.RevisionTimeTolerance);
+    }
+
+    /// <summary>
+    /// 远端协议文件尚未在本地完整物化且具备内嵌屏幕图能力时，Proxy 档直接以 Screennail 作为协议代理。
+    /// </summary>
+    internal static bool UseRemoteScreennailProxy(IFileRef file)
+    {
+        if (file.Profile.Tier != StorageAccessTier.RemoteProtocol) return false;
+        if (file.TryGetLocalPath() != null) return false;
+        if (RemoteCompressedPreviewDecoder.UnwrapProvider(file) == null) return false;
+        if (_fileMaterializer is { } materializer)
+        {
+            using var completed = materializer.TryAcquireCompleted(file);
+            if (completed != null) return false;
+        }
+
+        return true;
+    }
     /// <summary>无副作用代理复用查询的默认编码：未注入策略时退回 Full 口径的 BGRA32。</summary>
     private static PixelEncoding DefaultProxyReuseEncoding
         => _encodingPolicy == null ? Decode.FullRequestEncoding : Decode.EncodingFor(ImageSizeClass.Proxy);
@@ -430,7 +463,9 @@ public static class BitmapLoader
         StorageRevision? currentRevision = enumerated is { Exists: true } ? enumerated.Revision : null;
         var tolerance = file.Profile.RevisionTimeTolerance;
         var image = hint.Class == ImageSizeClass.Proxy && !hint.ToDecodeTarget().IsFull
-            ? Store.TryAcquireProxy(filePath, hint, Decode.EncodingFor(ImageSizeClass.Proxy), currentRevision, tolerance)
+            ? (UseRemoteScreennailProxy(file)
+                ? Store.TryAcquireRemoteProxy(filePath, Decode.EncodingFor(ImageSizeClass.Proxy), currentRevision, tolerance)
+                : Store.TryAcquireProxy(filePath, hint, Decode.EncodingFor(ImageSizeClass.Proxy), currentRevision, tolerance))
             : Store.TryAcquireFullFor(filePath, Decode.FullRequestEncoding, currentRevision, tolerance);
         if (image != null) PerfTrace.RecordDecode(file.Name, true, 0, 0, image.Width, image.Height);
         return image;

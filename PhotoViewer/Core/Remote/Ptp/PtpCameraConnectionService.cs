@@ -5,6 +5,7 @@ using PhotoViewer.Core.Platform;
 using PhotoViewer.Core.Storage;
 using PtpRemote;
 using PtpRemote.Ptp;
+using PtpRemote.Sdi;
 using PtpRemote.Sdi.Contents;
 using PtpRemote.Sdi.Discovery;
 using PtpRemote.Sdi.Events;
@@ -32,6 +33,7 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
     private readonly SemaphoreSlim _activityGate = new(1, 1);
     private readonly Dictionary<uint, IReadOnlyList<CameraDateBucket>> _slotDateCache = [];
     private readonly Dictionary<uint, (long Generation, string MediaKey)> _slotMediaKeys = [];
+    private readonly Dictionary<(long Generation, uint SlotId), ulong?> _slotRegenerateTimeCache = [];
 
     private CameraConnectionState _state = CameraConnectionState.Disconnected;
     private CameraConnectionInfo? _currentConnection;
@@ -41,6 +43,8 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
     private SavedCameraProfile? _activeProfile;
     private PendingWaiter<CameraSshCredentials>? _pendingCredentials;
     private PendingWaiter<bool>? _pendingHostKey;
+    private TaskCompletionSource<bool>? _reconnectWaiter;
+    private (string Host, DidDocument Did, long TimestampUtcTicks)? _cachedProbeDid;
     private CameraSshCredentials? _pendingSubmittedCredentials;
     private bool _usedSavedCredentials;
     private bool _ignoreSavedCredentialsForCurrentAttempt;
@@ -51,6 +55,28 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
     private bool _disposed;
     private event Action? SessionTerminatedHandlers;
 
+    /// <summary>默认 SSH 建连超时：预留用户在相机屏幕上核对 SHA-256 主机密钥指纹的交互时间。</summary>
+    private static readonly TimeSpan DefaultSshConnectTimeout = TimeSpan.FromSeconds(60);
+
+    /// <summary>底层 TCP 建连超时：与 60s 主机指纹核对窗口解耦，不可达主机快速失败。</summary>
+    private static readonly TimeSpan DefaultSshTcpConnectTimeout = TimeSpan.FromSeconds(8);
+
+    /// <summary>瞬时重连期间 I/O 调用等待会话恢复的最长窗口。</summary>
+    private static readonly TimeSpan ReconnectWaitTimeout = TimeSpan.FromSeconds(12);
+
+    /// <summary>单播探测到的 DID 缓存有效期，避免 ProbeUnicastAsync 后紧接 ConnectAsync 重复发一遍 HTTP 探测。</summary>
+    private static readonly TimeSpan ProbeDidCacheTtl = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// 看片会话专用的客户端配置：关闭建连全量 730+ 遥控属性拉取与每 5 秒定时差量轮询，
+    /// 避免高优先级 Sync 轮询在单条 PTP 通道上与缩略图/原图传输争抢带宽。
+    /// </summary>
+    private static readonly SdiCameraClientOptions BrowseClientOptions = new()
+    {
+        SynchronizePropertiesOnConnect = false,
+        EnablePeriodicStateSync = false,
+    };
+
     /// <summary>
     /// 创建相机连接服务。
     /// </summary>
@@ -59,9 +85,6 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
     /// <param name="sshTunnelProvider">SSH 隧道实现。</param>
     /// <param name="savedCameraStore">历史相机档案存储；未注入时使用应用数据根。</param>
     /// <param name="clientFactory">可选相机客户端工厂，供离线回放与模拟相机测试注入传输。</param>
-    /// <summary>默认 SSH 建连超时：预留用户在相机屏幕上核对 SHA-256 主机密钥指纹的交互时间。</summary>
-    private static readonly TimeSpan DefaultSshConnectTimeout = TimeSpan.FromSeconds(60);
-
     public PtpCameraConnectionService(
         IPlatformNetworkContext? networkContext = null,
         ICameraCredentialStore? credentialStore = null,
@@ -72,7 +95,11 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
         _networkContext = networkContext;
         _credentialStore = credentialStore;
         _sshTunnelProvider = sshTunnelProvider ?? new SshNetTunnelProvider(
-            new SshTunnelOptions { ConnectTimeout = DefaultSshConnectTimeout },
+            new SshTunnelOptions
+            {
+                ConnectTimeout = DefaultSshConnectTimeout,
+                TcpConnectTimeout = DefaultSshTcpConnectTimeout,
+            },
             networkContext);
         _savedCameraStore = savedCameraStore ?? new SavedCameraStore();
         _clientFactory = clientFactory;
@@ -166,11 +193,18 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(host);
+        string normalizedHost = host.Trim();
         using var discoverer = new SsdpCameraDiscoverer(_networkContext);
         CameraDiscoveryResult? result = await discoverer
-            .TryProbeUnicastAsync(host, cancellationToken: cancellationToken)
+            .TryProbeUnicastAsync(normalizedHost, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
-        return result is null ? null : ToDiscoveredDevice(host, result);
+        if (result is null) return null;
+        lock (_gate)
+        {
+            _cachedProbeDid = (normalizedHost, result.Did, DateTimeOffset.UtcNow.UtcTicks);
+        }
+
+        return ToDiscoveredDevice(normalizedHost, result);
     }
 
     public async Task<IReadOnlyList<CameraDiscoveredDevice>> DiscoverAsync(
@@ -258,6 +292,8 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             _pausedForBackground = false;
             _slotDateCache.Clear();
             _slotMediaKeys.Clear();
+            _slotRegenerateTimeCache.Clear();
+            CompleteReconnectWaiterLocked(succeeded: false);
         }
 
         SetState(CameraConnectionState.Connecting);
@@ -279,10 +315,12 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             Guid initiatorGuid = await _savedCameraStore
                 .GetOrCreateInitiatorGuidAsync(connectCts.Token)
                 .ConfigureAwait(false);
+            DidDocument? knownDid = TryConsumeCachedProbeDid(host);
             var request = new SdiConnectionRequest
             {
                 Host = host,
                 SshMode = requireSsh ? SdiSshMode.Require : SdiSshMode.Auto,
+                KnownDid = knownDid,
                 InitiatorGuid = initiatorGuid,
                 FriendlyName = "Pikro",
                 RequestSshCredentialsAsync = (_, token) =>
@@ -297,7 +335,8 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             {
                 client = _clientFactory is not null
                     ? _clientFactory(request)
-                    : new SdiCameraConnector(_networkContext, _sshTunnelProvider).CreateClient(request);
+                    : new SdiCameraConnector(_networkContext, _sshTunnelProvider)
+                        .CreateClient(request, BrowseClientOptions);
 
                 AttachClient(client);
                 lock (_gate)
@@ -365,11 +404,13 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
                 _sessionGeneration++;
                 _slotDateCache.Clear();
                 _slotMediaKeys.Clear();
+                _slotRegenerateTimeCache.Clear();
                 _pendingHostKeyChallenge = null;
                 _pendingHostKey = null;
                 _pendingCredentials = null;
                 _currentConnection = info;
                 _pausedForBackground = false;
+                CompleteReconnectWaiterLocked(succeeded: true);
             }
 
             if (submittedCredentials is not null && _credentialStore is not null)
@@ -548,6 +589,8 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             _pausedForBackground = false;
             _slotDateCache.Clear();
             _slotMediaKeys.Clear();
+            _slotRegenerateTimeCache.Clear();
+            CompleteReconnectWaiterLocked(succeeded: false);
         }
 
         if (active is not null)
@@ -688,6 +731,16 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
     string IPtpSessionProvider.GetMediaKey(uint slotId, long generation)
         => GetMediaKey(slotId, generation);
 
+    void IPtpSessionProvider.RecordMediaKey(uint slotId, long generation, string mediaKey)
+    {
+        if (string.IsNullOrWhiteSpace(mediaKey)) return;
+        lock (_gate)
+        {
+            if (_disposed || generation != _sessionGeneration) return;
+            _slotMediaKeys[slotId] = (generation, mediaKey);
+        }
+    }
+
     Task<bool> IPtpContentAccessProvider.TryReconnectAsync(CancellationToken cancellationToken)
         => TryReconnectAsync(cancellationToken);
 
@@ -698,33 +751,57 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
     {
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed, this);
-        SdiCameraClient client;
-        SavedCameraProfile profile;
-        long generation;
-        lock (_gate)
+
+        for (int attempt = 0; attempt < 2; attempt++)
         {
-            if (_disposed) throw new ObjectDisposedException(nameof(PtpCameraConnectionService));
-            if (_state != CameraConnectionState.Connected
-                || _activeClient is null
-                || _activeClient.Contents is null
-                || _activeProfile is null)
+            Task<bool>? reconnectTask = null;
+            lock (_gate)
+            {
+                if (_disposed) throw new ObjectDisposedException(nameof(PtpCameraConnectionService));
+                if (_pausedForBackground || !ApplicationActivityGate.IsActive)
+                    throw DisconnectedException();
+
+                if (_state == CameraConnectionState.Connected
+                    && _activeClient is not null
+                    && _activeClient.Contents is not null
+                    && _activeProfile is not null)
+                {
+                    return new PtpActiveSession(
+                        _activeClient,
+                        _sessionGeneration,
+                        PtpCameraIdentity.DeviceKey(_activeProfile.SerialNumber, _activeProfile.ProfileId),
+                        _activeProfile.ProfileId);
+                }
+
+                if (attempt == 0 && _state == CameraConnectionState.Reconnecting)
+                {
+                    _reconnectWaiter ??= new TaskCompletionSource<bool>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    reconnectTask = _reconnectWaiter.Task;
+                }
+                else
+                {
+                    throw DisconnectedException();
+                }
+            }
+
+            // 瞬时重连期间等待恢复窗口，避免短暂 Wi-Fi 抖动立刻把在途请求打成硬断线。
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            waitCts.CancelAfter(ReconnectWaitTimeout);
+            bool recovered;
+            try
+            {
+                recovered = await reconnectTask.WaitAsync(waitCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
                 throw DisconnectedException();
             }
 
-            if (_pausedForBackground || !ApplicationActivityGate.IsActive)
-                throw DisconnectedException();
-            client = _activeClient;
-            profile = _activeProfile;
-            generation = _sessionGeneration;
+            if (!recovered) throw DisconnectedException();
         }
 
-        await Task.Yield();
-        return new PtpActiveSession(
-            client,
-            generation,
-            PtpCameraIdentity.DeviceKey(profile.SerialNumber, profile.ProfileId),
-            profile.ProfileId);
+        throw DisconnectedException();
     }
 
     private async Task<PtpContentSession> RequireContentSessionAsync(
@@ -742,7 +819,65 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
         {
         }
 
+        if (regenerateTime is null && slotId is 1 or 2)
+        {
+            bool cached;
+            lock (_gate)
+            {
+                cached = _slotRegenerateTimeCache.TryGetValue((active.Generation, slotId), out regenerateTime);
+            }
+
+            if (!cached)
+            {
+                ushort propCode = slotId == 1
+                    ? (ushort)SdiPropertyCode.ContentInfoListRegenerateTimeSlot1
+                    : (ushort)SdiPropertyCode.ContentInfoListRegenerateTimeSlot2;
+                try
+                {
+                    var prop = await active.Client
+                        .GetExtDevicePropAsync(propCode, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (prop.CurrentValue.TryGetUnsigned(out ulong value))
+                        regenerateTime = value;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    // 部分机型不支持该属性，缓存 null 避免每次下载重复探测。
+                    regenerateTime = null;
+                }
+
+                lock (_gate)
+                {
+                    if (_sessionGeneration == active.Generation)
+                        _slotRegenerateTimeCache[(active.Generation, slotId)] = regenerateTime;
+                }
+            }
+        }
+
         return new PtpContentSession(contents, regenerateTime);
+    }
+
+    private DidDocument? TryConsumeCachedProbeDid(string host)
+    {
+        lock (_gate)
+        {
+            if (_cachedProbeDid is not { } cached) return null;
+            _cachedProbeDid = null;
+            if (!string.Equals(cached.Host, host, StringComparison.OrdinalIgnoreCase)) return null;
+            long ageTicks = DateTimeOffset.UtcNow.UtcTicks - cached.TimestampUtcTicks;
+            return ageTicks >= 0 && ageTicks <= ProbeDidCacheTtl.Ticks ? cached.Did : null;
+        }
+    }
+
+    private void CompleteReconnectWaiterLocked(bool succeeded)
+    {
+        TaskCompletionSource<bool>? waiter = _reconnectWaiter;
+        _reconnectWaiter = null;
+        waiter?.TrySetResult(succeeded);
     }
 
     private string GetMediaKey(uint slotId, long generation)
@@ -997,6 +1132,12 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
         switch (args.Current)
         {
             case SdiConnectionState.Reconnecting:
+                lock (_gate)
+                {
+                    _reconnectWaiter ??= new TaskCompletionSource<bool>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+
                 SetState(CameraConnectionState.Reconnecting, args.Error);
                 break;
 
@@ -1007,7 +1148,9 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
                     _sessionGeneration++;
                     _slotDateCache.Clear();
                     _slotMediaKeys.Clear();
+                    _slotRegenerateTimeCache.Clear();
                     _pausedForBackground = false;
+                    CompleteReconnectWaiterLocked(succeeded: true);
                 }
 
                 SetState(CameraConnectionState.Connected);
@@ -1037,6 +1180,8 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             _pausedForBackground = false;
             _slotDateCache.Clear();
             _slotMediaKeys.Clear();
+            _slotRegenerateTimeCache.Clear();
+            CompleteReconnectWaiterLocked(succeeded: false);
         }
 
         DetachClient(client);
@@ -1051,6 +1196,7 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
         {
             _slotDateCache.Remove(args.Slot);
             _slotMediaKeys.Remove(args.Slot);
+            _slotRegenerateTimeCache.Remove((_sessionGeneration, args.Slot));
         }
     }
 
@@ -1061,6 +1207,7 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             if (_disposed || !ReferenceEquals(_activeClient, sender)) return;
             _slotDateCache.Clear();
             _slotMediaKeys.Clear();
+            _slotRegenerateTimeCache.Clear();
         }
 
         RaiseSessionTerminated();
@@ -1102,6 +1249,7 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
     private async Task PauseForBackgroundAsync()
     {
         SdiCameraClient? active;
+        SdiCameraClient? connecting;
         PendingWaiter<CameraSshCredentials>? pendingCredentials;
         PendingWaiter<bool>? pendingHostKey;
         CancellationTokenSource? cts;
@@ -1132,11 +1280,14 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             _usedSavedCredentials = false;
             _ignoreSavedCredentialsForCurrentAttempt = false;
             active = _activeClient;
+            connecting = _connectingClient;
             _activeClient = null;
             _connectingClient = null;
             _currentConnection = null;
             _slotDateCache.Clear();
             _slotMediaKeys.Clear();
+            _slotRegenerateTimeCache.Clear();
+            CompleteReconnectWaiterLocked(succeeded: false);
         }
 
         if (cts is not null)
@@ -1146,6 +1297,12 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
 
         pendingCredentials?.Completion.TrySetCanceled();
         pendingHostKey?.Completion.TrySetCanceled();
+
+        if (connecting is not null && !ReferenceEquals(connecting, active))
+        {
+            DetachClient(connecting);
+            await DisposeClientQuietlyAsync(connecting).ConfigureAwait(false);
+        }
 
         if (active is not null)
         {
@@ -1367,6 +1524,10 @@ public sealed class PtpCameraConnectionService : ICameraConnectionManager, IDisp
             _connectingClient = null;
             _currentConnection = null;
             _activeProfile = null;
+            _slotDateCache.Clear();
+            _slotMediaKeys.Clear();
+            _slotRegenerateTimeCache.Clear();
+            CompleteReconnectWaiterLocked(succeeded: false);
             SessionTerminatedHandlers = null;
         }
 

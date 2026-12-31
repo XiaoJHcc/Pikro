@@ -32,6 +32,7 @@
 | [PhotoLoadSession.Enhancement.cs](PhotoLoadSession.Enhancement.cs) | 增强预览：开关与状态机、双槽弱引用增强缓存、待提交切换与后台增强。 |
 | [IDisplayLoadSignal.cs](IDisplayLoadSignal.cs) | 上屏完成信号：代理/编码/同步缓存命中快照、订阅句柄与完成阶段。 |
 | [ThumbnailService.cs](ThumbnailService.cs) | 缩略图来源枚举与按短边选源：HEIF 回退按容器/EXIF 比例换算长边，方向对齐 + letterbox，出口统一 sRGB8。 |
+| [RemoteCompressedPreviewDecoder.cs](RemoteCompressedPreviewDecoder.cs) | 远端协议压缩预览统一内存解码器：自动识别 JPEG / ISOBMFF(HEIF) 双格式，供缩略图、无线代理档与主图顶替预览共用。 |
 | [PhotoShareJpegExporter.cs](PhotoShareJpegExporter.cs) | 分享导出：全分辨率解码 → 归正方向 sRGB8 → 高质量临时 JPEG，或隔离目录流式复制。 |
 
 ## 4. 本模块硬约束与延伸文档
