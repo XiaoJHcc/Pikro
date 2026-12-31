@@ -139,6 +139,7 @@ DIRECTML_NATIVE = "DirectML.dll"
 PVHEVC = "pvhevc.dll"
 PVHEVC_LICENSE = "pvhevc-FFmpeg-LICENSE.txt"
 PVHEVC_NOTE = "pvhevc.txt"
+PVRAWDEVELOP = "pvrawdevelop.dll"
 APP_PRI_FALLBACK = "resources.pri"
 CRT_FILES = ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 HEIF_NATIVE = "libheif.dll"
@@ -1421,7 +1422,7 @@ def categorize_name(name: str, head: dict) -> str:
         return "directml"
     if lowered == MATHNET_MANAGED.lower():
         return "mathnet-managed"
-    if lowered == PVHEVC:
+    if lowered == PVHEVC or lowered == PVRAWDEVELOP:
         return "hevc-native"
     if lowered in CRT_FILES or lowered.startswith(("msvcp140", "vcruntime140", "concrt140")):
         return "crt"
@@ -1635,6 +1636,22 @@ def check_shared_requirements(entries: list[BundleEntry], expectations: dict,
         findings.append(
             f"{PVHEVC} 应恰好一份，实际 {len(hevc)} 份："
             + "、".join(entry.path for entry in hevc))
+
+    pvraw = by_name.get(PVRAWDEVELOP.lower(), [])
+    pvraw_rooted = [entry for entry in pvraw if entry.path.lower() == PVRAWDEVELOP]
+    pvraw_nested = [entry for entry in pvraw if "/" in entry.path]
+    if not pvraw_rooted:
+        findings.append(
+            f"缺少根目录 {PVRAWDEVELOP}（RAW 稀疏预览与单帧兜底原生库；请先用 Rust 1.98+ 执行 "
+            "cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml）")
+    if pvraw_nested:
+        listed = "、".join(entry.path for entry in pvraw_nested)
+        findings.append(
+            f"{PVRAWDEVELOP} 只应有一份且位于根目录，实际另有嵌套副本：{listed}")
+    if len(pvraw) > 1:
+        findings.append(
+            f"{PVRAWDEVELOP} 应恰好一份，实际 {len(pvraw)} 份："
+            + "、".join(entry.path for entry in pvraw))
 
     if not any(entry.path.lower() == APP_PRI_FALLBACK for entry in entries):
         findings.append(f"缺少根目录 {APP_PRI_FALLBACK}（EXE 改名后的资源回退名）")
@@ -3242,6 +3259,7 @@ def standard_files(assembly_name: str, assembly: bytes) -> list[dict]:
         {"path": f"{assembly_name}.runtimeconfig.json", "type": 4,
          "data": runtimeconfig_bytes(), "compress": True},
         {"path": "pvhevc.dll", "type": 2, "data": _NATIVE_STUB, "compress": True},
+        {"path": "pvrawdevelop.dll", "type": 2, "data": _NATIVE_STUB, "compress": True},
         {"path": "pvhevc.txt", "type": 0, "data": b"pvhevc build note", "compress": True},
         {"path": "pvhevc-FFmpeg-LICENSE.txt", "type": 0,
          "data": b"FFmpeg LGPL license", "compress": True},
@@ -3348,6 +3366,7 @@ def msix_payload(assembly_name: str, assembly: bytes, edition: str, *,
         f"{assembly_name}.deps.json": deps_bytes(assembly_name),
         f"{assembly_name}.runtimeconfig.json": runtimeconfig_bytes(),
         "pvhevc.dll": _NATIVE_STUB,
+        "pvrawdevelop.dll": _NATIVE_STUB,
         "pvhevc.txt": b"pvhevc build note",
         "pvhevc-FFmpeg-LICENSE.txt": b"FFmpeg LGPL license",
         "resources.pri": b"PRI\0fallback",
@@ -3796,6 +3815,14 @@ def self_test() -> int:
             "pvhevc 嵌套副本失败", package("nested-hevc", "standard",
                                      files=nested_hevc_files)[0],
             expect("standard"), False, "嵌套副本"))
+
+        no_pvraw_files = [item for item in standard_files(standard_name, build_managed_assembly(
+            standard_name, f"{version}.0",
+            {"PhotoViewerEdition": "standard", "AppBuildNumber": build}, []))
+            if item["path"] != "pvrawdevelop.dll"]
+        cases.append((
+            "缺少 pvrawdevelop.dll 失败", package("no-pvraw", "standard", files=no_pvraw_files)[0],
+            expect("standard"), False, "pvrawdevelop.dll"))
 
         no_pri_files = [item for item in standard_files(standard_name, build_managed_assembly(
             standard_name, f"{version}.0",

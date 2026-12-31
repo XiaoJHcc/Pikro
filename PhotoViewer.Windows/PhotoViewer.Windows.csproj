@@ -132,6 +132,20 @@
                Text="AI 版发布必须包含固定 DINOv3 模型，参见 DEV.md。" />
     </Target>
 
+    <!--
+      RAW 稀疏预览与单帧兜底原生库存在性检查：
+      Debug 缺库发可见构建告警（附精确 cargo 命令），Release 缺库默认硬失败（除非显式 -p:AllowMissingPvRawDevelop=true）。
+    -->
+    <Target Name="CheckPvRawDevelopPresent" BeforeTargets="PrepareForBuild;ComputeFilesToPublish"
+            Condition="'$(DesignTimeBuild)' != 'true' And !Exists('NativeLibs\win-x64\pvrawdevelop.dll') And !Exists('..\PhotoViewer.RawDevelop.Native\pvrawdevelop\target\release\pvrawdevelop.dll')">
+        <Error Condition="'$(Configuration)' == 'Release' And '$(AllowMissingPvRawDevelop)' != 'true'"
+               Code="PVRAW002"
+               Text="Release 构建缺少 pvrawdevelop.dll（未在 NativeLibs\win-x64\ 或 PhotoViewer.RawDevelop.Native\pvrawdevelop\target\release\ 找到）。请先使用 Rust 1.98+ 执行：cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml（仅临时跳过可传 -p:AllowMissingPvRawDevelop=true）。" />
+        <Warning Condition="'$(Configuration)' != 'Release' Or '$(AllowMissingPvRawDevelop)' == 'true'"
+                 Code="PVRAW001"
+                 Text="未找到 pvrawdevelop.dll，稀疏 RAW 预览与非原生单帧兜底将处于不可用状态。请先使用 Rust 1.98+ 执行：cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml" />
+    </Target>
+
     <ItemGroup>
         <Content Remove="NativeLibs\**" />
         <None Remove="NativeLibs\**" />

@@ -73,6 +73,7 @@ Windows 头工程属 **B4 层**原生壳，用 WinUI 3、D3D11 与 DXGI 构建�
 - 分析栏实现 `ViewModels/Analysis` 的 `IAnalysisHost` 并消费共享 `AnalysisPresenter`，诊断页分别用 DINO/CV 诊断呈现器。
 - HEIF 色彩、位深与方向口径归 `PhotoViewer.Heif`；Windows 头只注入原生库与并发参数。
 - 构建、restore 与运行显式传 `PhotoViewerEdition=standard|ai`，RID 固定 `win-x64`，两版身份与私有状态隔离。
+- RAW 稀疏预览与非原生单帧兜底依赖 `pvrawdevelop.dll`（不入库，由 Rust 1.98+ 执行 `cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml` 生成）；Debug 缺库报 `PVRAW001` 警告并允许运行期优雅降级，Release 构建与包扫描默认硬要求存在。
 - 设置用 `NativeSettingsSession` 工作副本一次提交；`FileSettingsStore` 原子替换，`SettingsRepository` 是唯一写者。
 
 ## 延伸文档

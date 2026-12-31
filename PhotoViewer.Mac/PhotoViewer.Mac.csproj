@@ -147,7 +147,7 @@
     <!--
       RAW 稀疏预览与单帧兜底原生库：
       已编译的 libpvrawdevelop.dylib 落入 .app/Contents/Frameworks/，由 _FixDylibCodeSigning 统一签名；
-      未编译时跳过复制，运行时按 DEC-01/07 优雅降级至原生解码与回落预览。
+      Debug 缺库发可见构建告警提示构建命令，Release 缺库默认硬失败（除非显式 -p:AllowMissingPvRawDevelop=true）。
     -->
     <Target Name="_BundlePvRawDevelopDylib"
             BeforeTargets="_CodesignAppBundle"
@@ -157,6 +157,12 @@
             <_PvRawDevelopDestDir>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(AppBundleDir)', 'Contents', 'Frameworks'))</_PvRawDevelopDestDir>
             <_PvRawDevelopDest>$(_PvRawDevelopDestDir)/libpvrawdevelop.dylib</_PvRawDevelopDest>
         </PropertyGroup>
+        <Error Condition="!Exists('$(_PvRawDevelopSource)') And '$(Configuration)' == 'Release' And '$(AllowMissingPvRawDevelop)' != 'true'"
+               Code="PVRAW002"
+               Text="Release 构建缺少 $(_PvRawDevelopSource)。请先使用 Rust 1.98+ 执行：cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml（仅临时跳过可传 -p:AllowMissingPvRawDevelop=true）。" />
+        <Warning Condition="!Exists('$(_PvRawDevelopSource)') And ('$(Configuration)' != 'Release' Or '$(AllowMissingPvRawDevelop)' == 'true')"
+                 Code="PVRAW001"
+                 Text="未找到 $(_PvRawDevelopSource)，稀疏 RAW 预览与非原生单帧兜底将处于不可用状态。请先使用 Rust 1.98+ 执行：cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml" />
         <MakeDir Condition="Exists('$(_PvRawDevelopSource)')" Directories="$(_PvRawDevelopDestDir)" />
         <Copy Condition="Exists('$(_PvRawDevelopSource)')"
               SourceFiles="$(_PvRawDevelopSource)"
@@ -164,8 +170,6 @@
               SkipUnchangedFiles="true" />
         <Message Condition="Exists('$(_PvRawDevelopSource)')" Importance="high"
                  Text="[pvrawdevelop] 打包原生库 → Contents/Frameworks/libpvrawdevelop.dylib" />
-        <Message Condition="!Exists('$(_PvRawDevelopSource)')" Importance="normal"
-                 Text="[pvrawdevelop] 未发现 $(_PvRawDevelopSource)，跳过打包（运行时优雅降级）" />
     </Target>
 
     <!--

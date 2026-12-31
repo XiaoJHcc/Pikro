@@ -151,11 +151,14 @@ fi
 if [[ "${STAPLE_ONLY}" -eq 0 ]]; then
     python3 "${REPO_ROOT}/Tools/generate-app-icons.py"
     PVRAW_MANIFEST="${REPO_ROOT}/PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml"
+    PVRAW_DYLIB="${REPO_ROOT}/PhotoViewer.RawDevelop.Native/pvrawdevelop/target/release/libpvrawdevelop.dylib"
     if [[ -f "${PVRAW_MANIFEST}" ]] && command -v cargo >/dev/null 2>&1; then
         echo "=== 构建 pvrawdevelop 原生库（Release） ==="
         cargo build --release --manifest-path "${PVRAW_MANIFEST}"
-    elif [[ ! -f "${REPO_ROOT}/PhotoViewer.RawDevelop.Native/pvrawdevelop/target/release/libpvrawdevelop.dylib" ]]; then
-        echo "[提示] 未检测到 cargo 或预构建 libpvrawdevelop.dylib，发布包将按契约在运行时优雅降级。"
+    elif [[ ! -f "${PVRAW_DYLIB}" ]]; then
+        echo "缺少 pvrawdevelop 原生库且未检测到 cargo：${PVRAW_DYLIB}" >&2
+        echo "请先安装 Rust 1.98+ 并执行：cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml" >&2
+        exit 1
     fi
 fi
 

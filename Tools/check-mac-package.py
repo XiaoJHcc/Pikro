@@ -55,6 +55,8 @@ DEFAULT_EXECUTABLE = "PhotoViewer.Mac"
 AI_MANAGED_REQUIRED = ("Microsoft.ML.OnnxRuntime.dll", "MathNet.Numerics.dll")
 STANDARD_MANAGED_FORBIDDEN = ("Microsoft.ML.OnnxRuntime.dll", "MathNet.Numerics.dll")
 DINO_LICENSE_NAME = "DINOv3-LICENSE.md"
+PVRAWDEVELOP_DYLIB = "libpvrawdevelop.dylib"
+PVRAWDEVELOP_RELPATH = f"Contents/Frameworks/{PVRAWDEVELOP_DYLIB}"
 
 IDENTITY_KEYS = (
     ("CFBundleName", "产品名"),
@@ -365,6 +367,23 @@ def check_identity(app: Path, expectations: dict, errors: list[str]) -> dict:
     return identity
 
 
+def check_common(records: list[dict], errors: list[str]) -> None:
+    pvraw = [record for record in records if record["name"] == PVRAWDEVELOP_DYLIB]
+    located = [record for record in pvraw if record["path"] == PVRAWDEVELOP_RELPATH]
+    if not located:
+        errors.append(
+            f"缺少 RAW 兜底原生库 {PVRAWDEVELOP_RELPATH}"
+            "（请先用 Rust 1.98+ 执行 cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml）"
+        )
+    elif len(pvraw) > 1:
+        listed = "、".join(record["path"] for record in pvraw)
+        errors.append(f"{PVRAWDEVELOP_DYLIB} 应恰好一份且位于 {PVRAWDEVELOP_RELPATH}，实际 {len(pvraw)} 份：{listed}")
+    elif not is_arm64_macho_dylib(located[0]["architectures"]):
+        errors.append(
+            f"{PVRAWDEVELOP_RELPATH} 不是 arm64 Mach-O 动态库（{located[0]['architectures']}）"
+        )
+
+
 def check_standard(records: list[dict], errors: list[str]) -> None:
     for record in records:
         lower = record["name"].lower()
@@ -457,6 +476,7 @@ def scan(app: Path, expectations: dict) -> dict:
     else:
         records = collect(app, errors)
         identity = check_identity(app, expectations, errors)
+        check_common(records, errors)
         if expectations["edition"] == "standard":
             check_standard(records, errors)
         else:
@@ -538,9 +558,14 @@ def _write_executable(path: Path, cputype: int = CPU_TYPE_ARM64) -> None:
     path.write_bytes(struct.pack("<IIIIIIII", MH_MAGIC_64, cputype, 0, MH_EXECUTE, 0, 0, 0, 0))
 
 
+def _write_dylib(path: Path, cputype: int = CPU_TYPE_ARM64) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(struct.pack("<IIIIIIII", MH_MAGIC_64, cputype, 0, MH_DYLIB, 0, 0, 0, 0))
+
+
 def _make_app(root: Path, product: str, version: str, build: str, *, extra_files: dict | None = None,
               bundle_name: str | None = None, executable: str = DEFAULT_EXECUTABLE,
-              bundle_id: str | None = None) -> Path:
+              bundle_id: str | None = None, include_pvrawdevelop: bool = True) -> Path:
     app = root / f"{product}.app"
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True, exist_ok=True)
@@ -556,6 +581,8 @@ def _make_app(root: Path, product: str, version: str, build: str, *, extra_files
     }
     (contents / "Info.plist").write_bytes(plistlib.dumps(plist))
     _write_executable(contents / "MacOS" / executable)
+    if include_pvrawdevelop:
+        _write_dylib(contents / "Frameworks" / PVRAWDEVELOP_DYLIB)
     for rel, data in (extra_files or {}).items():
         target = contents / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -638,6 +665,15 @@ def self_test() -> int:
         _write_executable(app / "Contents" / "MacOS" / DEFAULT_EXECUTABLE, cputype=CPU_TYPE_X86_64)
         cases.append(("主程序非 arm64 失败", {"app": app, "expectations": expectations("standard")}, False,
                       "主程序不是 arm64 可执行 Mach-O"))
+
+        app = _make_app(root / "missing-pvrawdevelop", "Pikro", version, build, include_pvrawdevelop=False)
+        cases.append(("缺少 libpvrawdevelop.dylib 失败", {"app": app, "expectations": expectations("standard")}, False,
+                      PVRAWDEVELOP_RELPATH))
+
+        app = _make_app(root / "wrong-arch-pvrawdevelop", "Pikro", version, build, include_pvrawdevelop=False)
+        _write_dylib(app / PVRAWDEVELOP_RELPATH, cputype=CPU_TYPE_X86_64)
+        cases.append(("libpvrawdevelop.dylib 非 arm64 失败", {"app": app, "expectations": expectations("standard")}, False,
+                      "不是 arm64 Mach-O 动态库"))
 
         for label, kwargs, expect_pass, needle in cases:
             report = scan(kwargs["app"], kwargs["expectations"])

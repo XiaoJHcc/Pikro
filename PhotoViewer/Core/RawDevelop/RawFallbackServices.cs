@@ -56,9 +56,11 @@ public static class RawFallbackServices
             if (libraryPath is null)
             {
                 Log.LogWarning(
-                    "未找到 RAW 开发原生库 {LibraryName}（已探测 {Count} 个候选路径），稀疏预览与单帧 RAW 兜底保持不可用。",
+                    "未找到 RAW 开发原生库 {LibraryName}（已探测 {Count} 个候选路径：{Searched}），稀疏预览与单帧 RAW 兜底保持不可用。" +
+                    "请先使用 Rust 1.98+ 构建：cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml（或通过环境变量 PV_RAWDEVELOP_LIB 指定路径）。",
                     PvNative.LibraryName,
-                    searched.Count);
+                    searched.Count,
+                    string.Join("; ", searched));
                 Initialize(new RawDevelopNativeSparsePreviewProvider(), new RawDevelopNativeFallbackDecoder());
                 return false;
             }

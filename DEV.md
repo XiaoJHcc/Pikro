@@ -5,6 +5,7 @@
 ## 环境准备
 
 - 安装满足仓库 `global.json` 的 **.NET SDK**，以及 VS Code 的 **C# Dev Kit**、**C#** 扩展。
+- **桌面端 RAW 原生库（`pvrawdevelop`）**：Windows 与 macOS 的 RAW 稀疏预览与非原生单帧兜底依赖 Rust 原生库 `PhotoViewer.RawDevelop.Native/pvrawdevelop`（需 **Rust 1.98+**，不随仓入库）。首次构建桌面端或拉取原生改动后，在仓库根执行 `cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml`，随后 `dotnet build` / 发布脚本会自动将产物（`pvrawdevelop.dll` / `libpvrawdevelop.dylib`）打入应用目录或 `.app/Contents/Frameworks/`。Debug 缺库时 MSBuild 报 `PVRAW001` 警告并在运行期优雅降级，Release 与发布包扫描默认硬要求存在（缺库报 `PVRAW002` / 扫描失败）。
 - **Windows**：发布需安装 Visual Studio / Build Tools 的 Release x64 C++ Redistributable 组件，供脚本取得官方 CRT；不从 Windows 系统目录复制 DLL。
 - **macOS / iOS**：安装 Xcode，执行 `sudo dotnet workload install macos ios`。Xcode 与 workload 版本须匹配；临时关闭版本校验的配置在升级工具链时应复核。
 - **Android**：安装 `dotnet workload install android`、JDK 17+ 和 Android SDK。macOS 默认 SDK/ADB 路径为 `~/Library/Android/sdk`；Apple Silicon 模拟器使用 `arm64-v8a` 镜像。
@@ -26,7 +27,7 @@
 | **Check Windows Native (Standard / AI)** | 构建并运行对应版本的隔离冒烟，结束后自动关闭；失败退出码为 1。 |
 | **Check Windows Color (Standard / AI)** | 构建并运行对应版本的隔离色彩专项（真实 JPEG/HEIF/RAW、显示器 ICC、GPU 输出切换），报告 `color-checks.json`；不改系统显示配置，真屏/跨屏结论另验。 |
 
-两个产品各自使用 `PhotoViewer.Windows/bin/<standard|ai>/` 与 `obj/<standard|ai>/`，共享工程 `PhotoViewer/` 同样按版本隔离。命令行构建、restore、运行与发布都必须显式传 `-p:PhotoViewerEdition=standard|ai`，缺失或非法值直接报错；直接构建或还原 `PhotoViewer.sln` 同样须显式传入该参数。Tasks 已带参数。两版只支持 `win-x64`，应用 ID 分别为 `cc.xiaojh.pikro` / `cc.xiaojh.pikro.ai`，单实例键、激活目标和私有状态各自独立；设置、视图状态、三库、日志与缓存各自落在 `%LOCALAPPDATA%\Pikro` / `%LOCALAPPDATA%\Pikro AI`。显示名分别为 `Pikro` / `Pikro AI`（空格；分发包文件名仍用 `Pikro-AI`）。
+两个产品各自使用 `PhotoViewer.Windows/bin/<standard|ai>/` 与 `obj/<standard|ai>/`，共享工程 `PhotoViewer/` 同样按版本隔离。命令行构建、restore、运行与发布都必须显式传 `-p:PhotoViewerEdition=standard|ai`，缺失或非法值直接报错；直接构建或还原 `PhotoViewer.sln` 同样须显式传入该参数。Tasks 已带参数。两版只支持 `win-x64`，应用 ID 分别为 `cc.xiaojh.pikro` / `cc.xiaojh.pikro.ai`，单实例键、激活目标和私有状态各自独立；设置、视图状态、三库、日志与缓存各自落在 `%LOCALAPPDATA%\Pikro` / `%LOCALAPPDATA%\Pikro AI`。显示名分别为 `Pikro` / `Pikro AI`（空格；分发包文件名仍用 `Pikro-AI`）。若本地尚未构建 `pvrawdevelop.dll`，Debug 编译会提示 `PVRAW001` 警告，先用 Rust 1.98+ 执行 `cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml` 即可启用 RAW 稀疏预览与非原生兜底（发布脚本与包扫描硬要求存在）。
 
 从仓库根直接打开图片或文件夹：
 
@@ -120,7 +121,7 @@ Release 包非 debuggable：模拟器 `adb root` 后从 `/data/data/<实际Appli
 | **Debug Mac AI** | 构建、签名并启动 `Pikro AI.app`，内置 DINO 模型与 ONNX Runtime。 |
 | **Run Mac AI** | 启动已有 AI 版构建，不重新编译。 |
 
-两个产品各自使用 `PhotoViewer.Mac/bin/<standard|ai>/` 与 `obj/<standard|ai>/`，共享工程 `PhotoViewer/` 同样按版本隔离 `bin/obj`，两版不复用还原资产与中间文件。命令行构建、运行与发布都必须显式传 `-p:PhotoViewerEdition=standard|ai`，缺失时构建直接报错，不走默认目录；上面的 Tasks 已带该参数。Bundle ID 分别为 `cc.xiaojh.pikro` / `cc.xiaojh.pikro.ai`，不使用 `.Mac` 后缀。两版三库、日志与缓存各自落在 `~/Library/Application Support/Pikro` / `~/Library/Application Support/Pikro AI`，设置与视图状态走各自 Bundle ID 的偏好域。构建只改写 `obj/<edition>/…/Info.plist` 副本，仓库内的 `PhotoViewer.Mac/Info.plist` 保持原样。
+两个产品各自使用 `PhotoViewer.Mac/bin/<standard|ai>/` 与 `obj/<standard|ai>/`，共享工程 `PhotoViewer/` 同样按版本隔离 `bin/obj`，两版不复用还原资产与中间文件。命令行构建、运行与发布都必须显式传 `-p:PhotoViewerEdition=standard|ai`，缺失时构建直接报错，不走默认目录；上面的 Tasks 已带该参数。Bundle ID 分别为 `cc.xiaojh.pikro` / `cc.xiaojh.pikro.ai`，不使用 `.Mac` 后缀。两版三库、日志与缓存各自落在 `~/Library/Application Support/Pikro` / `~/Library/Application Support/Pikro AI`，设置与视图状态走各自 Bundle ID 的偏好域。构建只改写 `obj/<edition>/…/Info.plist` 副本，仓库内的 `PhotoViewer.Mac/Info.plist` 保持原样。若本地尚未构建 `libpvrawdevelop.dylib`，Debug 编译会提示 `PVRAW001` 警告，先用 Rust 1.98+ 执行 `cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml` 即可打入 `.app/Contents/Frameworks/`（发布脚本与包扫描硬要求存在）。
 
 原生验收统一用 `--pv-native-smoke` 加一个套件参数，多数套件需要当前照片，启动时一并给照片或目录路径；从仓库根直接启动包内可执行文件，报告固定落 `artifacts/acceptance/native-p2-acceptance/`：
 

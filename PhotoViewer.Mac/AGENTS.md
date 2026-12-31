@@ -72,6 +72,7 @@ macOS 头工程属 **B4 层** AppKit + Metal 原生壳，双版本 `PhotoViewerE
 - `MacInput.FromEvent` 按 `NSEventType` 只读取该事件类型的合法字段，读取无关字段会抛 `NSInternalInconsistencyException`。
 - 相对路径按启动 PWD 解析；验收与临时输出绝不写入 `.app` 包内。
 - 双版在 `bin/<standard|ai>/` 与 `obj/<standard|ai>/` 隔离，Bundle ID 为 `cc.xiaojh.pikro` / `.ai`；构建只改写 `obj/<edition>/` 下的 `Info.plist` 副本（完整发包与公证见 [DEV.md#macos](../DEV.md#macos)）。
+- RAW 稀疏预览与非原生单帧兜底依赖 `libpvrawdevelop.dylib`（不入库，由 Rust 1.98+ 执行 `cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml` 生成并随构建落入 `.app/Contents/Frameworks/`）；Debug 缺库报 `PVRAW001` 警告并允许运行期优雅降级，Release 构建与包扫描默认硬要求存在。
 - 设置窗口全进程复用同一 SwiftUI 实例，评分来源浮窗在每个主窗口复用唯一的 `NSPopover`/controller/content；关闭只收起，实例保留到窗口终结。
 
 ## 运行、验收与发布

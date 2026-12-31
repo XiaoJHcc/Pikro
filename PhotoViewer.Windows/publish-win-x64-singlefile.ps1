@@ -237,7 +237,7 @@ if (-not (Test-Path -LiteralPath $pvRawStaged -PathType Leaf) -and (Test-Path -L
             throw "pvrawdevelop 原生库构建失败，退出码：$LASTEXITCODE"
         }
     } elseif (-not (Test-Path -LiteralPath $pvRawBuilt -PathType Leaf)) {
-        Write-Warning '[发布] 未检测到 cargo 或预构建 pvrawdevelop.dll，发布包将按契约在运行时优雅降级。'
+        throw "缺少 pvrawdevelop.dll 且未检测到 cargo（预期 $pvRawBuilt）。请先安装 Rust 1.98+ 并执行：cargo build --release --manifest-path PhotoViewer.RawDevelop.Native/pvrawdevelop/Cargo.toml"
     }
 }
 $scanner = Join-Path $repoRoot 'Tools\check-windows-package.py'
