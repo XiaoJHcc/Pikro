@@ -130,12 +130,37 @@ internal static class WindowsToolsAcceptance
             Require(firstRowTops.Max() - firstRowTops.Min() <= 1, "DINO 第一排瓦片未顶部对齐");
             Require(secondRowTops.Max() - secondRowTops.Min() <= 1, "DINO 第二排瓦片未顶部对齐");
 
-            main.Tools.DinoPresenter.OnTileClicked(0.25, 0.25);
-            await WaitAsync(() => main.Tools.DinoPresenter.RefGridX == 8 && main.Tools.DinoPresenter.RefGridY == 8,
+            var diagnostic = main.Tools.DinoPresenter;
+            int expectedX = diagnostic.PatchGridWidth / 4;
+            int expectedY = diagnostic.PatchGridHeight / 4;
+            diagnostic.OnTileClicked(0.25, 0.25);
+            await WaitAsync(() => diagnostic.RefGridX == expectedX && diagnostic.RefGridY == expectedY,
                 "DINO 瓦片点击重算 cosine 参考点");
-            await WaitAsync(() => dinoTiles[2].CaptionText == Strings.Tools.DiagTileCosine(8, 8),
+            await WaitAsync(() => dinoTiles[2].CaptionText == Strings.Tools.DiagTileCosine(expectedX, expectedY),
                 "DINO cosine 瓦片底部说明未随参考点更新");
-            checks.Add($"PASS DINO diagnostics: 5 tiles ({maxSide:0}px wide, 3+2 top-aligned, captions only), status = {window.DiagnosticPage.StatusText}, click sets reference patch 8,8");
+            checks.Add($"PASS DINO diagnostics: 5 tiles ({maxSide:0}px wide, 3+2 top-aligned, captions only), status = {window.DiagnosticPage.StatusText}, click sets reference patch {expectedX},{expectedY}");
+
+            // 同一张隔离素材先验证工具诊断只读，再经产品索引写入、读取和重判。
+            var file = main.CurrentFile ?? throw new InvalidOperationException("工具素材未打开");
+            var fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(file, CancellationToken.None)
+                ?? throw new InvalidOperationException("工具素材没有指纹");
+            var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
+            string engineId = analyzer.Descriptor.EngineId;
+            Require(await PhotoDatabase.ReadBlurAsync(fingerprint, engineId) == null, "工具诊断意外写入模糊缓存");
+            var indexer = new FolderFeatureIndexer();
+            await indexer.RunAsync([file]);
+            Require(indexer.LastError == null, $"工具素材索引失败: {indexer.LastError}");
+            var record = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId)
+                ?? throw new InvalidOperationException("没有活跃引擎的模糊记录");
+            var blur = BlurAnalysisResult.Decode(record.Blob)
+                ?? throw new InvalidOperationException("模糊分析载荷无法解码");
+            Require(record is { ImageWidth: 400, ImageHeight: 300 }
+                && blur.PatchSize == analyzer.SamplerOptions.PatchSize, "模糊分析的尺寸与引擎规格不一致");
+            Require(!(await FolderFeatureIndexer.EvaluateMissingPartsAsync(fingerprint)).NeedCv, "刚写入的模糊缓存未命中");
+            var evaluation = BlurVerdictEvaluator.Evaluate(blur);
+            Require(evaluation.ValidCells > 0, "工具素材缺少有效采样块");
+            await WaitAsync(() => file.IsShake == evaluation.FlagAsBlurred, "索引后徽标回填");
+            checks.Add($"PASS blur: read-only diagnostics, index, cache, badge, {engineId}, {blur.PatchSize}px, {evaluation.ValidCells} cells, {evaluation.Verdict}");
 #else
             Require(window.DiagnosticPage.TileCount == 3, "CV 瓦片数不是 3");
             Require(window.DiagnosticPage.HasThumbnail, "CV 缩略图瓦片没有位图");

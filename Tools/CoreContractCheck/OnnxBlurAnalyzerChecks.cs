@@ -63,7 +63,10 @@ internal static class OnnxBlurAnalyzerChecks
           "displayName": "BlurNet Test",
           "modelFile": "blur_net_test.onnx",
           "batchSize": 8,
-          "patchSize": 256,
+          "patchSize": 160,
+          "longEdgeGrid": 12,
+          "nativePixels": true,
+          "hierarchicalPooling": true,
           "inputName": "patches",
           "outputName": "preds",
           "outputIsLogits": false,
@@ -80,7 +83,11 @@ internal static class OnnxBlurAnalyzerChecks
             c.Equal("EngineId 解析正确", "blur_net_v1_test", spec.EngineId);
             c.Equal("DisplayName 解析正确", "BlurNet Test", spec.DisplayName);
             c.Equal("BatchSize 解析正确", 8, spec.BatchSize);
-            c.Equal("PatchSize 解析正确", 256, spec.PatchSize);
+            c.Equal("PatchSize 解析正确", 160, spec.PatchSize);
+            c.True("分层聚合解析正确", spec.HierarchicalPooling);
+            using var analyzer = new OnnxPatchBlurAnalyzer(spec);
+            c.Equal("神经引擎按模型规格取原像素", new BlurSamplerOptions(160, 12, int.MaxValue),
+                ((IBlurShakeAnalyzer)analyzer).SamplerOptions);
             c.Equal("InputName 解析正确", "patches", spec.InputName);
             c.Equal("OutputName 解析正确", "preds", spec.OutputName);
             c.Equal("OutputIsLogits 解析正确", false, spec.OutputIsLogits);
@@ -91,6 +98,12 @@ internal static class OnnxBlurAnalyzerChecks
             using var s = spec.OpenModelStream();
             c.True("外挂模型流可打开", s != null && s.Length == 4);
         }
+
+        File.WriteAllText(Path.Combine(validDir, "spec.json"), """
+        { "engineId": "legacy", "modelFile": "blur_net_test.onnx" }
+        """);
+        using var legacy = new OnnxPatchBlurAnalyzer(BlurModelSpec.TryLoadFromDirectory(validDir)!);
+        c.Equal("旧版神经模型保留旧采样几何", BlurSamplerOptions.Default, legacy.SamplerOptions);
 
         string missingModelDir = Path.Combine(baseDir, "missing-onnx");
         Directory.CreateDirectory(missingModelDir);
@@ -108,6 +121,8 @@ internal static class OnnxBlurAnalyzerChecks
         """);
         AssertThrows<InvalidDataException>(c, "越界 batchSize 抛 InvalidDataException",
             () => BlurModelSpec.TryLoadFromDirectory(badBatchDir));
+        AssertThrows<InvalidDataException>(c, "越界网格抛 InvalidDataException",
+            () => (BlurModelSpec.DefaultNeuralV1 with { LongEdgeGrid = 33 }).Validate());
     }
 
     private static void AssertThrows<TException>(Checks c, string name, Action action) where TException : Exception
@@ -182,6 +197,7 @@ internal static class OnnxBlurAnalyzerChecks
         var spec = new BlurModelSpec
         {
             EngineId = "blur_test_fixed_b2",
+            HierarchicalPooling = true,
             DisplayName = "BlurTest B2",
             BatchSize = 2,
             PatchSize = 32,
@@ -251,6 +267,7 @@ internal static class OnnxBlurAnalyzerChecks
         var batch = new BlurPatchBatch(640, 480, 4, 3, 32, 1f, validPatches);
         var result = await analyzer.AnalyzeAsync(batch).ConfigureAwait(false);
 
+        c.Equal("聚合方式由规格传入原始载荷", BlurAnalysisResult.HierarchicalPooling, result.Flags);
         c.Equal("5 块按 B_fixed=2 拆分 3 批", 3, Volatile.Read(ref batchCalls));
         c.True("每批有效数序列为 [2, 2, 1]", seenValidCounts.SequenceEqual([2, 2, 1]));
         c.True("独立 GPU 初始化失败后自动回退 CPU 且记录失败标记",

@@ -594,8 +594,8 @@ public sealed class FolderFeatureIndexer
             {
                 int imgW = lease.Image.Width;
                 int imgH = lease.Image.Height;
-                var patchBatch = BlurPatchSampler.Sample(lease.Image);
-                // AI-02：裁出紧凑 256² uint8 块后立刻释放全分辨率原图租约，绝不持整幅原图等推理闸。
+                var patchBatch = BlurPatchSampler.Sample(lease.Image, analyzer.SamplerOptions);
+                // AI-02：裁出紧凑 uint8 块后立刻释放全分辨率原图租约，绝不持整幅原图等推理闸。
                 lease.Dispose();
                 lease = null!;
 

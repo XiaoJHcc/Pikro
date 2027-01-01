@@ -82,10 +82,12 @@ public static class BlurVerdictEvaluator
             return new BlurEvaluation(BlurVerdict.Insufficient, 0, 0, 0f, 0f, 0f, 0f, 0f, false);
 
         int validCells = 0;
+        bool hierarchical = (result.Flags & BlurAnalysisResult.HierarchicalPooling) != 0;
         double weightSum = 0;
         double sharpSum = 0;
         double motionSum = 0;
         double defocusSum = 0;
+        double motionLogOdds = 0;
 
         double dirWeightSum = 0;
         double dirCosSum = 0;
@@ -118,11 +120,19 @@ public static class BlurVerdictEvaluator
 
                 double w = cell.ValidWeight * spatialWeight;
                 weightSum += w;
-                sharpSum += w * cell.SharpProb;
-                motionSum += w * cell.MotionProb;
-                defocusSum += w * cell.DefocusProb;
-
-                if (cell.SharpProb >= 0.55f) sharpDominantCells++;
+                if (hierarchical)
+                {
+                    // 均方根保留局部合焦主体的证据。两种模糊的对数几率差与训练时的平均 logits 等价。
+                    sharpSum += w * cell.SharpProb * cell.SharpProb;
+                    motionLogOdds += w * Math.Log(Math.Max(cell.MotionProb, 1e-7) / Math.Max(cell.DefocusProb, 1e-7));
+                }
+                else
+                {
+                    sharpSum += w * cell.SharpProb;
+                    motionSum += w * cell.MotionProb;
+                    defocusSum += w * cell.DefocusProb;
+                    if (cell.SharpProb >= 0.55f) sharpDominantCells++;
+                }
 
                 // 全局 2θ 方向一致性只在具运动倾向的格上累计（不加对焦点偏置，测真实机身整体一致性）
                 if (cell.MotionProb >= 0.30f)
@@ -143,12 +153,25 @@ public static class BlurVerdictEvaluator
                 0f, 0f, 0f, 0f, FlagAsBlurred: false);
         }
 
-        float sharpScore = (float)Math.Clamp(sharpSum / weightSum, 0.0, 1.0);
-        float motionScore = (float)Math.Clamp(motionSum / weightSum, 0.0, 1.0);
-        float defocusScore = (float)Math.Clamp(defocusSum / weightSum, 0.0, 1.0);
         float globalConsistency = dirWeightSum > 1e-6
             ? (float)Math.Clamp(Math.Sqrt(dirCosSum * dirCosSum + dirSinSum * dirSinSum) / dirWeightSum, 0.0, 1.0)
             : 0f;
+        if (hierarchical)
+        {
+            float sharp = (float)Math.Sqrt(Math.Clamp(sharpSum / weightSum, 0, 1));
+            float motion = (float)((1 - sharp) / (1 + Math.Exp(-motionLogOdds / weightSum)));
+            float defocus = 1 - sharp - motion;
+            var winner = sharp > 0.5f ? BlurVerdict.Sharp
+                : motion > 0.5f ? BlurVerdict.MotionBlur
+                : defocus > 0.5f ? BlurVerdict.Defocus
+                : BlurVerdict.Uncertain;
+            return new BlurEvaluation(winner, validCells, total, validRatio,
+                sharp, motion, defocus, globalConsistency, ShouldFlagBadge(winner));
+        }
+
+        float sharpScore = (float)Math.Clamp(sharpSum / weightSum, 0.0, 1.0);
+        float motionScore = (float)Math.Clamp(motionSum / weightSum, 0.0, 1.0);
+        float defocusScore = (float)Math.Clamp(defocusSum / weightSum, 0.0, 1.0);
         float sharpAreaRatio = sharpDominantCells / (float)validCells;
 
         BlurVerdict verdict;

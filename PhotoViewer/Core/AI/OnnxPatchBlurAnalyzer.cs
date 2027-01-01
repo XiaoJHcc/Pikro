@@ -72,6 +72,11 @@ public sealed class OnnxPatchBlurAnalyzer : IBlurShakeAnalyzer, IDisposable
     public BlurModelSpec Spec { get; }
 
     /// <inheritdoc />
+    public BlurSamplerOptions SamplerOptions => new(
+        Spec.PatchSize, Spec.LongEdgeGrid,
+        Spec.NativePixels ? int.MaxValue : BlurPatchSampler.CanonicalMaxLongEdge);
+
+    /// <inheritdoc />
     public BlurEngineDescriptor Descriptor { get; }
 
     /// <summary>底层会话当前是否成功启用了平台加速执行提供器。</summary>
@@ -107,10 +112,11 @@ public sealed class OnnxPatchBlurAnalyzer : IBlurShakeAnalyzer, IDisposable
         int gridW = Math.Max(1, batch.GridWidth);
         int gridH = Math.Max(1, batch.GridHeight);
         var data = new float[gridW * gridH * BlurAnalysisResult.ChannelsPerCell];
+        uint flags = Spec.HierarchicalPooling ? BlurAnalysisResult.HierarchicalPooling : 0;
         var patches = batch.ValidPatches;
         if (patches.Count == 0)
         {
-            return new BlurAnalysisResult(gridW, gridH, batch.PatchSize, batch.CanonicalScale, data);
+            return new BlurAnalysisResult(gridW, gridH, batch.PatchSize, batch.CanonicalScale, data, flags);
         }
 
         if (batch.PatchSize != Spec.PatchSize)
@@ -156,7 +162,7 @@ public sealed class OnnxPatchBlurAnalyzer : IBlurShakeAnalyzer, IDisposable
             }
         }
 
-        return new BlurAnalysisResult(gridW, gridH, batch.PatchSize, batch.CanonicalScale, data);
+        return new BlurAnalysisResult(gridW, gridH, batch.PatchSize, batch.CanonicalScale, data, flags);
     }
 
     private Task<float[]> ExecuteBatchAsync(byte[] inputBuffer, int validCount, bool background, CancellationToken ct)

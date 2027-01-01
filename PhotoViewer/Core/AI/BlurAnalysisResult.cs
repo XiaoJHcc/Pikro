@@ -67,10 +67,13 @@ public sealed class BlurAnalysisResult
     /// <summary>单个局部块边长（像素，通常为 256）。</summary>
     public int PatchSize { get; }
 
-    /// <summary>规范像素尺度缩放系数（≤ 6000 px 原图为 1.0，更高像素机身为缩小比）。</summary>
+    /// <summary>采样尺度相对于源像素的缩放系数，原生采样为 1。</summary>
     public float CanonicalScale { get; }
 
-    /// <summary>保留标志位。</summary>
+    /// <summary>逐格概率来自按图联合监督的分层分类模型（AI-06）。</summary>
+    public const uint HierarchicalPooling = 1u;
+
+    /// <summary>原始输出的解释方式，随缓存往返。</summary>
     public uint Flags { get; }
 
     /// <summary>按 cell-major 连续排布的 <c>GridWidth × GridHeight × 7</c> 原始 float32 数据。</summary>

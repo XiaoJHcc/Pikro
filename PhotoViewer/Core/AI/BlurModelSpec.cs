@@ -48,6 +48,15 @@ public sealed record BlurModelSpec
     /// <summary>静态固定局部块边长（像素，默认 256）。</summary>
     public int PatchSize { get; init; } = BlurPatchSampler.DefaultPatchSize;
 
+    /// <summary>原生尺度模型保持逐像素采样，旧规格保留规范尺度。</summary>
+    public bool NativePixels { get; init; }
+
+    /// <summary>按图联合监督模型的分类输出使用分层聚合（AI-06）。</summary>
+    public bool HierarchicalPooling { get; init; }
+
+    /// <summary>长边网格数，约束整图采样及推理开销。</summary>
+    public int LongEdgeGrid { get; init; } = BlurPatchSampler.DefaultLongEdgeGrid;
+
     /// <summary>静态 uint8 NCHW 输入张量名。</summary>
     public string InputName { get; init; } = "input";
 
@@ -75,6 +84,8 @@ public sealed record BlurModelSpec
             throw new InvalidDataException($"BlurModelSpec.BatchSize 必须位于 1..64，实际 {BatchSize}。");
         if (PatchSize < 32 || PatchSize > 1024)
             throw new InvalidDataException($"BlurModelSpec.PatchSize 必须位于 32..1024，实际 {PatchSize}。");
+        if (LongEdgeGrid is < 4 or > 32)
+            throw new InvalidDataException($"BlurModelSpec.LongEdgeGrid 必须位于 4..32，实际 {LongEdgeGrid}。");
         if (string.IsNullOrWhiteSpace(InputName))
             throw new InvalidDataException("BlurModelSpec.InputName 不能为空。");
         if (string.IsNullOrWhiteSpace(OutputName))
@@ -143,6 +154,9 @@ public sealed record BlurModelSpec
             ExternalFilePath = modelPath,
             BatchSize = batchSize,
             PatchSize = patchSize,
+            HierarchicalPooling = ReadOptionalBool(root, "hierarchicalPooling") ?? false,
+            NativePixels = ReadOptionalBool(root, "nativePixels") ?? false,
+            LongEdgeGrid = ReadOptionalInt(root, "longEdgeGrid") ?? BlurPatchSampler.DefaultLongEdgeGrid,
             InputName = inputName,
             OutputName = outputName,
             OutputIsLogits = outputIsLogits,

@@ -23,6 +23,7 @@ internal static class BlurAnalysisChecks
         RunSamplerChecks(c);
         await RunClassicalAnalyzerChecksAsync(c).ConfigureAwait(false);
         RunVerdictAndHeatmapChecks(c);
+        RunHierarchicalPoolingChecks(c);
         await RunDatabaseIsolationChecksAsync(c).ConfigureAwait(false);
     }
 
@@ -93,6 +94,16 @@ internal static class BlurAnalysisChecks
         c.True("每块字节数为 256×256×3 且 ValidWeight > 0",
             batch.ValidPatches.All(p => p.RgbBytes.Length == 256 * 256 * 3 && p.ValidWeight > 0f));
 
+        // 高像素机身用逐像素色阶，逐个像素验证取样连续性。
+        using var wide = CreateImage(7008, 192, static (x, y) =>
+            ((byte)(x % 251), (byte)(y * 13 % 239), (byte)((x + y) % 241)));
+        var native = BlurPatchSampler.Sample(wide, new BlurSamplerOptions(160, 12, int.MaxValue));
+        c.Equal("原生采样不缩小高像素图", 1f, native.CanonicalScale);
+        c.Equal("原生采样遵循模型网格", 12, native.GridWidth);
+        c.True("原生采样没有跳像素", native.ValidPatches.Count == 12 &&
+            native.ValidPatches.All(p => Enumerable.Range(0, 160).All(
+                x => p.RgbBytes[x * 3] == (p.GridX * 584 + 212 + x) % 251)));
+
         // 超过规范像素尺度上限时按比例缩小
         var scaledBatch = BlurPatchSampler.Sample(textured,
             new BlurSamplerOptions(PatchSize: 256, LongEdgeGrid: 6, CanonicalMaxLongEdge: 512));
@@ -135,6 +146,34 @@ internal static class BlurAnalysisChecks
         c.True("S1′：全局一致水平拖影呈现高方向一致性",
             motionEval.GlobalDirectionConsistency >= 0.65f,
             $"consistency={motionEval.GlobalDirectionConsistency:0.00}");
+    }
+
+    private static void RunHierarchicalPoolingChecks(Checks c)
+    {
+        static BlurEvaluation Evaluate(Func<int, int, BlurCellRaw> factory)
+        {
+            var cells = BuildResult(4, 4, factory);
+            var result = new BlurAnalysisResult(4, 4, 160, 1f, cells.Data, BlurAnalysisResult.HierarchicalPooling);
+            return BlurVerdictEvaluator.Evaluate(BlurAnalysisResult.Decode(result.Encode())!);
+        }
+
+        var motion = Evaluate((x, _) =>
+            new BlurCellRaw(0.1f, 0.6f, 0.3f, x % 2 == 0 ? 1f : -1f, 0, 1, 1));
+        c.Equal("运动方向抵消时按分型证据判决", BlurVerdict.MotionBlur, motion.Verdict);
+        c.True("同质网格保持三类概率", Math.Abs(motion.MotionScore - 0.6f) < 1e-5f
+            && Math.Abs(motion.DefocusScore - 0.3f) < 1e-5f && motion.FlagAsBlurred);
+
+        var mixed = Evaluate((x, _) => x < 2
+            ? new BlurCellRaw(0.9f, 0.05f, 0.05f, 0, 0, 0, 1)
+            : new BlurCellRaw(0.01f, 0.01f, 0.98f, 0, 0, 0, 1));
+        c.True("清晰区域与虚化背景并存时保留合焦证据",
+            mixed.Verdict == BlurVerdict.Sharp && !mixed.FlagAsBlurred
+            && Math.Abs(mixed.SharpScore - Math.Sqrt((0.81 + 0.0001) / 2)) < 1e-5);
+        var uncertain = Evaluate((_, _) => new BlurCellRaw(0.1f, 0.45f, 0.45f, 0, 0, 0, 1));
+        c.Equal("分型无多数时不确定", BlurVerdict.Uncertain, uncertain.Verdict);
+        var defocus = Evaluate((x, _) => new BlurCellRaw(0, 0, 1, 0, 0, 1, x == 1 ? 0 : 1));
+        c.True("无效格与零概率下稳定判别失焦", defocus.ValidCells == 12 && defocus.DefocusScore > 0.99f
+            && defocus.Verdict == BlurVerdict.Defocus && defocus.FlagAsBlurred);
     }
 
     private static void RunVerdictAndHeatmapChecks(Checks c)

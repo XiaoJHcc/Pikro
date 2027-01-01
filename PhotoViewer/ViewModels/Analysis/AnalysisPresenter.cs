@@ -534,7 +534,7 @@ public sealed class AnalysisPresenter : IDisposable
             try
             {
                 var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
-                var patchBatch = BlurPatchSampler.Sample(analysis);
+                var patchBatch = BlurPatchSampler.Sample(analysis, analyzer.SamplerOptions);
                 blurResult = await analyzer.AnalyzeAsync(patchBatch, ct).ConfigureAwait(false);
                 blurEngineId = analyzer.Descriptor.EngineId;
                 var computed = AnalysisComputer.Compute(new AnalysisDataReader.Result
