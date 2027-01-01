@@ -72,6 +72,11 @@ public sealed class OnnxPatchBlurAnalyzer : IBlurShakeAnalyzer, IDisposable
     public BlurModelSpec Spec { get; }
 
     /// <inheritdoc />
+    public BlurSamplerOptions SamplerOptions => new(
+        Spec.PatchSize, Spec.LongEdgeGrid,
+        Spec.NativePixels ? int.MaxValue : BlurPatchSampler.CanonicalMaxLongEdge);
+
+    /// <inheritdoc />
     public BlurEngineDescriptor Descriptor { get; }
 
     /// <summary>底层会话当前是否成功启用了平台加速执行提供器。</summary>

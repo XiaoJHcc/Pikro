@@ -15,6 +15,9 @@ public interface IBlurShakeAnalyzer
     /// <summary>引擎版本与展示描述（<c>EngineId</c> 写入 <c>photo_blur.engine_id</c>）。</summary>
     BlurEngineDescriptor Descriptor { get; }
 
+    /// <summary>所有分析入口按同一引擎规格取样。</summary>
+    BlurSamplerOptions SamplerOptions => BlurSamplerOptions.Default;
+
     /// <summary>对采样后的紧凑局部块批次执行清晰度 / 抖动 / 失焦分析，产出版本化原始结果。</summary>
     Task<BlurAnalysisResult> AnalyzeAsync(BlurPatchBatch batch, CancellationToken ct = default);
 

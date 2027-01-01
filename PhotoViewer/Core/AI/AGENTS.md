@@ -34,7 +34,7 @@ DINOv3 特征提取与相似聚类、CV 网格与抖动判定、分析派生现�
 | [SimilarityService.cs](SimilarityService.cs) | **仅 AI 版**：DINO CLS cosine 聚类：阈值/数量取设置，锚点必算、剔除同次曝光伴侣。 |
 | [FingerprintGrouping.cs](FingerprintGrouping.cs) | 只读指纹分组：批量索引与抖动徽标共用，组内按解码代价升序选分析代表。 |
 | [BlurAnalysisResult.cs](BlurAnalysisResult.cs) | 1:1 模糊/抖动分析原始载荷：`BlurEngineDescriptor`、`BlurCellRaw` 与 `BLR1` 二进制编解码（只存原始逐格量与规范尺度）。 |
-| [BlurPatchSampler.cs](BlurPatchSampler.cs) | 1:1 局部块采样器：按规范像素尺度划网格、裁取 256×256 uint8 RGB 块并剪枝纯平区域，采样后不持有原图引用。 |
+| [BlurPatchSampler.cs](BlurPatchSampler.cs) | 1:1 局部块采样器，按引擎指定的尺度、网格和边长裁取 uint8 RGB 块并剪枝纯平区域，采样后不持有原图引用。 |
 | [IBlurShakeAnalyzer.cs](IBlurShakeAnalyzer.cs) | 双版共用模糊/抖动分析端口 `IBlurShakeAnalyzer` 与冻结闸登记点 `BlurAnalyzerRegistry`。 |
 | [ClassicalBlurAnalyzer.cs](ClassicalBlurAnalyzer.cs) | 双版默认纯 C# 经典模糊引擎（`s1_classical_v1`）：自写基-2 2D FFT、径向频谱斜率、梯度重尾与方向频谱缺口估计，零原生依赖。 |
 | [BlurVerdictEvaluator.cs](BlurVerdictEvaluator.cs) | 派生模糊/抖动综合判定：对焦点加权、2θ 全局方向一致性（慢门流水保护）、`IncludeDefocusInBadge` 开关与双语文案映射。 |

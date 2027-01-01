@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using PhotoViewer.Core.AI;
-using PhotoViewer.Core.Color;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Diagnostics;
 using PhotoViewer.Core.Exif;
@@ -161,7 +160,6 @@ public sealed class DinoDiagnosticPresenter : IDisposable
         });
 
         DecodedImage? dinoBitmap = null;
-        DecodedImage? fullBitmap = null;
         DecodedImage? sharpness = null;
         DecodedImage? blurBmp = null;
         DecodedImage? pca = null;
@@ -173,19 +171,7 @@ public sealed class DinoDiagnosticPresenter : IDisposable
             var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
             var cached = await AnalysisDataReader.TryReadAsync(file, ct).ConfigureAwait(false);
             bool hasCachedBlur = cached.Blur != null;
-            var dinoTaskDecode = ThumbnailService.GetThumbnailAsync(file.File, spec.DecodeShortSide);
-            if (hasCachedBlur)
-            {
-                dinoBitmap = await dinoTaskDecode.ConfigureAwait(false);
-            }
-            else
-            {
-                var fullTaskDecode = BitmapLoader.GetBitmapAsync(file.File);
-                await Task.WhenAll(dinoTaskDecode, fullTaskDecode).ConfigureAwait(false);
-                dinoBitmap = dinoTaskDecode.Result;
-                fullBitmap = fullTaskDecode.Result;
-            }
-
+            dinoBitmap = await ThumbnailService.GetThumbnailAsync(file.File, spec.DecodeShortSide).ConfigureAwait(false);
             if (dinoBitmap == null)
             {
                 Post(() => ClearAll(Strings.Tools.DiagStatusUndecodable), ct);
@@ -208,12 +194,10 @@ public sealed class DinoDiagnosticPresenter : IDisposable
             else
             {
                 BlurPatchBatch batch;
-                using (var blurSource = ColorEngine.ToAnalysisSrgb8(fullBitmap ?? dinoBitmap))
+                using (var lease = await BitmapLoader.AcquireAnalysisImageAsync(file.File, ct).ConfigureAwait(false))
                 {
-                    batch = BlurPatchSampler.Sample(blurSource);
+                    batch = BlurPatchSampler.Sample(lease.Image, analyzer.SamplerOptions);
                 }
-                fullBitmap?.Release();
-                fullBitmap = null;
                 blur = await analyzer.AnalyzeAsync(batch, ct).ConfigureAwait(false);
                 engineId = analyzer.Descriptor.EngineId;
             }
@@ -308,7 +292,6 @@ public sealed class DinoDiagnosticPresenter : IDisposable
                 pca?.Dispose();
                 cosine?.Dispose();
             }
-            fullBitmap?.Release();
         }
     }
 

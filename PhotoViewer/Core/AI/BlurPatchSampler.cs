@@ -16,7 +16,7 @@ public sealed record BlurSamplerOptions(
     public static BlurSamplerOptions Default { get; } = new();
 }
 
-/// <summary>一个通过纹理门控的 256×256 uint8 RGB 局部块。</summary>
+/// <summary>一个通过纹理门控的 uint8 RGB 局部块。</summary>
 /// <param name="CellIndex">在 <c>GridWidth × GridHeight</c> 网格中的线性索引。</param>
 /// <param name="GridX">网格列号。</param>
 /// <param name="GridY">网格行号。</param>
@@ -67,7 +67,7 @@ public sealed class BlurPatchBatch
 
 /// <summary>
 /// 统一 1:1 局部块采样器（AI-02）：
-/// 按规范像素尺度（长边上限约 6000 px）和图像纵横比划定空间网格，裁取 <c>256×256</c> uint8 RGB 块，
+/// 按引擎尺度和图像纵横比划定空间网格，裁取指定边长的 uint8 RGB 块，
 /// 并基于局部亮度动态范围与梯度能量剪枝纯蓝天、均匀水面、死黑阴影等无信息区域。
 /// 采样完成后不保留对源 <see cref="DecodedImage"/> 的任何引用。
 /// </summary>
@@ -87,6 +87,14 @@ public static class BlurPatchSampler
 
     /// <summary>均值梯度最低门槛（0–255 标度）：过滤无边缘低频平滑渐变（如晴空渐变）。</summary>
     private const float MinMeanGradient = 1.6f;
+
+    /// <summary>网格中心对应的裁块起点，坐标与长度均以采样尺度计。</summary>
+    public static int CropStart(int index, int count, int length, int patchSize)
+    {
+        // 先在整数域计算两倍的起点，避免浮点舍入使整数边界向左偏移一像素。
+        long numerator = (2L * index + 1) * length - (long)count * patchSize;
+        return (int)Math.Clamp(numerator / (2L * count), 0L, Math.Max(0, length - patchSize));
+    }
 
     /// <summary>从显示朝向的 sRGB8 全分辨率位图采样紧凑有效局部块批次。</summary>
     public static BlurPatchBatch Sample(DecodedImage source, BlurSamplerOptions? options = null)
@@ -135,13 +143,11 @@ public static class BlurPatchSampler
 
         for (int gy = 0; gy < gridH; gy++)
         {
-            float cy = (gy + 0.5f) / gridH * canonH;
-            int y0Canon = Math.Clamp((int)MathF.Floor(cy - patchSize * 0.5f), 0, Math.Max(0, canonH - patchSize));
+            int y0Canon = CropStart(gy, gridH, canonH, patchSize);
 
             for (int gx = 0; gx < gridW; gx++)
             {
-                float cx = (gx + 0.5f) / gridW * canonW;
-                int x0Canon = Math.Clamp((int)MathF.Floor(cx - patchSize * 0.5f), 0, Math.Max(0, canonW - patchSize));
+                int x0Canon = CropStart(gx, gridW, canonW, patchSize);
 
                 float weight = ExtractAndEvaluatePatch(
                     pixels, srcW, srcH, stride,
@@ -160,7 +166,7 @@ public static class BlurPatchSampler
 
     /// <summary>
     /// 从 Bgra32 源图裁取单个 <c>patchSize×patchSize</c> RGB 块并评估纹理/对比度有效权重。
-    /// 同步计算亮度动态范围与 2 像素步长梯度能量，纯平低纹理块返回 0 直接剪枝。
+    /// 同步计算亮度动态范围与 4 像素步长梯度能量，纯平低纹理块返回 0 直接剪枝。
     /// </summary>
     private static float ExtractAndEvaluatePatch(
         byte[] pixels,

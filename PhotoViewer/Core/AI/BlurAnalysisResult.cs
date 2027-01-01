@@ -67,7 +67,7 @@ public sealed class BlurAnalysisResult
     /// <summary>单个局部块边长（像素，通常为 256）。</summary>
     public int PatchSize { get; }
 
-    /// <summary>规范像素尺度缩放系数（≤ 6000 px 原图为 1.0，更高像素机身为缩小比）。</summary>
+    /// <summary>采样尺度相对于源像素的缩放系数，原生采样为 1。</summary>
     public float CanonicalScale { get; }
 
     /// <summary>保留标志位。</summary>

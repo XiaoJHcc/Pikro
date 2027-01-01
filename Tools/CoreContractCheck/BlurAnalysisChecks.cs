@@ -93,6 +93,16 @@ internal static class BlurAnalysisChecks
         c.True("每块字节数为 256×256×3 且 ValidWeight > 0",
             batch.ValidPatches.All(p => p.RgbBytes.Length == 256 * 256 * 3 && p.ValidWeight > 0f));
 
+        // 高像素机身用逐像素色阶，验证各列的起点和连续性。
+        using var wide = CreateImage(7008, 192, static (x, y) =>
+            ((byte)(x % 251), (byte)(y * 13 % 239), (byte)((x + y) % 241)));
+        var native = BlurPatchSampler.Sample(wide, new BlurSamplerOptions(160, 12, int.MaxValue));
+        c.Equal("原生采样不缩小高像素图", 1f, native.CanonicalScale);
+        c.Equal("原生采样遵循模型网格", 12, native.GridWidth);
+        c.True("原生采样没有跳像素", native.ValidPatches.Count == 12 &&
+            native.ValidPatches.All(p => Enumerable.Range(0, 160).All(
+                x => p.RgbBytes[x * 3] == (p.GridX * 584 + 212 + x) % 251)));
+
         // 超过规范像素尺度上限时按比例缩小
         var scaledBatch = BlurPatchSampler.Sample(textured,
             new BlurSamplerOptions(PatchSize: 256, LongEdgeGrid: 6, CanonicalMaxLongEdge: 512));

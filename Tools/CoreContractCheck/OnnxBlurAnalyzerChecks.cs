@@ -63,7 +63,9 @@ internal static class OnnxBlurAnalyzerChecks
           "displayName": "BlurNet Test",
           "modelFile": "blur_net_test.onnx",
           "batchSize": 8,
-          "patchSize": 256,
+          "patchSize": 160,
+          "longEdgeGrid": 12,
+          "nativePixels": true,
           "inputName": "patches",
           "outputName": "preds",
           "outputIsLogits": false,
@@ -80,7 +82,10 @@ internal static class OnnxBlurAnalyzerChecks
             c.Equal("EngineId 解析正确", "blur_net_v1_test", spec.EngineId);
             c.Equal("DisplayName 解析正确", "BlurNet Test", spec.DisplayName);
             c.Equal("BatchSize 解析正确", 8, spec.BatchSize);
-            c.Equal("PatchSize 解析正确", 256, spec.PatchSize);
+            c.Equal("PatchSize 解析正确", 160, spec.PatchSize);
+            using var analyzer = new OnnxPatchBlurAnalyzer(spec);
+            c.Equal("神经引擎按模型规格取原像素", new BlurSamplerOptions(160, 12, int.MaxValue),
+                ((IBlurShakeAnalyzer)analyzer).SamplerOptions);
             c.Equal("InputName 解析正确", "patches", spec.InputName);
             c.Equal("OutputName 解析正确", "preds", spec.OutputName);
             c.Equal("OutputIsLogits 解析正确", false, spec.OutputIsLogits);
@@ -91,6 +96,18 @@ internal static class OnnxBlurAnalyzerChecks
             using var s = spec.OpenModelStream();
             c.True("外挂模型流可打开", s != null && s.Length == 4);
         }
+
+        File.WriteAllText(Path.Combine(validDir, "spec.json"), """
+        { "engineId": "legacy", "modelFile": "blur_net_test.onnx" }
+        """);
+        using var legacy = new OnnxPatchBlurAnalyzer(BlurModelSpec.TryLoadFromDirectory(validDir)!);
+        c.Equal("旧版神经模型保留旧采样几何", BlurSamplerOptions.Default, legacy.SamplerOptions);
+
+        File.WriteAllText(Path.Combine(validDir, "spec.json"), """
+        { "engineId": "unsupported", "modelFile": "blur_net_test.onnx", "hierarchicalPooling": true }
+        """);
+        AssertThrows<InvalidDataException>(c, "判决语义不兼容时拒绝挂载模型",
+            () => BlurModelSpec.TryLoadFromDirectory(validDir));
 
         string missingModelDir = Path.Combine(baseDir, "missing-onnx");
         Directory.CreateDirectory(missingModelDir);
@@ -108,6 +125,8 @@ internal static class OnnxBlurAnalyzerChecks
         """);
         AssertThrows<InvalidDataException>(c, "越界 batchSize 抛 InvalidDataException",
             () => BlurModelSpec.TryLoadFromDirectory(badBatchDir));
+        AssertThrows<InvalidDataException>(c, "越界网格抛 InvalidDataException",
+            () => (BlurModelSpec.DefaultNeuralV1 with { LongEdgeGrid = 33 }).Validate());
     }
 
     private static void AssertThrows<TException>(Checks c, string name, Action action) where TException : Exception

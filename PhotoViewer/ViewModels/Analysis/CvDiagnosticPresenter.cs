@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using PhotoViewer.Core.AI;
-using PhotoViewer.Core.Color;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Diagnostics;
 using PhotoViewer.Core.Exif;
@@ -107,7 +106,6 @@ public sealed class CvDiagnosticPresenter : IDisposable
         });
 
         DecodedImage? thumbnail = null;
-        DecodedImage? fullBitmap = null;
         DecodedImage? sharpness = null;
         DecodedImage? blurBmp = null;
         bool handedOff = false;
@@ -116,18 +114,7 @@ public sealed class CvDiagnosticPresenter : IDisposable
             var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
             var cached = await AnalysisDataReader.TryReadAsync(file, ct).ConfigureAwait(false);
             bool hasCachedBlur = cached.Blur != null;
-            var thumbnailTask = ThumbnailService.GetThumbnailAsync(file.File, ThumbnailShortSide);
-            if (hasCachedBlur)
-            {
-                thumbnail = await thumbnailTask.ConfigureAwait(false);
-            }
-            else
-            {
-                var fullTask = BitmapLoader.GetBitmapAsync(file.File);
-                await Task.WhenAll(thumbnailTask, fullTask).ConfigureAwait(false);
-                thumbnail = thumbnailTask.Result;
-                fullBitmap = fullTask.Result;
-            }
+            thumbnail = await ThumbnailService.GetThumbnailAsync(file.File, ThumbnailShortSide).ConfigureAwait(false);
             if (thumbnail == null)
             {
                 Post(() => ClearAll(Strings.Tools.DiagStatusUndecodable), ct);
@@ -146,12 +133,10 @@ public sealed class CvDiagnosticPresenter : IDisposable
             else
             {
                 BlurPatchBatch batch;
-                using (var blurSource = ColorEngine.ToAnalysisSrgb8(fullBitmap ?? thumbnail))
+                using (var lease = await BitmapLoader.AcquireAnalysisImageAsync(file.File, ct).ConfigureAwait(false))
                 {
-                    batch = BlurPatchSampler.Sample(blurSource);
+                    batch = BlurPatchSampler.Sample(lease.Image, analyzer.SamplerOptions);
                 }
-                fullBitmap?.Release();
-                fullBitmap = null;
                 blur = await analyzer.AnalyzeAsync(batch, ct).ConfigureAwait(false);
                 engineId = analyzer.Descriptor.EngineId;
             }
@@ -204,7 +189,6 @@ public sealed class CvDiagnosticPresenter : IDisposable
                 sharpness?.Dispose();
                 blurBmp?.Dispose();
             }
-            fullBitmap?.Release();
         }
     }
 
