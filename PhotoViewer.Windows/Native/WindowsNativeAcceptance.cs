@@ -2638,7 +2638,10 @@ internal sealed partial class WindowsMainWindow
         _analysis.TriggerTileClickForAcceptance(0.25, 0.25);
         await Task.Delay(120);
 #if PHOTOVIEWER_DINO
-        RequireSmoke(_analysis.CosineLabel == "Cosine 8,8", $"cosine 参考点未按点击重算: {_analysis.CosineLabel}");
+        var vision = VisionModelRegistry.ActiveSpec;
+        string expectedCosine = Strings.Analysis.TileCosine(vision.PatchGridWidth / 4, vision.PatchGridHeight / 4);
+        RequireSmoke(_analysis.CosineLabel == expectedCosine,
+            $"cosine 参考点未按点击重算: {_analysis.CosineLabel}，预期 {expectedCosine}");
 #else
         RequireSmoke(_analysis.CosineReferenceForAcceptance == null, "标准版仍存在 cosine 参考点");
 #endif
