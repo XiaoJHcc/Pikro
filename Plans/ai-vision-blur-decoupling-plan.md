@@ -1,6 +1,6 @@
 # AI 相似模型与抖动/失焦分析解耦重构计划
 
-> 状态：执行中 — M0、M1a、M1b 已完成，下一步 M2a / M3（2026-12-31）
+> M0 至 M2b 已落地。M3 本机盲验暴露夜景漏检，冻结版仅作对照。抖动检测改为现成引擎选型，M4 暂缓。详见[实拍评测及交付边界](blur-public-evaluation.md)。
 > 关联规范：[Design/backend/06-ai-analysis.md](../Design/backend/06-ai-analysis.md) · [Design/backend/02-identity-db.md](../Design/backend/02-identity-db.md) · [Design/backend/05-memory.md](../Design/backend/05-memory.md) · [Design/spec/analysis.md](../Design/spec/analysis.md) · [Design/spec/tools.md](../Design/spec/tools.md) · [Design/spec/editions.md](../Design/spec/editions.md) · [Design/spec/similarity.md](../Design/spec/similarity.md) · [Design/spec/scope.md](../Design/spec/scope.md) · [分发包体积优化计划](distribution-package-size-optimization-plan.md)
 
 ## 1. 背景、目标与战略边界
@@ -13,10 +13,10 @@
 
 **本期目标**：
 
-- **优先题材**：风光 / 扫街 / 建筑（通用高结构区域与对焦点优先，不依赖人脸检测）。
-- **产品与训练显式分叉**：`Training/` 独立仓继续追求最高精度（保留 518 及更大骨干探索选片训练目标）；产品 `Pikro AI` 走轻量化产品化路线，拆分为**「轻量视觉相似模型」+「1:1 极轻抖动/失焦模型」**两颗专职小模型，严守算力与体积预算。旧 `CvGridExtractor` / `CvGridResult` 暂冻结保留（或迁入 `Training/DatasetBuilder`），不随本期删改，待训练侧完成迁移后再独立退役。
+- **优先题材**为夜间风光、扫街和建筑。首要场景是开启机身防抖、低 ISO 手持慢门的高分辨率成片。依据静态主体的实际成像判别抖动和失焦，覆盖无脸画面。
+- **产品与训练分工**。独立训练仓负责视觉模型标定、现成模糊引擎评测和适配验证。产品按分版预算独立装配视觉相似模型与模糊检测引擎。旧 `CvGridExtractor` 和 `CvGridResult` 保留至训练侧完成迁移。
 - **标准版红线**：零 ONNX Runtime、零原生推理库依赖，通过同一解耦分析接口挂载纯 C# 经典方案（或经实测证明收益显著后再启用的 `<1 MiB` 纯 C# SIMD 极简网络）。
-- **实测驱动锁型**：离线阶段以公开真实数据集（RealBlur-J / CUHK）做客观门槛过滤，过关候选直接带入真实个人照片库与四端真机验证效果、误报率与耗时，不在 M0 额外发起大规模人工标注。
+- **选型顺序**为现成引擎原版评测、接入适配、产品端对拍、独立盲验。可接入已有 SDK 或权重。只有通过原版评测且资源开销超预算时才考虑量化或蒸馏。用户图库仅由用户盲验。
 
 ### 延期备忘（不在本期范围）
 
@@ -34,8 +34,8 @@
 | 类别 | 可用（允许入产品或训练） | 禁止入包（仅限离线对照或排除） |
 |---|---|---|
 | **视觉相似模型** | `DINOv3`（沿用仓内 `dinov3-license.md`）、Apache-2.0 架构 | `MobileCLIP 2`（Apple AMLR，仅研究） |
-| **抖动模型与骨干** | **完全自有权重定制小型 CNN**（以自有清晰原片合成训练）；`RepViT` / `MobileNetV4`（Apache-2.0，仅在算力达标时考虑） | `ConvNeXt-V2`（CC-BY-NC-4.0）；`QualiCLIP` / `ARNIQA`（非商用受限且仅输出标量质量分） |
-| **训练与评测数据** | 训练：自有 `D:\PhotoDB` 清晰原片线性光合成；外部评测：`RealBlur`（CC-BY-4.0） | `CUHK` 模糊数据集（仅限内部评测，不参与训练） |
+| **抖动检测引擎** | 已核准集成、分发及必要适配权限的现成模型或 SDK | 仅研究许可权重、未完成发布核验的实验候选 |
+| **训练与评测数据** | RealBlur-J（CC BY 4.0）及经许可核验的实拍三联图 | CUHK、CERTH、BID 仅作离线研究评测 |
 
 ### 2.2 四端执行现实与 ONNX 导出硬规范
 
@@ -49,7 +49,7 @@
 ### 2.3 算力与内存预算
 
 - **视觉相似模型**：单图 **≤ 7 GMACs**（相对现 DINO@518 的 ~31 GMACs 提速约 5 倍）。
-- **抖动/失焦模型**：单图 **≤ 5 GMACs**（按有效采样块合计；单 `256²` 块 **≤ 50 MMACs**，或等价全卷积大裁块预算），确保移动端 CPU 批量不拖垮吞吐。
+- **抖动/失焦模型**：单图 ≤ 5 GMACs，按引擎的最大网格和尾批填充后的实际块数核算。
 - **工作集内存纪律**：抖动分析在采样阶段先把有效块裁成 `uint8` 小图（约 15–20 MiB），**立刻释放全分辨率原图租约（24MP 约 96 MiB+）** 后再排队进入推理闸，避免持有整幅原图等待锁导致 `AI-02` 准入卡死；Mac CoreML 双会话同时驻留的原生峰值需实测并在 `MEM-05` 修剪矩阵中为新会话登记独立修剪策略。
 
 ---
@@ -86,18 +86,18 @@
 ### 3.3 线二：1:1 清晰度 / 抖动 / 失焦分析框架（双版共用契约）
 
 ```text
-规范尺度原图(长边上限~6000px) ──▶ [BlurPatchSampler] 裁出有效 256² uint8 块 ──▶ 立即释放全图租约
+源分辨率原图 ──▶ [BlurPatchSampler] 按引擎规格裁出有效 uint8 块 ──▶ 立即释放全图租约
                                         │
                                         ▼
                        [IBlurShakeAnalyzer]（按 Edition 注入）
-              ├── AI 版：OnnxPatchBlurAnalyzer（定制 0.2–0.5M 轻量 CNN，静态 B）
+              ├── AI 版：兼容规格可挂载 OnnxPatchBlurAnalyzer，默认使用经典引擎
               └── 标准版：S1′ 经典局部模糊特征+轻量分类器（0 MiB，或视实测升级 S2）
                                         │
                                         ▼
                [photo_blur(fingerprint, engine_id)] 只存逐格原始量 + 采样几何
                                         │
                                         ▼
-          [BlurHeatmap / BlurVerdictEvaluator] 派生层现算（结合对焦点与全局方向一致性）
+          [BlurHeatmap / BlurVerdictEvaluator] 按 AI-06 现算
 ```
 
 #### 1) 为什么不做局部区块解码，以及交互路径为何零额外解码负担
@@ -106,18 +106,13 @@
 - **交互路径零额外解码开销**：按 `ANALYSIS-06`，分析栏可见时主图本就会自动加载 Full 原图供对焦点/中心 1:1 细节预览。此前代理期抢跑 CV 反而导致“代理期算一次假结果 → Full 到位后再重算一次”的双重浪费。
 - **新交互规则**：抖动/锐度即时计算**仅在源分辨率原图就绪后执行**（直接复用 `ANALYSIS-06` 已加载的 Full 位图，不触发额外解码）；代理过渡期内不抢跑、等待 Full 到达自动重路由计算；若照片永久无法取得源分辨率（如受限平台 RAW 回退内嵌预览），抖动/锐度保持「未提取」，绝不在缩小代理图上输出误导性的假“清晰”热力图。
 
-#### 2) 规范像素尺度与通用采样层 `BlurPatchSampler`
+#### 2) 引擎采样规格
 
-- **规范尺度**：设定长边上限约 `6000 px`（超过如 61MP / 100MP 机身时按规整比例缩放并记录 `canonical_scale`），拉平不同高像素机身在 1:1 下的抖动像素幅度差异，避免 61MP 机身手持照片系统性偏“抖”。
-- **网格与有效块剪枝**：按图像纵横比划定空间网格（如长边 12–16 格，总格数 ~96–176 格，参数化由实测取甜点），每格中心裁取 `256×256` `uint8` 块；依据局部亮度跨度与高频梯度快速跳过纯蓝天、均匀水面、死黑阴影（记 `valid_weight = 0`），不进引擎推理。
+由引擎提供块边长、长边网格数和采样尺度。采样、原始数据与聚合遵循 [AI-01、AI-02 与 AI-06](../Design/backend/06-ai-analysis.md)。网格随画幅调整，无纹理块不送入推理。
 
 #### 3) 统一引擎端口 `IBlurShakeAnalyzer`
 
-- **AI 版 `OnnxPatchBlurAnalyzer`**：
-  - **静态协议**：固定批次 `uint8 [B_fixed, 3, 256, 256]` 输入（尾批零填充，每批间检查取消令牌），输出每块 6 维原始量：`[sharp_logit, motion_logit, defocus_logit, cos2θ, sin2θ, log_extent]`。
-  - **主选结构（取代超标 ImageNet 骨干）**：**定制 6–10 层深度可分离轻量 CNN（0.2–0.5M 参数，单块 ≤ 50 MMACs，整图 ≤ 5 GMACs）**，算子严格限定在 `Conv / DWConv / ReLU·HardSwish / GAP / Gemm`（BN 全部折叠），兼容全卷积大裁块推理，四端 CoreML / DirectML / XNNPACK / CPU 覆盖率最佳且与标准版可选 S2 共享同一算子集。
-  - **保留方向与幅度输出（风光场景刚需）**：输出 `(cos 2θ, sin 2θ, log_extent)`，使派生层可基于**全局方向一致性**区分「全图一致的相机手抖」与「三脚架慢门流水 / 浮云 / 过车等局部有意运动」。
-  - **训练与防漂移**：以自有 `D:\PhotoDB` 清晰原片在线性光域合成 6-DoF 手抖 PSF 与光学散景核，并叠加锐化、降噪与多解码器（JPG / HEIF / RAW 去马赛克）退化模拟，缩小跨平台解码器差异。
+- **AI 版 `OnnxPatchBlurAnalyzer`**：模型输入为固定 `uint8 [B,3,P,P]`，尾批零填充，输出 `float32 [B,6]`。候选、训练数据与对照见 [M3 实拍评测](blur-public-evaluation.md)。
 - **标准版引擎（零 ORT）**：
   - **首期 S1′（0 MiB 增量，纯 C#）**：采用社区公认的局部模糊检测与三分类经典框架 **Liu/Li/Jia (CVPR 2008) / Shi (CVPR 2014)**（梯度直方图跨度、功率谱斜率、导数图自相关各向异性与 Yitzhaky–Kopeika 运动方向/长度估计 + 自写基-2 256×256 FFT，不依赖 MathNet），配 KB 级逻辑回归或小型 GBDT 分类器输出同一 6 维原始量。
   - **条件触发 S2（`< 1 MiB` 纯 C# SIMD CNN）**：仅在实测中 S1′ 显著落后于 AI 版定制轻量 CNN 时启动，复用完全相同的折叠算子集，权重采用非 `.onnx` 专用后缀并加入包扫描白名单，且必须在 `CoreContractCheck` 中纳入与 ONNX 参考输出的逐值对拍门禁。
@@ -143,7 +138,7 @@
   - Header：`Magic("BLR1")`、`FormatVersion`、`GridW`、`GridH`、`PatchSize`、`CanonicalScale`、`Flags`（**禁止写入任何全局聚合分或 `ShutterRatio` 等换算值**）。
   - Body：`GridW × GridH × 7` float32 原始平面：`[sharp_prob, motion_prob, defocus_prob, cos2θ, sin2θ, log_extent, valid_weight]`。
 - **派生层现算 `BlurHeatmap` & `BlurVerdictEvaluator`**：
-  - 读取时基于逐格原始量、Sony 对焦点区域权重与全图方向一致性现算：
+  - 读取时按 AI-06 使用逐格原始量及可用的对焦点提示现算：
     - 锐度热力图（第 6 瓦片：`sharp_prob`）
     - 抖动/失焦热力图（第 7 瓦片：四态配色）
     - 综合判定 `BlurVerdict`（`Insufficient / Sharp / MotionBlur / Defocus / Uncertain`）与置信度。
@@ -190,7 +185,7 @@
 flowchart LR
   M0["M0 契约、白名单与规范修订"] --> M1a["M1a OnnxSessionHost 重构"]
   M0 --> M2a["M2a 抖动解耦框架 + S1′ + 热力图 UI"]
-  M0 --> M3["M3 离线训练、公开集评测与真机探针（Training 仓并行）"]
+  M0 --> M3["M3 现成引擎选型、公开集评测与真机探针（Training 仓并行）"]
   M1a --> M1b["M1b 视觉规格化、动态网格与分数标定"]
   M1a --> M2b["M2b AI 版 OnnxPatchBlurAnalyzer 接入"]
   M2a --> M2b
@@ -221,19 +216,19 @@ flowchart LR
 ### M2a：抖动/失焦解耦框架 + S1′ + 四端热力图收敛（纯 C#，不碰 ORT） *(已完成)*
 
 - 已在 `PhotoDatabase` 增量建表 `photo_blur(fingerprint, engine_id, blob, image_w, image_h, computed_at)`，同步更新四表清库、`HasAnyBlurAsync(engineId)`、`EvaluateMissingPartsForBlurAsync`、`PruneInactiveBlurEnginesAsync` 与 `WriteSingleBlurAsync`；冻结保留旧 `CvGridExtractor` / `CvGridResult` / `CvHeatmap` / `ShakeClassifier`（`CvDebugTool` 正常编译）。
-- 已实现双版共用纯 C# 模糊/抖动核心：`BlurAnalysisResult`（`BLR1` 原始载荷，无派生聚合分）、`BlurPatchSampler`（规范尺度 6000 px + 纯平天空剪枝 + 裁块即释全图租约）、`IBlurShakeAnalyzer` + 冻结闸 `BlurAnalyzerRegistry`、标准版默认 S1′ 引擎 `ClassicalBlurAnalyzer`（`s1_classical_v1`，自写基-2 2D FFT + Liu/Shi 局部模糊特征 + 方向频谱缺口估计，零原生依赖）、`BlurVerdictEvaluator`（对焦点加权 + 2θ 全局一致性慢门流水保护 + `IncludeDefocusInBadge` 单点开关）与 `BlurHeatmap`。
+- 已实现双版共用纯 C# 模糊/抖动核心：`BlurAnalysisResult`（`BLR1` 原始载荷，无派生聚合分）、`BlurPatchSampler`（按引擎规格采样、低纹理剪枝、裁块即释全图租约）、`IBlurShakeAnalyzer` + 冻结闸 `BlurAnalyzerRegistry`、标准版默认 S1′ 引擎 `ClassicalBlurAnalyzer`（`s1_classical_v1`，自写基-2 2D FFT + Liu/Shi 局部模糊特征 + 方向频谱缺口估计，零原生依赖）、`BlurVerdictEvaluator`（对焦点加权 + 2θ 全局一致性慢门流水保护 + `IncludeDefocusInBadge` 单点开关）与 `BlurHeatmap`。
 - 已接线 `AnalysisPresenter`（落实 `ANALYSIS-09` 全分辨率门控，代理/顶替图不抢跑计算）、`ShakeFlagService`、`AnalysisComputer`、`AnalysisDataReader`、`FolderFeatureIndexer`（裁块后立刻释放全分辨率租约）与双诊断呈现器/工具页模型。
 - 已退役 `analysis.background.alpha` 令牌，移除 `MacShakeFieldView`、`iOSShakeFieldView`、`WindowsShakeFieldView` 与 Android 矢量场绘制，四端壳层与 `PhotoViewer.Web/` 全部收敛为统一四态热力图，补齐 `BlurAnalysisChecks` 并完成双版 `CoreContractCheck`（AI 5360 PASS / 标准 5115 PASS）、Web（412 PASS）及四端双版编译验收。
 
-### M3：模型导出、训练、公开集基准与真机探针（`Training/` 仓，与 M1/M2a 并行）
+### M3 模型导出、引擎选型、公开集基准与真机探针（`Training/` 仓，与 M1/M2a 并行）
 
-- **相似模型**：导出 `DINOv3 ViT-S/16 @ 256`（FP16 存储 + 图内 Cast FP32，uint8 输入，静态 shape；附测 weight-only INT8），用 `golden_cluster_eval.py` 拟合 `ScoreCalibration`，经现有探针实测四端耗时、Mac CoreML 内存与 CPU 回退数值一致度。
-- **AI 抖动模型**：基于自有 `D:\PhotoDB` 清晰原片在线性光域合成 6-DoF 手抖 PSF + 散景核 + 多解码器退化增强，训练 0.2–0.5M 参数定制轻量 CNN（`[B_fixed, 3, 256, 256] uint8 → [B_fixed, 6]`）；在 **RealBlur-J（外部）+ CUHK（内部）** 同台评测现行 v5、S1′ 与轻量 CNN。
-- **真实库实测与 S2 裁定**：将通过公开集门槛的候选直接装入产品在个人风光/扫街照片库实测徽标准确度（重点检验慢门流水/建筑误报与失焦徽标误报率）；若 S1′ 表现显著落后于 AI 轻量 CNN，再立项实现标准版 S2（`<1 MiB` 纯 C# SIMD 推理器 + `CoreContractCheck` 逐值对拍）。
+- **相似模型**导出 `DINOv3 ViT-S/16 @ 256`（FP16 存储、图内 Cast FP32、uint8 输入、静态 shape），用 `onnx/calibrate_vision_similarity.py` 对照 518 基线标定 `ScoreCalibration`。经现有探针实测四端耗时、Mac CoreML 内存与 CPU 回退数值一致度。
+- **AI 抖动检测**按[实拍评测方案](blur-public-evaluation.md)筛选可离线运行的成品。先核对输出语义和夜景原片表现，再确定接入方式。无法验证原版能力时暂停入包。
+- **真实库盲验**：由用户在本机 Windows AI 验收构建中评估。标准版 S2 另行评估收益与发布可行性。
 
 ### M2b：AI 版抖动 ONNX 接入 *(已完成)*
 
-- 已在 `PhotoViewer/Core/AI/` 实现仅 AI 版编译的 `BlurModelSpec`（静态 `[B_fixed, 3, 256, 256] uint8 → [B_fixed, 6] float32` 协议与 `dev-models/blur/spec.json` 解析）、`OnnxPatchBlurAnalyzer`（复用独立 `OnnxSessionHost`、`BlurOnnxSession` 内存客户端、静态固定批与尾批零填充、批间取消、独立 GPU 回退及数值防御解码）与 `OnnxBlurModelLoader`（`DEBUG || PHOTOVIEWER_ACCEPTANCE` 下随 `AppBootstrap.VerifyAssemblyComplete` 在冻结前自动探测 `dev-models/blur/`）。
+- 已在 `PhotoViewer/Core/AI/` 实现仅 AI 版编译的 `BlurModelSpec`（静态 `[B_fixed, 3, P, P] uint8 → [B_fixed, 6] float32` 协议与 `dev-models/blur/spec.json` 解析）、`OnnxPatchBlurAnalyzer`（复用独立 `OnnxSessionHost`、`BlurOnnxSession` 内存客户端、静态固定批与尾批零填充、批间取消、独立 GPU 回退及数值防御解码）与 `OnnxBlurModelLoader`（`DEBUG || PHOTOVIEWER_ACCEPTANCE` 下随 `AppBootstrap.VerifyAssemblyComplete` 在冻结前自动探测 `dev-models/blur/`）。
 - 已将 `BlurModelSpec.cs` 与 `OnnxPatchBlurAnalyzer.cs` 纳入标准版 `Compile Remove`，新增 `OnnxBlurAnalyzerChecks` 并通过双版 `CoreContractCheck`（AI 5397 PASS / 标准 5118 PASS）及四端双版编译验证。
 
 ### M4：统一模型入包、扫描器升级与全端收尾
@@ -255,11 +250,11 @@ flowchart LR
 | `PhotoViewer/ViewModels/` | `AnalysisTile`、`AnalysisPresenter`、`DinoDiagnosticPresenter`、`CvDiagnosticPresenter`、`DiagnosticTextFormatter`、`*DebugViewModel` |
 | 四端原生壳 & `PhotoViewer.Web/` | 删除 4 端矢量视图、收敛热力图瓦片、更新 4 端徽标弹出层与约 20 份原生验收用例、同步 Web 参考壳与令牌 |
 | `Tools/` | `CoreContractCheck`（重写模糊与双版契约检查）、`CvDebugTool`、四端发布包扫描器（多模型清单校验） |
-| `Training/` *(独立仓)* | 新相似模型导出与标定、定制轻量抖动 CNN 训练与 RealBlur/CUHK 评测、保留旧 `Cv*` 兼容直至训练侧独立迁移 |
+| `Training/` *(独立仓)* | 新相似模型导出与标定、现成抖动检测引擎的独立评测与适配对拍、保留旧 `Cv*` 兼容直至训练侧独立迁移 |
 
 ### 验收标准
 
 - **合规与边界**：入包模型与数据 100% 通过许可证白名单；标准版维持 0 ONNX Runtime、0 原生推理库（S1′ 为 0 MiB 增量，S2 若启用 ≤ 1.5 MiB 且通过 ONNX 逐值对拍）。
 - **算力与包体**：视觉 ≤ 7 GMACs/图、抖动 ≤ 5 GMACs/图；AI 版总模型体积低于现行 82.6 MiB、四端下载包净瘦身且批量吞吐较 1.0.0 提升。
 - **跨端一致性**：四端加速后端与 CPU 回退数值一致（`AI-07`），`photo_blur` 与 `photo_features`/`photo_patches` 严格按 `engine_id`/`model_id` 隔离，清库与单图回写代际门控无回归。
-- **实拍效果**：公开集（RealBlur-J + CUHK）显著优于旧 v5 基线，真实风光/扫街照片库实测下建筑线条与慢门流水误报可控，失焦徽标可按实测结果单点开关。
+- **实拍效果**：参照[跨库验收判据](blur-public-evaluation.md)，将全图分型、徽标检出、清晰误报和局部掩码分别评估。真实风光与扫街图库另验建筑线条、慢门和正常景深。
