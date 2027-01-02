@@ -101,7 +101,7 @@ public sealed record CommandDefinition(
     };
 }
 
-/// <summary>三张可排序表与命令绑定的稳定目录；图标与扩展名只在这里维护，显示名与提示取 <see cref="Strings"/> 文案令牌。</summary>
+/// <summary>四张可排序表与命令绑定的稳定目录；图标与扩展名只在这里维护，显示名与提示取 <see cref="Strings"/> 文案令牌。</summary>
 public static class SettingsCatalog
 {
     public static ImmutableArray<FileFormatDefinition> FileFormats { get; } =

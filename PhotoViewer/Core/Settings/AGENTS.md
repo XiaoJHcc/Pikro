@@ -15,11 +15,11 @@
 | 文件 | 职责 |
 |---|---|
 | [AppSettings.cs](AppSettings.cs) | 不可变行为设置快照：`sealed record` + `ImmutableArray`，`with` 派生与 `ContentEquals` 判重。 |
-| [SettingsCatalog.cs](SettingsCatalog.cs) | 文件格式、EXIF 字段与命令目录及默认表；展示字段按 id 派生，不写入持久化文档。 |
+| [SettingsCatalog.cs](SettingsCatalog.cs) | 文件格式、星级来源、EXIF 字段与命令目录及默认表；展示字段按 id 派生，不写入持久化文档。 |
 | [PhoneControlCommands.cs](PhoneControlCommands.cs) | 手机控制栏有效命令投影：跳过被组合上下张覆盖的单项，按勾选顺序最多取三项。 |
 | [PerformanceMode.cs](PerformanceMode.cs) | 性能模式枚举（`PowerSaver`/`Balanced`/`HighPerformance`）与后台并发、沿 P0 深度、预载窗口及滚动防抖的唯一策略推导出口（SETTINGS-06）。 |
 | [SettingsDefaults.cs](SettingsDefaults.cs) | 首次运行默认值：性能模式默认 `Balanced`，缓存内存上限按 `IPerformanceBudget` 推导并整 GB 对齐。 |
-| [SettingsDocumentCodec.cs](SettingsDocumentCodec.cs) | JSON 文档编解码与归一化：缺字段补默认、未知项忽略、三表按 id 合并保序、数值夹取。 |
+| [SettingsDocumentCodec.cs](SettingsDocumentCodec.cs) | JSON 文档编解码与归一化：缺字段补默认、未知项忽略、四张可排序表按 id 合并保序、v2 保守升级、数值夹取。 |
 | [SettingsDocumentDto.cs](SettingsDocumentDto.cs) | 文档序列化 DTO：可空字段只表达 JSON 缺失，不承担运行时业务语义。 |
 | [SettingsDocumentJsonContext.cs](SettingsDocumentJsonContext.cs) | `System.Text.Json` 源生成上下文，避免运行时反射序列化。 |
 | [FeatureExposurePolicy.cs](FeatureExposurePolicy.cs) | 产品功能开放策略门控（`IsRatingDatabaseExposed = true`），与底层模型解耦。 |

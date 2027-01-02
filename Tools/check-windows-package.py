@@ -1422,8 +1422,10 @@ def categorize_name(name: str, head: dict) -> str:
         return "directml"
     if lowered == MATHNET_MANAGED.lower():
         return "mathnet-managed"
-    if lowered == PVHEVC or lowered == PVRAWDEVELOP:
+    if lowered == PVHEVC:
         return "hevc-native"
+    if lowered == PVRAWDEVELOP:
+        return "raw-native"
     if lowered in CRT_FILES or lowered.startswith(("msvcp140", "vcruntime140", "concrt140")):
         return "crt"
     if lowered in HEIF_PLUGINS or lowered == HEIF_NATIVE:
@@ -2013,6 +2015,7 @@ def build_summary(records: list[dict]) -> dict:
         "directMlFiles": [item for item in records if item["category"] == "directml"],
         "mathNetFiles": [item for item in records if item["category"] == "mathnet-managed"],
         "hevcNative": [item for item in records if item["category"] == "hevc-native"],
+        "rawNative": [item for item in records if item["category"] == "raw-native"],
         "heifNative": [item for item in records if item["category"] == "heif-native"],
         "crtFiles": [item for item in records if item["category"] == "crt"],
         "priFiles": [item for item in records if item["category"] == "resources-pri"],

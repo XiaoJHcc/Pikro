@@ -41,7 +41,8 @@ internal static class SonyMakernoteParser
                     NumberStyles.Integer,
                     CultureInfo.InvariantCulture,
                     out var count) &&
-                count > 0)
+                count > 0 &&
+                count != uint.MaxValue)
             {
                 return count;
             }

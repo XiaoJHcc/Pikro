@@ -68,10 +68,10 @@ internal static class RatingDatabaseIntegrationChecks
         await main.EnsureDatabaseRatingAsync(file, CancellationToken.None, notify: true);
         main.FileVM.ThumbnailList.ApplyFilter();
 
-        c.Equal("开关关闭时 DatabaseRating 保持 null", null, file.DatabaseRating);
-        c.True("开关关闭时不含 Database 来源",
-            file.Group!.RatingSources.All(s => s.Source != XmpRatingSource.Database));
-        c.True("开关关闭时不因库内旧值冲突", !file.HasRatingConflict);
+        c.Equal("未勾选时已有库内记录仍保留只读快照（供来源浮窗与全未勾选回退）", 5, file.DatabaseRating?.Value);
+        c.True("未勾选时实际来源仍如实包含 Database 来源",
+            file.Group!.RatingSources.Any(s => s.Source == XmpRatingSource.Database && s.Value == 5));
+        c.True("未勾选时不参与冲突判定", !file.HasRatingConflict);
 
         // 写入 2 星：改磁盘文件，不改动 library.db 里预置的 5 星。
         var outcome = await main.SetRatingWithResultAsync(file, 2);
@@ -390,11 +390,11 @@ internal static class RatingDatabaseIntegrationChecks
         SetOnlyRatingSource(main.Settings, RatingSourceIds.Database);
         c.Equal("切换为 DatabaseOnly 后展示立刻变为 5 星", 5, file.Rating);
 
-        // 实时关闭星级数据库：清除内存快照，恢复内嵌 1 星并消除冲突。
+        // 实时取消勾选星级数据库：保留已有只读来源快照（来源浮窗可见），恢复内嵌 1 星并消除冲突。
         main.Settings.EnableRatingDatabase = false;
-        c.Equal("关闭数据库后恢复内嵌 1 星", 1, file.Rating);
-        c.Equal("关闭数据库后内存 DatabaseRating 清空", null, file.DatabaseRating);
-        c.True("关闭数据库后不再冲突", !file.HasRatingConflict);
+        c.Equal("取消勾选数据库后恢复内嵌 1 星", 1, file.Rating);
+        c.Equal("取消勾选数据库后只读 DatabaseRating 仍保留", 5, file.DatabaseRating?.Value);
+        c.True("取消勾选数据库后不再冲突", !file.HasRatingConflict);
     }
 
     /// <summary>

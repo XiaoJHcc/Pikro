@@ -187,11 +187,27 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
             {
                 source = await Task.Run(() => WindowsRawDecoder.DecodeEmbeddedFullPreview(path), cancellationToken)
                     .ConfigureAwait(false);
-                if (source is null && WindowsRawDecoder.IsAvailable(Path.GetExtension(path)))
+                if (source is null &&
+                    MemoryGovernor.CurrentLevel < PressureLevel.Warning &&
+                    WindowsRawDecoder.IsAvailable(Path.GetExtension(path)))
                 {
                     var developed = await DevelopRawSourceAsync(file, path, cancellationToken).ConfigureAwait(false);
                     source = developed.Image;
                     orientation = developed.Orientation ?? exifOrientation;
+                }
+                if (source is null &&
+                    MemoryGovernor.CurrentLevel < PressureLevel.Warning &&
+                    RawFallbackServices.FallbackDecoder is { IsAvailable: true } fallbackDecoder)
+                {
+                    source = await Task.Run(
+                        () => fallbackDecoder.TryDecode(
+                            path,
+                            maxLongEdge,
+                            PixelEncoding.Rgba8,
+                            DecodeContext.Priority,
+                            cancellationToken),
+                        cancellationToken).ConfigureAwait(false);
+                    if (source is not null) orientation = source.Orientation;
                 }
             }
             if (source is null) return null;

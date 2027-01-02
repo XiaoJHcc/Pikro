@@ -295,7 +295,7 @@ public sealed partial class PhotoRatingCoordinator
     /// </summary>
     private void StartDatabaseRatingBackfill(IReadOnlyList<ImageFile> files)
     {
-        if (_disposed || !IsDatabaseRatingAvailable || files.Count == 0) return;
+        if (_disposed || !IsDatabaseFeatureAvailable || files.Count == 0) return;
 
         long generation;
         CancellationToken token;
@@ -327,7 +327,7 @@ public sealed partial class PhotoRatingCoordinator
             foreach (var file in files)
             {
                 token.ThrowIfCancellationRequested();
-                if (!IsDatabaseRatingGenerationCurrent(generation) || !IsDatabaseRatingAvailable) return;
+                if (!IsDatabaseRatingGenerationCurrent(generation) || !IsDatabaseFeatureAvailable) return;
                 if (await EnsureDatabaseRatingCoreAsync(file, generation, token).ConfigureAwait(false))
                     changed.Add(file);
             }
@@ -337,7 +337,7 @@ public sealed partial class PhotoRatingCoordinator
             await UiDispatcher.InvokeAsync(() =>
             {
                 if (_disposed || !IsDatabaseRatingGenerationCurrent(generation) ||
-                    !IsDatabaseRatingAvailable) return;
+                    !IsDatabaseFeatureAvailable) return;
                 foreach (var file in changed) file.NotifyRatingSourcesChanged();
                 _projection.RefreshRatingProjection();
             }).ConfigureAwait(false);
@@ -361,7 +361,7 @@ public sealed partial class PhotoRatingCoordinator
         long generation,
         CancellationToken cancellationToken)
     {
-        if (!IsDatabaseRatingGenerationCurrent(generation) || !IsDatabaseRatingAvailable) return false;
+        if (!IsDatabaseRatingGenerationCurrent(generation) || !IsDatabaseFeatureAvailable) return false;
         if (file.Identity is not { HasValidCaptureIdentity: true } identity)
         {
             lock (_databaseRatingGate) _databaseRatingQueried.Remove(file.File.StorageId);
@@ -424,7 +424,7 @@ public sealed partial class PhotoRatingCoordinator
         try
         {
             var snapshot = await QueryDatabaseRatingAsync(identity, cancellationToken).ConfigureAwait(false);
-            if (!IsDatabaseRatingGenerationCurrent(generation) || !IsDatabaseRatingAvailable)
+            if (!IsDatabaseRatingGenerationCurrent(generation) || !IsDatabaseFeatureAvailable)
                 return false;
 
             if (file.DatabaseRating == snapshot)
@@ -441,7 +441,7 @@ public sealed partial class PhotoRatingCoordinator
             await UiDispatcher.InvokeAsync(() =>
             {
                 if (_disposed || !IsDatabaseRatingGenerationCurrent(generation) ||
-                    !IsDatabaseRatingAvailable) return;
+                    !IsDatabaseFeatureAvailable) return;
                 file.ApplyDatabaseRating(snapshot, notify: false);
                 applied = true;
             }).ConfigureAwait(false);
@@ -509,7 +509,7 @@ public sealed partial class PhotoRatingCoordinator
     {
         await UiDispatcher.InvokeAsync(() =>
         {
-            if (_disposed || IsDatabaseRatingAvailable) return;
+            if (_disposed || IsDatabaseFeatureAvailable) return;
             foreach (var file in _groups.Files)
             {
                 if (file.DatabaseRating is null) continue;

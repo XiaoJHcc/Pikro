@@ -26,7 +26,7 @@ public static class XmpRatingStoreFactory
         if (HasExtension(extension, ".png"))
             throw Unsupported(file.Name, extension, "PNG 格式暂不支持直接写入内嵌 XMP");
         if (RafReadOnlyXmpReader.IsRafFile(file.Name))
-            throw Unsupported(file.Name, extension, "Fujifilm RAF 暂不支持直接写入内嵌 XMP");
+            throw Unsupported(file.Name, extension, "Fujifilm RAF 不支持直接写入内嵌 XMP");
 
         var adapter = TryCreateEmbeddedAdapter(file.Name)
             ?? throw Unsupported(file.Name, extension);

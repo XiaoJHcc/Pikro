@@ -513,9 +513,10 @@ public static class ThumbnailService
             AppendMakernoteSources(dir, result);
         }
 
-        // 3) RAW 平台解码器兜底：全尺寸渲染代价高，尺寸未知排在最后，仅在内嵌预览全部失败时才会被选中；
+        // 3) RAW 平台解码器兜底：全尺寸渲染代价高，尺寸未知排在最后，仅在内嵌预览全部失败且内存未告警时才会被选中；
         //    产物是否已应用方向由平台解码器声明，未预旋转的再由方向对齐步骤摆正。
-        if (RawLoader.IsRawFile(file) && RawLoader.IsSupported)
+        if (RawLoader.IsRawFile(file) && RawLoader.IsSupported &&
+            MemoryGovernor.CurrentLevel < PressureLevel.Warning)
         {
             result.Add(new ThumbnailSource(
                 width: 0, height: 0, origin: ThumbnailOrigin.FullImage,

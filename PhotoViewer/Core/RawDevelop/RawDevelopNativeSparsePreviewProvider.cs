@@ -66,20 +66,15 @@ public sealed class RawDevelopNativeSparsePreviewProvider : IRawSparsePreviewPro
             ? Math.Max(0, fileLength) + SparseReadBudget
             : Math.Min(Math.Max(0, fileLength), SparseReadBudget);
         if (estimate <= 0) estimate = 1;
-        if (!MemoryGovernor.TryAcquire(estimate, DecodeContext.Priority, out var permit)) return null;
-        using (permit)
-        {
-            try
-            {
-                if (!Concurrency.Wait(0))
-                    Concurrency.Wait(cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
 
-            try
+        if (!Concurrency.Wait(0))
+            Concurrency.Wait(cancellationToken);
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!MemoryGovernor.TryAcquire(estimate, DecodeContext.Priority, out var permit)) return null;
+            using (permit)
             {
                 int? copiedBytes = null;
                 try
@@ -153,25 +148,25 @@ public sealed class RawDevelopNativeSparsePreviewProvider : IRawSparsePreviewPro
                     if (copiedBytes is int actual) permit?.SetActual(actual);
                 }
             }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception exception) when (exception is EntryPointNotFoundException or DllNotFoundException or BadImageFormatException)
-            {
-                MarkUnavailable(exception);
-                return null;
-            }
-            catch (Exception exception)
-            {
-                if (Log.IsEnabled(LogLevel.Debug))
-                    Log.LogDebug(exception, "RAW 稀疏预览提取异常 {Path}", localPath);
-                return null;
-            }
-            finally
-            {
-                Concurrency.Release();
-            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is EntryPointNotFoundException or DllNotFoundException or BadImageFormatException)
+        {
+            MarkUnavailable(exception);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            if (Log.IsEnabled(LogLevel.Debug))
+                Log.LogDebug(exception, "RAW 稀疏预览提取异常 {Path}", localPath);
+            return null;
+        }
+        finally
+        {
+            Concurrency.Release();
         }
     }
 

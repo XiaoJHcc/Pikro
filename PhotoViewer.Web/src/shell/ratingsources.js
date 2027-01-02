@@ -166,7 +166,7 @@ export function mountRatingPopover(host, ctx) {
         const sources = ratingSources(card);
         const body = current.body;
         body.replaceChildren();
-        if (!hasRatingConflict(card)) {
+        if (!hasRatingConflict(card) && sources.length <= 1) {
             body.append(createSingleEntry(card));
         } else {
             sources.forEach((source, index) => {
@@ -180,10 +180,11 @@ export function mountRatingPopover(host, ctx) {
 
     function signatureOf(card) {
         const taken = card.photo?.taken ?? card.photo?.modified;
-        const rows = ratingSources(card)
+        const sources = ratingSources(card);
+        const rows = sources
             .map((source) => `${source.id}|${source.label}|${source.state}|${source.value}`);
         return [
-            hasRatingConflict(card) ? "conflict" : "single",
+            hasRatingConflict(card) ? "conflict" : (sources.length > 1 ? "multi" : "single"),
             card.displayName,
             Number.isFinite(taken) ? taken : "",
             ...rows,

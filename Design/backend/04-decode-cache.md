@@ -69,7 +69,7 @@
   - RAW 扩展名目录由共享核心单一真源维护，解码器、设置目录、星级同步工作区与各端文件选择器一致复用。
   - **四端全分辨率 RAW 解码与兜底统一架构**：
     - 四端统一遵循「平台原生全分辨率引擎（若有）→ 非原生 `rawmakase`（`pvrawdevelop`）单帧全分辨率兜底 → 诚实回落内嵌预览」的三级链路；任一平台尚未打入 `pvrawdevelop` 原生库或运行期缺库时，优雅降级至该端既有路径，不崩溃。
-    - 当前各端落点：**macOS / Windows**（`CIRawFilter` / WIC 按 `DefaultCrop` → `pvrawdevelop` → 回落预览）；**iOS / iPadOS**（`CIRawFilter` → 待打包 `pvrawdevelop` 接入前走 ImageIO 回落预览）；**Android**（过渡期使用打包的 LibRaw 0.22 `libpvraw.so` 按 `adjust_to_raw_inset_crop` 全分辨率开发，后续随移动端 `pvrawdevelop` 打包与体积/性能验证统一替换 → 失败时回落内嵌预览）。
+    - 各端当前实现：**macOS / Windows**（`CIRawFilter` / WIC 按 `DefaultCrop` → `pvrawdevelop` → 回落预览）；**iOS / iPadOS**（`CIRawFilter` → ImageIO 回落预览）；**Android**（内置 LibRaw 0.22 `libpvraw.so` 按 `adjust_to_raw_inset_crop` 全分辨率开发 → 失败时回落内嵌预览）。
     - 凡通过内嵌预览交付的产物，必须将 `DecodeSource` 如实标为 `EmbeddedFullPreview` 或 `EmbeddedReducedPreview`，并附带原生库缺失时的诊断日志而非崩溃。
   - **非原生 `rawmakase` 单帧兜底输出契约**：
     - **有效几何**：必须按相机有效成像区/默认裁切输出（不得直接把包含黑边的传感器原始尺寸冒充 `SourceWidth`/`SourceHeight`）；

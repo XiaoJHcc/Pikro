@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Text;
 using System.Xml;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Storage;

@@ -72,10 +72,13 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
     /// <summary>最近一次评分写回的结果；新的请求开始时清空。</summary>
     public RatingWriteOutcome? LastRatingWriteOutcome { get; private set; }
 
-    /// <summary>产品运行入口实际可用的星级数据库能力；设置关闭或策略未开放时一律走纯文件路径。</summary>
+    /// <summary>星级数据库功能是否对当前运行时开放（不含用户勾选开关）；策略关闭时绝不触碰 library.db。</summary>
+    internal bool IsDatabaseFeatureAvailable
+        => FeatureExposurePolicy.IsRatingDatabaseAvailable || ForceDatabaseRatingAvailableForTest;
+
+    /// <summary>产品运行入口当前允许写入并参与冲突判定的星级数据库能力；设置未勾选或策略未开放时为 false。</summary>
     public bool IsDatabaseRatingAvailable
-        => (FeatureExposurePolicy.IsRatingDatabaseAvailable || ForceDatabaseRatingAvailableForTest)
-            && _settings.DatabaseEnabled;
+        => IsDatabaseFeatureAvailable && _settings.DatabaseEnabled;
 
     internal bool ForceDatabaseRatingAvailableForTest { get; set; }
 
@@ -939,20 +942,32 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
     /// 星级数据库来源
     ////////////////
 
-    /// <summary>星级数据库开关变化：由关变开重查当前列表；由开变关停止补齐并清掉内存快照。</summary>
+    /// <summary>星级数据库勾选变化：功能开放时保留已有只读来源快照并刷新投影，未开放时停止补齐并清理快照。</summary>
     public void SetDatabaseEnabled(bool enabled)
     {
-        bool available = FeatureExposurePolicy.IsRatingDatabaseAvailable && enabled;
+        bool available = IsDatabaseFeatureAvailable && enabled;
         if (_disposed || available == _databaseRatingEnabled) return;
         _databaseRatingEnabled = available;
-        if (!available)
+        if (!IsDatabaseFeatureAvailable)
         {
             StopDatabaseRatingBackfill();
             _ = ClearDatabaseRatingsAsync();
             return;
         }
 
-        // 由关变开：重新查询当前列表，库内已有记录才能成为实际来源。
+        if (!available)
+        {
+            UiDispatcher.Post(() =>
+            {
+                if (_disposed) return;
+                foreach (var file in _groups.Files)
+                    if (file.DatabaseRating is not null) file.NotifyRatingSourcesChanged();
+                _projection.RefreshRatingProjection();
+            });
+            return;
+        }
+
+        // 由未勾选切回勾选：确保当前列表已入库记录补齐并刷新投影。
         lock (_databaseRatingGate)
         {
             _databaseRatingQueried.Clear();
@@ -964,12 +979,12 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
     /// <summary>文件列表替换后重排数据库来源补齐（后发请求取代在途请求）。</summary>
     public void OnFileListChanged()
     {
-        if (!IsDatabaseRatingAvailable) return;
+        if (!IsDatabaseFeatureAvailable) return;
         StartDatabaseRatingBackfill(_groups.Files);
     }
 
     /// <summary>
-    /// 文件读取完成并拥有身份后补齐数据库来源。数据库关闭时立即返回，绝不触碰 <c>library.db</c>。
+    /// 文件读取完成并拥有身份后补齐数据库来源。策略未开放时立即返回，绝不触碰 <c>library.db</c>。
     /// 默认静默写入字段，由批量回调统一通知；当前图读取路径可直接要求通知。
     /// </summary>
     public async Task EnsureDatabaseRatingAsync(
@@ -977,7 +992,7 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
         CancellationToken cancellationToken,
         bool notify = false)
     {
-        if (_disposed || !IsDatabaseRatingAvailable) return;
+        if (_disposed || !IsDatabaseFeatureAvailable) return;
 
         long generation;
         lock (_databaseRatingGate) generation = _databaseRatingGeneration;
@@ -988,7 +1003,7 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
         await UiDispatcher.InvokeAsync(() =>
         {
             if (_disposed || !IsDatabaseRatingGenerationCurrent(generation) ||
-                !IsDatabaseRatingAvailable) return;
+                !IsDatabaseFeatureAvailable) return;
             file.NotifyRatingSourcesChanged();
             _projection.RefreshRatingProjection();
         }).ConfigureAwait(false);
@@ -1050,10 +1065,6 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
     {
         if (_groups.SameNameAsOnePhoto) return null;
         if (!policy.IsRatingSourceEnabled(RatingSourceIds.Sidecar)) return null;
-        bool hasSharedSidecar = group.Files
-            .SelectMany(member => member.RatingSources)
-            .Any(source => source.Source == XmpRatingSource.Sidecar);
-        if (!hasSharedSidecar) return null;
 
         var stems = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var member in group.Files) stems.Add(member.FileStem);
@@ -1068,6 +1079,40 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
         }
 
         if (others.Count == 0) return null;
+
+        // 既检查内存已发现的侧车，也按磁盘实时探测确认是否新出现共享 <stem>.xmp，避免 stale 内存跳过身份冲突拦截。
+        bool hasSharedSidecar = group.Files
+            .SelectMany(member => member.RatingSources)
+            .Any(source => source.Source == XmpRatingSource.Sidecar);
+        if (!hasSharedSidecar)
+        {
+            foreach (var member in group.Files)
+            {
+                var parent = await member.File.GetParentAsync(storageToken).ConfigureAwait(false);
+                if (parent is null) continue;
+                try
+                {
+                    var found = await XmpSidecarDiscovery
+                        .FindInFolderForWriteAsync(parent, member.FileStem + ".xmp", storageToken)
+                        .ConfigureAwait(false);
+                    if (found.Count > 0)
+                    {
+                        hasSharedSidecar = true;
+                        break;
+                    }
+                }
+                catch (OperationCanceledException) when (storageToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // 探测异常交由后续 RatingService 预检统一处理。
+                }
+            }
+        }
+
+        if (!hasSharedSidecar) return null;
         var (currentIdentity, _) = await ResolveGroupIdentityAsync(group, storageToken)
             .ConfigureAwait(false);
         if (currentIdentity is null) return null;

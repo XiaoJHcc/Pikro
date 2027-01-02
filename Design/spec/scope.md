@@ -48,7 +48,7 @@
 
 ## SCOPE-04 能力缺失如实呈现 · 应当
 
-- 平台能力上限不隐藏、不美化：RAW 优先走平台原生全分辨率 RAW 引擎（Apple `CIRawFilter` / Windows WIC），原生引擎不支持或不可用时统一演进至非原生全分辨率兜底（`rawmakase` / `pvrawdevelop`，Android 过渡期使用打包的 LibRaw `AndroidRawDecoder`）；原生库未交付或双路均不可用时退回内嵌预览，并如实记录解码来源与真实有效像素尺寸，停在已确认仅回落终态（保持非全分辨率 `IsProxy = true`、不循环重试 Full），绝不宣称全分辨率，亦不以回落预览写入 CV 特征持久化；物理 100% 不高于适应倍率时停在适应态，不显示大于实际的百分比（见 [image](image.md)）；色彩空间不可用时按实际可用空间呈现，不伪造广色域。已登记的能力限制：`SCOPE-04@ios`（RAW 回退 ImageIO 时的内嵌预览；CoreML 不可用时回退 CPU）、`SCOPE-04@android`（P3 协商失败回退 sRGB）。
+- 平台能力上限不隐藏、不美化：RAW 优先走平台原生全分辨率 RAW 引擎（Apple `CIRawFilter` / Windows WIC），原生引擎不支持或不可用时使用非原生全分辨率兜底（桌面端 `rawmakase` / `pvrawdevelop`、Android 内置 LibRaw `AndroidRawDecoder`）；原生库未交付或双路均不可用时退回内嵌预览，并如实记录解码来源与真实有效像素尺寸，停在已确认仅回落终态（保持非全分辨率 `IsProxy = true`、不循环重试 Full），绝不宣称全分辨率，亦不以回落预览写入 CV 特征持久化；物理 100% 不高于适应倍率时停在适应态，不显示大于实际的百分比（见 [image](image.md)）；色彩空间不可用时按实际可用空间呈现，不伪造广色域。已登记的能力限制：`SCOPE-04@ios`（RAW 回退 ImageIO 时的内嵌预览；CoreML 不可用时回退 CPU）、`SCOPE-04@android`（P3 协商失败回退 sRGB）。
 - 推理后端不可用（只能 CPU）记日志后按同一算法与同一结果继续，不静默换算法。
 - 缺模型、库为空、权限不足时显示失败或未提取状态，不长期停在"计算中"，不显示伪造分数或伪造徽标。
 - 失败可重试；重试与首次运行走同一路径，不改写已有成功结果。

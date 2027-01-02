@@ -12,7 +12,7 @@ namespace PhotoViewer.Core.Rating;
 
 public enum RatingWriteOutcome
 {
-    /// <summary>组内全部来源已写入并通过写后校验；只有这一结果可由上层同步数据库。</summary>
+    /// <summary>组内全部文件目标已写入并通过写后校验；<see cref="Applied"/> 与 <see cref="NoChange"/> 均允许上层同步数据库。</summary>
     Applied,
 
     /// <summary>组内全部来源本来就已经是目标值，没有发生任何物理修改。</summary>
@@ -870,6 +870,10 @@ public sealed class RatingService
             return false;
         }
 
+        // 未完成私有布局独占证明的 RAW 容器（如未覆盖的厂商私有 IFD/条带）：保守保持原图只读，交由侧车/数据库兜底。
+        if (detail.Contains(TiffXmpContainerAdapter.UnprovenVendorLayoutPrefix, StringComparison.Ordinal))
+            return true;
+
         if (probe.XmpDirectoryCount == 0)
             return detail.Contains(Strings.Reason.XmpMissingNoCreate, StringComparison.Ordinal) ||
                    detail.Contains(Strings.Reason.BigTiffUnsupported, StringComparison.Ordinal) ||
@@ -1608,7 +1612,8 @@ public sealed class RatingService
             PlannedOutcomes(group, []),
             Combine(Strings.Reason.RatingSourceReadFailed(Describe(exception)), Strings.Advice.NoFilesModified))
         {
-            UnsupportedOnlyFailure = IsUnsupportedFailure(exception),
+            // 来源发现/目录枚举失败（含目录不支持枚举）属于保守拒写，不得按“全文件稳定不支持”静默越过潜在侧车只写数据库。
+            UnsupportedOnlyFailure = false,
         };
 
     private static string SourceKey(RatingWriteSource source) =>

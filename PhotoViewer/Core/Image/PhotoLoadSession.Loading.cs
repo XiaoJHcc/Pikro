@@ -140,8 +140,10 @@ public sealed partial class PhotoLoadSession
                         if (_disposed || generation != _requestGeneration || cancellationToken.IsCancellationRequested) return false;
                         if (!_enhanceRequested || _image == null) return false;
                         if (proxyRequested && !IsSubstitute
-                            && (!IsProxy || (!(_image.IsFallbackPreview && !image.IsFallbackPreview)
-                                && Math.Max(image.Width, image.Height) <= Math.Max(_image.Width, _image.Height))))
+                            && (!IsProxy
+                                || (!_image.IsFallbackPreview && image.IsFallbackPreview)
+                                || (!(_image.IsFallbackPreview && !image.IsFallbackPreview)
+                                    && Math.Max(image.Width, image.Height) <= Math.Max(_image.Width, _image.Height))))
                             return false;
                         SetEnhancing(true);
                         return true;
@@ -166,10 +168,12 @@ public sealed partial class PhotoLoadSession
                 }
                 if (initial) _initialLoading = false;
                 if (!proxyRequested) _fullLoading = false;
-                // 真产物永远替换顶替预览；同尺寸下真开发代理优先取代回落预览代理。
+                // 真产物永远替换顶替预览；回落预览绝不覆盖真开发/常规代理；同级别按更大尺寸优先。
                 if (proxyRequested && _image != null && !IsSubstitute
-                    && (!IsProxy || (image != null && !(_image.IsFallbackPreview && !image.IsFallbackPreview)
-                        && Math.Max(image.Width, image.Height) <= Math.Max(_image.Width, _image.Height))))
+                    && (!IsProxy
+                        || (image != null && !_image.IsFallbackPreview && image.IsFallbackPreview)
+                        || (image != null && !(_image.IsFallbackPreview && !image.IsFallbackPreview)
+                            && Math.Max(image.Width, image.Height) <= Math.Max(_image.Width, _image.Height))))
                     return;
                 if (image == null)
                 {
@@ -186,7 +190,7 @@ public sealed partial class PhotoLoadSession
                 }
                 if (!proxyRequested) FullError = string.Empty;
                 bool proxy = image.IsFallbackPreview || !IsSourceResolution(image);
-                if (!proxyRequested && image.IsFallbackPreview) _fullFallbackOnly = true;
+                if (!proxyRequested && proxy) _fullFallbackOnly = true;
                 var decoded = image;
                 image = null;
                 if (_enhanceRequested && precomputedEnhanced != null)

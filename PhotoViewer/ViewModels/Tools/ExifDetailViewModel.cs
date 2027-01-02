@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using PhotoViewer.Core.Exif;
+using PhotoViewer.Core.Imaging;
 using PhotoViewer.Core.Library;
 using PhotoViewer.Core.Platform;
 using PhotoViewer.Core.Storage;
@@ -67,11 +68,8 @@ public class ExifDetailViewModel : ReactiveObject
 {
     private static readonly ILogger Log = AppLog.For<ExifDetailViewModel>();
 
-    private static readonly HashSet<string> RawExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "ARW", "CR2", "CR3", "NEF", "NRW", "RAF", "ORF", "RW2", "PEF",
-        "DNG", "SRW", "X3F", "3FR", "IIQ", "MOS", "ERF", "MEF", "MRW"
-    };
+    private static bool IsRawFormatLabel(string label)
+        => !string.IsNullOrEmpty(label) && RawFormatCatalog.IsRawExtension("." + label);
 
     private List<FormatEntry> _formats = new();
     /// <summary>全部可切换的格式列表（RAW 优先）</summary>
@@ -131,7 +129,7 @@ public class ExifDetailViewModel : ReactiveObject
         _formats = all;
 
         // 默认选 RAW；无 RAW 时选第一个
-        _selectedFormat = all.FirstOrDefault(f => RawExtensions.Contains(f.Label)) ?? all[0];
+        _selectedFormat = all.FirstOrDefault(f => IsRawFormatLabel(f.Label)) ?? all[0];
         _selectedFormat.IsSelected = true;
 
         // 若默认选中的格式未加载，立即触发加载
@@ -173,7 +171,7 @@ public class ExifDetailViewModel : ReactiveObject
         }
 
         var newSelected = effectiveFormats.FirstOrDefault(f => f.Label == previousLabel)
-            ?? effectiveFormats.FirstOrDefault(f => RawExtensions.Contains(f.Label))
+            ?? effectiveFormats.FirstOrDefault(f => IsRawFormatLabel(f.Label))
             ?? effectiveFormats[0];
 
         // 直接更新字段，绕过 setter，避免触发额外的 Groups 通知
@@ -217,8 +215,8 @@ public class ExifDetailViewModel : ReactiveObject
         // RAW 格式优先，同级按扩展名字母排序
         all.Sort((a, b) =>
         {
-            var aRaw = RawExtensions.Contains(a.Label);
-            var bRaw = RawExtensions.Contains(b.Label);
+            var aRaw = IsRawFormatLabel(a.Label);
+            var bRaw = IsRawFormatLabel(b.Label);
             if (aRaw != bRaw) return aRaw ? -1 : 1;
             return string.Compare(a.Label, b.Label, StringComparison.OrdinalIgnoreCase);
         });

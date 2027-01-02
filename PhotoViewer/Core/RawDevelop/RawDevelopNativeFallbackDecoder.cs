@@ -64,20 +64,14 @@ public sealed class RawDevelopNativeFallbackDecoder : IRawFallbackDecoder
         }
 
         long estimate = EstimateWorkingSet(fileLength, maxLongEdge);
-        if (!MemoryGovernor.TryAcquire(estimate, priority, out var permit)) return null;
-        using (permit)
-        {
-            try
-            {
-                if (!SingleFrame.Wait(0))
-                    SingleFrame.Wait(cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
+        if (!SingleFrame.Wait(0))
+            SingleFrame.Wait(cancellationToken);
 
-            try
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!MemoryGovernor.TryAcquire(estimate, priority, out var permit)) return null;
+            using (permit)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 PvNative.EnsureOk(PvNative.pv_cancel_create(out IntPtr cancel), "pv_cancel_create");
@@ -203,25 +197,25 @@ public sealed class RawDevelopNativeFallbackDecoder : IRawFallbackDecoder
                     _ = PvNative.pv_cancel_destroy(cancel);
                 }
             }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception exception) when (exception is EntryPointNotFoundException or DllNotFoundException or BadImageFormatException)
-            {
-                MarkUnavailable(exception);
-                return null;
-            }
-            catch (Exception exception)
-            {
-                if (Log.IsEnabled(LogLevel.Debug))
-                    Log.LogDebug(exception, "RAW 单帧兜底解码异常 {Path}", localPath);
-                return null;
-            }
-            finally
-            {
-                SingleFrame.Release();
-            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is EntryPointNotFoundException or DllNotFoundException or BadImageFormatException)
+        {
+            MarkUnavailable(exception);
+            return null;
+        }
+        catch (Exception exception)
+        {
+            if (Log.IsEnabled(LogLevel.Debug))
+                Log.LogDebug(exception, "RAW 单帧兜底解码异常 {Path}", localPath);
+            return null;
+        }
+        finally
+        {
+            SingleFrame.Release();
         }
     }
 

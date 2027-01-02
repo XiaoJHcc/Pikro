@@ -268,21 +268,20 @@ public sealed class PhotoGroup
 
     /// <summary>
     /// 组内全部文件来源只读：随机写入能力不可用，或文件本身是协议只读源。
-    /// 只读源优先展示数据库星级，数据库与只读来源的差异不构成组级错误冲突（RATING-01）。
     /// </summary>
     public bool IsReadOnlySourceGroup => Files.All(file =>
         file.File.Capabilities.RandomAccessWrite == StorageCapability.Unsupported
         || file.RatingSources.Any(source => source.Source == XmpRatingSource.Protocol));
 
     /// <summary>
-    /// 数据库来源快照：仅数据库开启时取组内首个非 null 的 <see cref="ImageFile.DatabaseRating"/>（代表优先）；
-    /// 未入库的照片保持 null，不因开启开关而凭空产生来源。
+    /// 数据库来源快照：星级数据库能力开放时取组内首个非 null 的 <see cref="ImageFile.DatabaseRating"/>（代表优先）；
+    /// 未入库的照片保持 null，不因功能开放而凭空产生来源。未勾选时仍保留在实际来源集合供来源浮窗与全未勾选回退只读展示（RATING-01）。
     /// </summary>
     public XmpRatingSnapshot? DatabaseRatingSnapshot
     {
         get
         {
-            if (!EnableRatingDatabase) return null;
+            if (!FeatureExposurePolicy.IsRatingDatabaseAvailable) return null;
             if (Representative.DatabaseRating is { } representativeRating) return representativeRating;
             foreach (var file in Files)
             {
@@ -294,7 +293,7 @@ public sealed class PhotoGroup
     }
 
     /// <summary>
-    /// 组内全部实际评分来源：先收磁盘/协议来源（按存储身份去重），数据库开启且有入库记录时再追加数据库来源。
+    /// 组内全部实际评分来源：先收磁盘/协议来源（按存储身份去重），星级数据库开放且有入库记录时再追加数据库来源。
     /// </summary>
     public IReadOnlyList<RatingSourceState> RatingSources
     {
@@ -437,6 +436,14 @@ public sealed class PhotoGroup
                 return false;
             if (source.IsStableUnsupported)
                 return false;
+        }
+        else if (source.Source == XmpRatingSource.Sidecar)
+        {
+            if (source.File.Capabilities.RandomAccessWrite == StorageCapability.Unsupported &&
+                source.File.Capabilities.AtomicReplace == StorageCapability.Unsupported)
+            {
+                return false;
+            }
         }
 
         return true;

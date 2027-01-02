@@ -125,6 +125,9 @@ public class ThumbnailListViewModel : ReactiveObject, IDisposable
         _subscriptions.Add(_host.Settings.ObserveProperty(nameof(SettingsViewModel.RatingDatabaseWriteMode), static s => s.RatingDatabaseWriteMode)
             .Skip(1)
             .Subscribe(_ => ApplyFilter()));
+        _subscriptions.Add(_host.Settings.ObserveProperty(nameof(SettingsViewModel.RatingSources), static s => s.RatingSources)
+            .Skip(1)
+            .Subscribe(_ => ApplyFilter()));
         _host.Settings.PresentationChanged += OnSettingsPresentationChanged;
 
         _filter.FilterChanged += OnFilterChanged;

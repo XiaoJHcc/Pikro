@@ -33,11 +33,12 @@ public sealed class ProfileCatalog
 
     public IDcpProfileFingerprint? DcpFingerprint => _dcpFingerprint;
 
-    public async Task<IReadOnlyList<ProfileCatalogEntry>> GetEntriesAsync(CancellationToken cancellationToken = default)
-    {
-        var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
-        return entries.ToArray();
-    }
+    public Task<IReadOnlyList<ProfileCatalogEntry>> GetEntriesAsync(CancellationToken cancellationToken = default)
+        => WithLockAsync<IReadOnlyList<ProfileCatalogEntry>>(async () =>
+        {
+            var entries = await LoadEntriesInternalAsync(cancellationToken).ConfigureAwait(false);
+            return entries.ToArray();
+        }, cancellationToken);
 
     public string GetContentPath(ProfileCatalogEntry entry)
     {
@@ -413,7 +414,8 @@ public sealed class ProfileCatalog
     private static class ProfileCatalogLockTable
     {
         private static readonly object TableGate = new();
-        private static readonly Dictionary<string, Entry> LocksByRoot = new(StringComparer.Ordinal);
+        private static readonly Dictionary<string, Entry> LocksByRoot = new(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
         private sealed class Entry
         {

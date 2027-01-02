@@ -10,7 +10,7 @@
 
 ## 2. 依赖与消费边界
 
-- **依赖**：B0 `Core.Design`、`Core.Diagnostics`、`Core.Imaging`、`Core.Platform`、`Core.Storage`；B1 `Core.Color`、`Core.Decoding`（含 `.Heif`）、`Core.Exif`、`Core.Memory`、`Core.Storage.IO`；B2 `Core.Library`。
+- **依赖**：B0 `Core.Design`、`Core.Diagnostics`、`Core.Imaging`、`Core.Platform`、`Core.Storage`；B1 `Core.Color`、`Core.Decoding`（含 `.Heif`）、`Core.Exif`、`Core.Memory`、`Core.RawDevelop`、`Core.Storage.IO`；B2 `Core.Library`。
 - **主要消费方**：B2 `Core.AI`；B3 `Bootstrap`、`ViewModels.Analysis`、`ViewModels.Main*`、`ViewModels.Settings`；B4 `PhotoViewer.Apple`、`PhotoViewer.Benchmark`（`StressFlipDriver`）与四端原生壳。
 - **硬边界**：`Core.Library` 零依赖本模块（只经 `IListThumbnailAccess` 消费）；本模块零依赖 `Core.AI`、`Core.Rating` 与 `ViewModels*`，严禁引用 UI 框架或原生位图类型。
 

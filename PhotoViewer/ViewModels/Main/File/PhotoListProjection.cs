@@ -323,7 +323,7 @@ public static class PhotoListProjection
 
             var state = file.RatingState;
             var rating = file.Rating;
-            // 数字档只按代表文件的内嵌值命中；代表为 Invalid/Unreadable/Conflict 时不命中任何数字档。
+            // 数字档按组级展示星级口径命中（RATING-01）；无效/不可读/冲突且无可用展示星级时不命中任何数字档。
             // 冲突是独立维度：数字命中不消除冲突，冲突也不改写数字结果。
             if (PhotoListProjection.HasNumericValue(state))
             {

@@ -158,9 +158,11 @@ public sealed class TiffXmpContainerAdapter : IXmpContainerAdapter
     }
 
     /// <summary>按 TIFF 结构有界遍历全部目录，并收集标准与厂商私有受保护范围。</summary>
+    internal const string UnprovenVendorLayoutPrefix = "未覆盖安全证明：";
+
     private sealed class Traversal
     {
-    private static readonly ILogger Log = AppLog.For<Traversal>();
+        private static readonly ILogger Log = AppLog.For<Traversal>();
 
         private readonly RangeReader _read;
         private readonly long _fileLength;
@@ -601,34 +603,62 @@ public sealed class TiffXmpContainerAdapter : IXmpContainerAdapter
                 uint rawVal = ReadUInt32(raw.Slice(8, 4), bigEndian);
 
                 int elemSize = TryTypeSize(type);
-                if (elemSize <= 0) continue;
+                if (elemSize <= 0)
+                {
+                    MarkUnprovenVendorLayout($"Olympus 私有目录含未识别数据类型（tag=0x{tag:X4}, type={type}）");
+                    return;
+                }
+
                 long byteLen = elemSize * (long)cnt;
                 if (byteLen > InlineValueCapacity)
                 {
                     long extStart = baseOffset + rawVal;
-                    if (extStart >= HeaderSize && byteLen <= _fileLength - extStart)
-                        _ranges.Add(new ProtectedRange(extStart, extStart + byteLen, "Olympus 私有数据"));
+                    if (extStart < HeaderSize || byteLen > _fileLength - extStart)
+                    {
+                        MarkUnprovenVendorLayout($"Olympus 私有数据越界（tag=0x{tag:X4}）");
+                        return;
+                    }
+
+                    _ranges.Add(new ProtectedRange(extStart, extStart + byteLen, "Olympus 私有数据"));
                 }
 
-                if (depth == 0 && tag is TagOlympusEquipment or TagOlympusCameraSettings or TagOlympusImageProcessing or TagOlympusRawInfo)
+                if (depth == 0 && tag is TagOlympusEquipment or TagOlympusCameraSettings or 0x2030 or 0x2031
+                    or TagOlympusImageProcessing or 0x2050 or TagOlympusRawInfo or 0x4000)
                 {
                     if (cnt == 1 && type is 4 or 13)
                     {
                         await ProtectOlympusSubTreeAsync(baseOffset + rawVal, baseOffset, bigEndian, depth + 1, cancellationToken)
                             .ConfigureAwait(false);
+                        if (_hasUnprovenVendorLayout) return;
+                    }
+                    else
+                    {
+                        MarkUnprovenVendorLayout($"Olympus 私有子目录编码未覆盖（tag=0x{tag:X4}, type={type}, count={cnt}）");
+                        return;
                     }
                 }
                 else if (depth == 0 && tag == TagOlympusThumbnail && byteLen > InlineValueCapacity)
                 {
                     long thumbOff = baseOffset + rawVal;
-                    if (thumbOff >= HeaderSize && byteLen <= _fileLength - thumbOff)
-                        _ranges.Add(new ProtectedRange(thumbOff, thumbOff + byteLen, "Olympus 私有缩略图"));
+                    if (thumbOff < HeaderSize || byteLen > _fileLength - thumbOff)
+                    {
+                        MarkUnprovenVendorLayout("Olympus 私有缩略图越界");
+                        return;
+                    }
+
+                    _ranges.Add(new ProtectedRange(thumbOff, thumbOff + byteLen, "Olympus 私有缩略图"));
                 }
                 else if (depth == 1)
                 {
                     if (tag == TagOlympusPreviewStart && cnt == 1 && type == 4) previewStart = rawVal;
                     else if (tag == TagOlympusPreviewLength && cnt == 1 && type == 4) previewLength = rawVal;
                 }
+            }
+
+            if (previewStart.HasValue != previewLength.HasValue)
+            {
+                MarkUnprovenVendorLayout("Olympus 预览图偏移与长度配对缺失");
+                return;
             }
 
             if (previewStart is { } pStart && previewLength is { } pLen && pLen > 0)
@@ -647,7 +677,9 @@ public sealed class TiffXmpContainerAdapter : IXmpContainerAdapter
         private void MarkUnprovenVendorLayout(string reason)
         {
             _hasUnprovenVendorLayout = true;
-            _unprovenVendorReason ??= reason;
+            _unprovenVendorReason ??= reason.StartsWith(UnprovenVendorLayoutPrefix, StringComparison.Ordinal)
+                ? reason
+                : UnprovenVendorLayoutPrefix + reason;
         }
 
         private void AddDataRange(TiffEntry entry, long totalSize)

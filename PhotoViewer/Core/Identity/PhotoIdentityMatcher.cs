@@ -171,6 +171,7 @@ public static class PhotoIdentityMatcher
     private static bool IsFullSignatureMatch(PhotoIdentityProbe probe, PhotoIdentityCandidate candidate)
     {
         var other = candidate.Probe;
+        if (HasIdentityFactConflict(probe, other)) return false;
         if (!SameWallTime(probe.CaptureWallTime, other.CaptureWallTime)) return false;
         if (!StemOrAliasMatches(probe.OriginalStem, candidate)) return false;
         if (!Compatible(probe.CameraModel, other.CameraModel, PhotoIdentityText.NormalizeUpper)) return false;
@@ -181,6 +182,7 @@ public static class PhotoIdentityMatcher
 
     private static bool IsRenamedExactMatch(PhotoIdentityProbe probe, PhotoIdentityProbe other)
     {
+        if (HasIdentityFactConflict(probe, other)) return false;
         if (PhotoIdentityText.NormalizeWallTime(probe.CaptureWallTime) is not { } probeTime ||
             PhotoIdentityText.NormalizeWallTime(other.CaptureWallTime) is not { } otherTime ||
             probeTime != otherTime)

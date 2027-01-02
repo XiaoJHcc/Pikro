@@ -18,7 +18,7 @@
 
 | 文件 | 分类 | 职责 |
 |---|---|---|
-| [MoveCommandParameter.cs](MoveCommandParameter.cs) | 共用 | 三张可排序表的 `FromIndex → ToIndex` 移动命令参数。 |
+| [MoveCommandParameter.cs](MoveCommandParameter.cs) | 共用 | 四张可排序表的 `FromIndex → ToIndex` 移动命令参数。 |
 | [SettingsViewModel.cs](SettingsViewModel.cs) | 主类 | live / draft / 隔离三种构造、仓库订阅、通用通知与编辑分发。 |
 | [SettingsViewModel.Persistence.cs](SettingsViewModel.Persistence.cs) | 共用 | 快照读写与单一保存循环；`SimilarityPanelExpanded` 走 `IViewStateStore`。 |
 | [SettingsViewModel.Presentation.cs](SettingsViewModel.Presentation.cs) | 共用 | `SettingsChangeImpact`、`PresentationChanged`、批次合并与正向白名单映射。 |
@@ -26,13 +26,13 @@
 | [SettingsViewModel.BitmapCache.cs](SettingsViewModel.BitmapCache.cs) | 文件 | 性能模式与 GB 缓存内存上限；默认值取 `IPerformanceBudget`，后台参数由 `PerformanceModePolicy` 推导，两行设备提示取 `DeviceCacheCapability`。 |
 | [SettingsViewModel.Layout.cs](SettingsViewModel.Layout.cs) | 布局/控制 | 布局模式、上下张按钮开关与缩放指示器开关。 |
 | [SettingsViewModel.Hotkeys.cs](SettingsViewModel.Hotkeys.cs) | 布局/控制 | 快捷键主/次绑定、冲突检测与格式化；按键录制由原生控件完成。 |
-| [SettingsViewModel.Rating.cs](SettingsViewModel.Rating.cs) | EXIF/星级 | 星级显隐、安全写回与数据库写入模式选项。 |
+| [SettingsViewModel.Rating.cs](SettingsViewModel.Rating.cs) | EXIF/星级 | 星级显隐、安全写回、星级来源勾选排序与自动新建 XMP 开关。 |
 | [SettingsViewModel.ExifDisplay.cs](SettingsViewModel.ExifDisplay.cs) | EXIF/星级 | EXIF 详情字段显隐、排序与中文化偏好。 |
 | [SettingsViewModel.AI.cs](SettingsViewModel.AI.cs) | AI | 相似阈值/数量与两类即时计算开关；清除特征数据库命令与入口由 `#if PHOTOVIEWER_DINO` 仅在 AI 版编译。 |
 
 ## 4. 本模块硬约束与延伸文档
 
 - **双通道分离**：`PresentationChanged(SettingsChangeImpact)`（`Layout`/`Navigator`/`Rating`/`Exif`/`Commands`/`InputBindings`/`FileProjection`/`Analysis`/`Similarity`/`Localization`）只服务原生壳结构刷新，文本与业务绑定走 `INotifyPropertyChanged` / ReactiveUI `Changed`。
-- **正向白名单与批次合并**：`GetPresentationImpact` 对未登记属性返回 `None`；`ApplySnapshot`、三张排序表与快捷键子项修改在最外层结束时只发一次合并标志；周期内存探测与诊断文本零展示事件。
+- **正向白名单与批次合并**：`GetPresentationImpact` 对未登记属性返回 `None`；`ApplySnapshot`、四张排序表与快捷键子项修改在最外层结束时只发一次合并标志；周期内存探测与诊断文本零展示事件。
 - **草稿不落盘**：live 构造提交至 `SettingsRepository`，draft 只写 `SettingsSession.Draft`，隔离构造不读写文件。
 - **延伸文档**：[Tools/SettingsDefaultsCheck](../../../Tools/AGENTS.md) · [DEV.md](../../../DEV.md)
