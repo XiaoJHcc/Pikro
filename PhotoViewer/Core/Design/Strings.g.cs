@@ -977,10 +977,6 @@ public static partial class Strings
         public static string ExifSafeRating => StringCatalog.Get("settings.exif.safeRating");
         /// <summary>settings.exif.safeRatingSubtitle (SETTINGS-09)：安全修改文件星级说明</summary>
         public static string ExifSafeRatingSubtitle => StringCatalog.Get("settings.exif.safeRatingSubtitle");
-        /// <summary>settings.exif.ratingDatabaseWriteMode.fileAndDatabase (SETTINGS-09)：数据库写入方式：同时写入文件与数据库</summary>
-        public static string ExifRatingDatabaseWriteModeFileAndDatabase => StringCatalog.Get("settings.exif.ratingDatabaseWriteMode.fileAndDatabase");
-        /// <summary>settings.exif.ratingDatabaseWriteMode.databaseOnly (SETTINGS-09)：数据库写入方式：仅写入数据库</summary>
-        public static string ExifRatingDatabaseWriteModeDatabaseOnly => StringCatalog.Get("settings.exif.ratingDatabaseWriteMode.databaseOnly");
         /// <summary>settings.exif.ratingSourcesGroup (SETTINGS-09)：EXIF/星级页星级来源分组标题</summary>
         public static string ExifRatingSourcesGroup => StringCatalog.Get("settings.exif.ratingSourcesGroup");
         /// <summary>settings.exif.autoCreateXmp (SETTINGS-09)：允许自动新建 XMP 开关</summary>
@@ -993,8 +989,6 @@ public static partial class Strings
         public static string RatingSourceStandard => StringCatalog.Get("settings.ratingSource.standard");
         /// <summary>settings.ratingSource.standardFormats (SETTINGS-09)：常规来源可写非 RAW 内嵌格式清单</summary>
         public static string RatingSourceStandardFormats => StringCatalog.Get("settings.ratingSource.standardFormats");
-        /// <summary>settings.ratingSource.database (SETTINGS-09)：星级来源：星级数据库</summary>
-        public static string RatingSourceDatabase => StringCatalog.Get("settings.ratingSource.database");
         /// <summary>settings.ai.threshold (SETTINGS-10)：相似度阈值项</summary>
         public static string AiThreshold => StringCatalog.Get("settings.ai.threshold");
         /// <summary>settings.ai.maxResults (SETTINGS-10)：相似聚类最多数量项</summary>
@@ -1610,8 +1604,6 @@ internal static class GeneratedStringTables
                 ["settings.control.zoomIndicator"] = "缩放时显示指示器",
                 ["settings.exif.autoCreateXmp"] = "允许自动新建XMP",
                 ["settings.exif.groupTitle"] = "EXIF显示",
-                ["settings.exif.ratingDatabaseWriteMode.databaseOnly"] = "仅写入星级数据库",
-                ["settings.exif.ratingDatabaseWriteMode.fileAndDatabase"] = "同时写入文件与数据库",
                 ["settings.exif.ratingSourcesGroup"] = "星级来源",
                 ["settings.exif.safeRating"] = "安全修改文件星级",
                 ["settings.exif.safeRatingSubtitle"] = "写回前校验文件状态，降低损坏原文件风险",
@@ -1663,7 +1655,6 @@ internal static class GeneratedStringTables
                 ["settings.layout.phoneName"] = "手机",
                 ["settings.layout.rowDesc"] = "胶片栏在顶部，适合宽屏横向浏览",
                 ["settings.layout.rowName"] = "上下",
-                ["settings.ratingSource.database"] = "星级数据库",
                 ["settings.ratingSource.raw"] = "RAW",
                 ["settings.ratingSource.sidecar"] = "外置XMP",
                 ["settings.ratingSource.standard"] = "常规",
@@ -2169,8 +2160,6 @@ internal static class GeneratedStringTables
                 ["settings.control.zoomIndicator"] = "Zoom Navigator",
                 ["settings.exif.autoCreateXmp"] = "Auto-Create Sidecar XMP",
                 ["settings.exif.groupTitle"] = "EXIF Fields",
-                ["settings.exif.ratingDatabaseWriteMode.databaseOnly"] = "Database Only",
-                ["settings.exif.ratingDatabaseWriteMode.fileAndDatabase"] = "Files & Database",
                 ["settings.exif.ratingSourcesGroup"] = "Rating Sources",
                 ["settings.exif.safeRating"] = "Safe Rating Writes",
                 ["settings.exif.safeRatingSubtitle"] = "Verify file integrity before writing to protect original files",
@@ -2222,7 +2211,6 @@ internal static class GeneratedStringTables
                 ["settings.layout.phoneName"] = "Phone",
                 ["settings.layout.rowDesc"] = "Filmstrip at top, suited for wide windows",
                 ["settings.layout.rowName"] = "Top & Bottom",
-                ["settings.ratingSource.database"] = "Rating Database",
                 ["settings.ratingSource.raw"] = "RAW",
                 ["settings.ratingSource.sidecar"] = "Sidecar XMP",
                 ["settings.ratingSource.standard"] = "Standard",

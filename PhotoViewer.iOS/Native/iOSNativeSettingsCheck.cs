@@ -269,6 +269,33 @@ internal static class iOSNativeSettingsCheck
             if (ratingSection != 1
                 || page.TitleForHeader(page.TableView, ratingSection) != Strings.Settings.ExifRatingSourcesGroup)
                 throw new InvalidOperationException($"EXIF 页缺少紧随顶部区块的星级来源分组：{ratingSection}");
+
+            // SETTINGS-09：校验「允许自动新建 XMP」随「外置 XMP」禁用且保留配置，以及「常规」行圆圈 i 不误触勾选。
+            var autoSwitch = page.AutoCreateXmpSwitch
+                ?? throw new InvalidOperationException("EXIF 页缺少「允许自动新建 XMP」开关");
+            var sidecarSource = page.Settings.RatingSources
+                .First(item => item.Id == PhotoViewer.Core.Settings.RatingSourceIds.Sidecar);
+            var standardSource = page.Settings.RatingSources
+                .First(item => item.Id == PhotoViewer.Core.Settings.RatingSourceIds.Standard);
+            bool savedAutoCreate = page.Settings.AutoCreateXmpSidecar;
+            bool savedSidecar = sidecarSource.IsEnabled;
+            sidecarSource.IsEnabled = true;
+            if (!autoSwitch.Enabled)
+                throw new InvalidOperationException("启用「外置 XMP」时「允许自动新建 XMP」开关未启用");
+            sidecarSource.IsEnabled = false;
+            if (autoSwitch.Enabled)
+                throw new InvalidOperationException("关闭「外置 XMP」时「允许自动新建 XMP」开关未禁用");
+            if (page.Settings.AutoCreateXmpSidecar != savedAutoCreate)
+                throw new InvalidOperationException("禁用「允许自动新建 XMP」时丢失了已保存配置");
+            sidecarSource.IsEnabled = savedSidecar;
+            page.TableView.LayoutIfNeeded();
+            var infoButton = page.InfoButtonForChecks(standardSource)
+                ?? throw new InvalidOperationException("EXIF 页星级来源「常规」行缺少圆圈 i 信息按钮");
+            bool standardBefore = standardSource.IsEnabled;
+            infoButton.SendActionForControlEvents(UIControlEvent.TouchUpInside);
+            if (standardSource.IsEnabled != standardBefore)
+                throw new InvalidOperationException("点按「常规」行信息按钮误切换了行勾选状态");
+            page.DismissInfoPopoverForChecks();
             int section = page.ExifDisplaySectionIndex;
             if (section != ratingSection + 1)
                 throw new InvalidOperationException($"EXIF 显示分组应紧随星级来源分组：{section}");

@@ -1260,6 +1260,17 @@ internal sealed class iOSNativeExifSettingsViewController : iOSNativeSettingsFor
     /// <summary>自动新建 XMP 开关（验收核对禁用态绑定）。</summary>
     internal UISwitch? AutoCreateXmpSwitch => _autoCreateXmpSwitch;
 
+    /// <summary>常规来源行信息按钮（验收核对点按不误触勾选）。</summary>
+    internal UIButton? InfoButtonForChecks(SettingsViewModel.RatingSourceItem item)
+        => _infoButtons.TryGetValue(item, out var button) ? button : null;
+
+    /// <summary>验收后收起当前弹出的格式清单浮窗。</summary>
+    internal void DismissInfoPopoverForChecks()
+    {
+        if (_presentedInfoPopover != null && _presentedInfoPopover.TryGetTarget(out var presented))
+            presented.DismissViewController(false, null);
+    }
+
     public iOSNativeExifSettingsViewController(SettingsViewModel settings)
         : base(settings)
     {

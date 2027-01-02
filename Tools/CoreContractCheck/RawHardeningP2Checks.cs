@@ -9,6 +9,7 @@ using PhotoViewer.Core.Identity;
 using PhotoViewer.Core.Library;
 using PhotoViewer.Core.Platform;
 using PhotoViewer.Core.Rating;
+using PhotoViewer.Core.Rating.Sync;
 using PhotoViewer.Core.Settings;
 using PhotoViewer.Core.Storage;
 using PhotoViewer.Core.Storage.IO;
@@ -60,6 +61,9 @@ internal static class RawHardeningP2Checks
 
         c.Section("P2 全部内嵌可写不新建冗余 .xmp");
         await CheckNoRedundantSidecarAsync(c, root);
+
+        c.Section("P2 同步执行器受控 XML 原子替换与失败路径外部来源增删复核");
+        await CheckSyncExecutorSidecarReplaceAndCommitFailureSourceSetChangeAsync(c, root);
     }
 
     private static async Task CheckStableUnsupportedFlagAsync(Checks c, string root)
@@ -533,6 +537,76 @@ internal static class RawHardeningP2Checks
         c.Equal("HEIF 内嵌写后为 5",
             5, (await XmpRatingStoreFactory.Create(new LocalFileRef(heifPath)).ReadAsync()).Value);
         c.True("全部内嵌一致无冲突", !representative.HasRatingConflict);
+    }
+
+    private static async Task CheckSyncExecutorSidecarReplaceAndCommitFailureSourceSetChangeAsync(Checks c, string root)
+    {
+        // 1) RatingSyncExecutor 对缺 xmp:Rating 的 ACR19 外部侧车自动切换 EXIF-03 受控 XML 原子替换。
+        var syncDir = CreateSubDir(root, "p2-sync-acr-replace");
+        var stdDir = CreateSubDir(root, "p2-sync-acr-std");
+        var rawPath = CopyFixture("Fixtures/raw/A7C01489.ARW", syncDir, "shot.ARW");
+        var stdPath = CopyFixture("Fixtures/raw/A7C01489.ARW", stdDir, "shot.ARW");
+        await XmpRatingStoreFactory.Create(new LocalFileRef(stdPath)).WriteAsync(5, safeMode: true);
+        // 基于真实 ACR19 侧车移除 xmp:Rating，构造缺 Rating 且无原位改写槽位的外部侧车。
+        string acrXml = await File.ReadAllTextAsync(ResolveRepoFile(AcrFixture), Encoding.UTF8);
+        acrXml = System.Text.RegularExpressions.Regex.Replace(acrXml, @"\s+xmp:Rating=""[^""]*""", string.Empty);
+        var acrPath = Path.Combine(syncDir, "shot.xmp");
+        await File.WriteAllTextAsync(acrPath, acrXml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        byte[] acrBefore = await File.ReadAllBytesAsync(acrPath);
+        var stdRef = new LocalFolderRef(stdDir);
+        var dstRef = new LocalFolderRef(syncDir);
+        var workspace = await RatingSyncWorkspaceBuilder.BuildAsync([stdRef, dstRef]);
+        var stdCol = workspace.AllColumns.Single(col =>
+            col.Kind == RatingSyncColumnKind.EmbeddedFormat
+            && workspace.Scopes.Single(s => s.Id == col.ScopeId).Folder?.StorageId == stdRef.StorageId);
+        var xmpCol = workspace.AllColumns.Single(col =>
+            col.Kind == RatingSyncColumnKind.SidecarXmp
+            && workspace.Scopes.Single(s => s.Id == col.ScopeId).Folder?.StorageId == dstRef.StorageId);
+
+        var syncPlan = RatingSyncPlanner.BuildPlan(
+            workspace,
+            new RatingSyncPlanOptions(
+                stdCol.Id,
+                new HashSet<string>(StringComparer.Ordinal) { xmpCol.Id },
+                RatingSyncConflictPolicy.OverwriteTarget,
+                AllowCreateSidecar: false));
+        var syncResult = await RatingSyncExecutor.ExecuteAsync(syncPlan, safeMode: true);
+        c.Equal("同步执行器受控替换缺 Rating 侧车成功数 1", 1, syncResult.SucceededCount);
+        c.Equal("同步执行器失败数 0", 0, syncResult.FailedCount);
+        var afterSidecar = await RatingSourceReader.ReadSidecarAsync(new LocalFileRef(acrPath));
+        c.Equal("同步受控替换后侧车星级为 5", 5, afterSidecar.Snapshot.Value);
+        byte[] acrAfter = await File.ReadAllBytesAsync(acrPath);
+        c.True("同步受控替换后保持 ACR 调色节点完整",
+            XmpDevelopEditor.VerifySidecarRatingPacket(acrBefore, acrAfter, 5).Succeeded);
+        _ = rawPath;
+
+        // 2) RatingService 提交阶段失败且期间外部新增侧车：即使已写目标回滚，结果也必须报 Partial 而非 RolledBack。
+        var partialDir = CreateSubDir(root, "p2-commit-fail-added-sidecar");
+        var jpgA = CopyFixture("Fixtures/jpeg/color-srgb.jpg", partialDir, "pair.jpg");
+        var heifA = CopyFixture("Fixtures/heif/color-srgb.heic", partialDir, "pair.hif");
+        var extraSidecar = Path.Combine(partialDir, "pair.xmp");
+        var imgJpg = new ImageFile(new LocalFileRef(jpgA));
+        var imgHeif = new ImageFile(new LocalFileRef(heifA));
+        var rules = new[]
+        {
+            new PhotoFormatRule("jpg", "JPG", [".jpg"]),
+            new PhotoFormatRule("heif", "HEIF", [".hif"]),
+        };
+        var group = PhotoGroupMap.Build([imgJpg, imgHeif], true, rules)
+            .GroupFor(imgJpg)!;
+        var service = new RatingService
+        {
+            BeforeFirstCommitForTest = () =>
+            {
+                // 首个目标提交前删除第二目标触发提交失败，同时在目录中外部新增一个 .xmp 侧车。
+                File.Delete(heifA);
+                File.WriteAllBytes(extraSidecar, SidecarPacket(2));
+                return Task.CompletedTask;
+            },
+        };
+        var result = await service.SetRatingAsync(group, 4, safeMode: true);
+        c.Equal("提交失败期间外部新增侧车必须报告 Partial", RatingWriteOutcome.Partial, result.Outcome);
     }
 
     // ---------------------------------------------------------------- 工具

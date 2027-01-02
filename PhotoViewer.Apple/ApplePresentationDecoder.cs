@@ -188,10 +188,11 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
         CancellationToken cancellationToken)
     {
         if (RawFallbackServices.SparsePreview is not { IsAvailable: true } sparse) return null;
+        int limit = maxLongEdge is > 0 ? maxLongEdge.Value : 2048;
         RawSparsePreviewResult? preview;
         try
         {
-            preview = sparse.TryExtract(path, 2048, allowSmaller: true, cancellationToken);
+            preview = sparse.TryExtract(path, limit, allowSmaller: true, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -208,7 +209,6 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
         int sourceHeight = preview.SourceHeight > 0 ? preview.SourceHeight : preview.PreviewHeight;
         if (sourceWidth <= 0 || sourceHeight <= 0) return null;
         int orientation = preview.ExifOrientation is >= 1 and <= 8 ? preview.ExifOrientation : 1;
-        int limit = maxLongEdge is > 0 ? maxLongEdge.Value : 2048;
         try
         {
             using var data = NSData.FromArray(bytes);
@@ -225,7 +225,9 @@ public sealed class ApplePresentationDecoder : IPresentationImageDecoder, IQuick
             cancellationToken.ThrowIfCancellationRequested();
             int width = checked((int)image.Width);
             int height = checked((int)image.Height);
-            DecodeSource decodeSource = FallbackPreviewSource(width, height, sourceWidth, sourceHeight);
+            int unscaledWidth = preview.PreviewWidth > 0 ? preview.PreviewWidth : width;
+            int unscaledHeight = preview.PreviewHeight > 0 ? preview.PreviewHeight : height;
+            DecodeSource decodeSource = FallbackPreviewSource(unscaledWidth, unscaledHeight, sourceWidth, sourceHeight);
             return encoding == PixelEncoding.RgbaF16
                 ? DecodeLinearF16(image, width, height, sourceWidth, sourceHeight, orientation, decodeSource, cancellationToken)
                 : DecodeDisplayP3(image, width, height, sourceWidth, sourceHeight, orientation, 0, decodeSource, cancellationToken);

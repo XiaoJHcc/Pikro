@@ -550,7 +550,14 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
             if (retained is { } resident) geometry = (resident.Image.Width, resident.Image.Height);
             else if (identity is not null) geometry = WindowsRawDecoder.TryGetSize(path);
             var estimate = EstimateScratchBytes(geometry, target.FallbackMaxLongEdge);
-            if (!TryAcquireScratch((retained is null ? estimate.SourceBytes : 0) + estimate.ScaledBytes, out scratch))
+            long initialScratchBytes = retained is not null
+                ? estimate.ScaledBytes
+                : identity is not null
+                    ? (estimate.SourceBytes > 0
+                        ? estimate.SourceBytes + estimate.ScaledBytes
+                        : EstimateUnknownRawScratchBytes(path))
+                    : 0;
+            if (!TryAcquireScratch(initialScratchBytes, out scratch))
             {
                 return null;
             }
@@ -579,7 +586,10 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
                     var nativeFallback = await TryDecodeNativeRawFallbackAsync(
                         path, target, encoding, cancellationToken).ConfigureAwait(false);
                     if (nativeFallback is not null) return nativeFallback;
-                    if (!TryAcquireScratch(estimate.SourceBytes + estimate.ScaledBytes, out scratch)) return null;
+                    long previewBytes = estimate.SourceBytes > 0
+                        ? estimate.SourceBytes + estimate.ScaledBytes
+                        : EstimateUnknownEmbeddedPreviewBytes(path);
+                    if (!TryAcquireScratch(previewBytes, out scratch)) return null;
                     source = await Task.Run(() => WindowsRawDecoder.DecodeEmbeddedFullPreview(path), cancellationToken)
                         .ConfigureAwait(false);
                     if (source is null) return null;
@@ -591,6 +601,7 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
                 var nativeFallback = await TryDecodeNativeRawFallbackAsync(
                     path, target, encoding, cancellationToken).ConfigureAwait(false);
                 if (nativeFallback is not null) return nativeFallback;
+                if (!TryAcquireScratch(EstimateUnknownEmbeddedPreviewBytes(path), out scratch)) return null;
                 source = await Task.Run(() => WindowsRawDecoder.DecodeEmbeddedFullPreview(path), cancellationToken)
                     .ConfigureAwait(false);
                 if (source is null) return null;
@@ -708,6 +719,40 @@ public sealed class WindowsPresentationDecoder : IPresentationImageDecoder, IQui
         long width = Math.Max(1, (long)Math.Round(size.Width * ratio));
         long height = Math.Max(1, (long)Math.Round(size.Height * ratio));
         return (sourceBytes, width * height * bytesPerPixel);
+    }
+
+    /// <summary>几何未知时按文件体积给出保守的 WIC 全图开发准入估算，防止 0 字节跳过准入。</summary>
+    private static long EstimateUnknownRawScratchBytes(string path)
+    {
+        const long minBytes = 64L << 20;
+        const long maxBytes = 256L << 20;
+        try
+        {
+            long len = new FileInfo(path).Length;
+            if (len <= 0) return minBytes;
+            return len > maxBytes / 4 ? maxBytes : Math.Clamp(len * 4L, minBytes, maxBytes);
+        }
+        catch
+        {
+            return minBytes;
+        }
+    }
+
+    /// <summary>几何未知时按文件体积给出保守的内嵌回落预览准入估算。</summary>
+    private static long EstimateUnknownEmbeddedPreviewBytes(string path)
+    {
+        const long minBytes = 16L << 20;
+        const long maxBytes = 96L << 20;
+        try
+        {
+            long len = new FileInfo(path).Length;
+            if (len <= 0) return minBytes;
+            return len > maxBytes / 2 ? maxBytes : Math.Clamp(len * 2L, minBytes, maxBytes);
+        }
+        catch
+        {
+            return minBytes;
+        }
     }
 
     /// <summary>RAW 入口的临时像素准入;无临时分配时无需申请。</summary>

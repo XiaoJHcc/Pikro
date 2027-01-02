@@ -875,23 +875,13 @@ public sealed partial class MacMainWindow : IDisposable
     }
 
     /// <summary>
-    /// RATING-04 / RATING-07：卡片直接触控长按打开星级弹窗——冲突时列出全部来源，
-    /// 非冲突时打开单条目星级弹窗并复用同一原生浮窗宿主。
+    /// RATING-04 / RATING-07：卡片直接触控长按打开星级弹窗——统一经共享 <see cref="RatingSourcesViewModel"/>
+    /// 保持订阅：单来源非冲突收拢为单条目，多来源或冲突列出全部来源，打开期间外部新出现来源时实时切换。
     /// </summary>
     internal void ShowCardTouchRatingPopup(ImageFile file, NSView anchor)
     {
         if (_main.FolderVM.IsFolderUnavailable) return;
-        _shakePopover.Close();
-        _ratingSources.Close();
-        int sourceCount = file.Group?.RatingSources.Count ?? file.RatingSources.Count;
-        if (file.HasRatingConflict || sourceCount > 1)
-        {
-            ShowRatingSources(file, anchor);
-            return;
-        }
-        var rect = anchor.ConvertRectToView(anchor.Bounds, _root);
-        _ratingSources.ShowSingleCard(file, _root, rect,
-            _main.IsRowLayout ? NSRectEdge.MaxYEdge : NSRectEdge.MaxXEdge);
+        ShowRatingSources(file, anchor);
     }
 
     /// <summary>FILM-05：卡片抖动图标点击入口——只弹抖动判定浮层，不切换主图。</summary>

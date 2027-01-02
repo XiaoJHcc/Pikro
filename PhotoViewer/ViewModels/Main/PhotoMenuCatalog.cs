@@ -99,17 +99,6 @@ public static class PhotoShareMenuCatalog
         ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif",
     };
 
-    private static readonly HashSet<string> RawExtensions = BuildRawExtensions();
-
-    private static HashSet<string> BuildRawExtensions()
-    {
-        var set = new HashSet<string>(RawFormatCatalog.Extensions, StringComparer.OrdinalIgnoreCase)
-        {
-            ".x3f", ".mos", ".erf", ".mef", ".mrw",
-        };
-        return set;
-    }
-
     /// <summary>为当前照片生成分享选项；无照片时返回空列表。</summary>
     /// <param name="currentFile">当前选中的照片。</param>
     /// <returns>按主文件优先排列的原文件项，及按需追加的转换 JPG 项。</returns>
@@ -188,11 +177,7 @@ public static class PhotoShareMenuCatalog
     }
 
     private static bool IsRawFile(ImageFile file)
-    {
-        if (RawLoader.IsRawFile(file.File)) return true;
-        string ext = Path.GetExtension(file.Name);
-        return !string.IsNullOrEmpty(ext) && RawExtensions.Contains(ext);
-    }
+        => RawLoader.IsRawFile(file.File) || RawFormatCatalog.IsRawExtension(Path.GetExtension(file.Name));
 }
 
 /// <summary>

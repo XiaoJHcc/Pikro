@@ -735,7 +735,10 @@ public sealed partial class PhotoRatingCoordinator : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             if (file.FolderAccessToken.IsCancellationRequested) continue;
             bool diskAffected = affectedFileIds.Contains(file.File.StorageId.Value)
-                || currentFolderSidecarCreated;
+                || currentFolderSidecarCreated
+                || file.RatingSources.Any(source =>
+                    source.Source == XmpRatingSource.Sidecar
+                    && affectedFileIds.Contains(source.File.StorageId.Value));
             if (diskAffected)
             {
                 var group = ResolveGroup(file);

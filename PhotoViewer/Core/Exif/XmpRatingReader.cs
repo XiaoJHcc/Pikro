@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using PhotoViewer.Core.Diagnostics;
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Xml;
 using MetadataExtractor;
@@ -205,12 +206,12 @@ public static class XmpRatingReader
         await using var stream = await file.OpenMetadataReadAsync(cancellationToken).ConfigureAwait(false);
         var directories = ImageMetadataReader.ReadMetadata(stream);
         var xmpDirectories = directories.OfType<XmpDirectory>().ToArray();
-        return (ReadDirectories(xmpDirectories), xmpDirectories.Length > 0);
+        return (ReadEmbeddedDirectoriesWithNulFallback(stream, xmpDirectories), xmpDirectories.Length > 0);
     }
 
     /// <summary>
     /// 统一解析已打开元数据流的内嵌评分快照：Fujifilm <c>.raf</c> 走容器级只读 APP1 解析，
-    /// 其余格式从已解析目录读取，确保 EXIF 详情、身份探针、列表与独立读取口径完全一致。
+    /// 其余格式从已解析目录读取并在 TIFF tag 700 尾随 NUL 导致 XmpMeta 为空时做一致归一化。
     /// </summary>
     internal static XmpRatingSnapshot ReadEmbeddedFromStream(
         string fileName,
@@ -220,7 +221,7 @@ public static class XmpRatingReader
     {
         if (RafReadOnlyXmpReader.IsRafFile(fileName) && stream.CanSeek)
             return RafReadOnlyXmpReader.ReadFromStream(stream, cancellationToken);
-        return ReadDirectories(directories.OfType<XmpDirectory>());
+        return ReadEmbeddedDirectoriesWithNulFallback(stream, directories.OfType<XmpDirectory>().ToArray());
     }
 
     /// <summary>
@@ -238,9 +239,15 @@ public static class XmpRatingReader
             .OfType<XmpDirectory>()
             .ToArray();
 
-        var hasNullMeta = directories.Any(directory => directory.XmpMeta == null);
-        var hasExtended = directories.Any(directory =>
-            directory.XmpMeta?.GetProperty(XmpNoteNamespace, "HasExtendedXMP")?.Value != null);
+        IXmpMeta? singleRecoveredMeta = null;
+        if (directories.Length == 1 && directories[0].XmpMeta == null && stream.CanSeek)
+            singleRecoveredMeta = TryParseTiffTag700AfterNulTrim(stream);
+
+        var hasNullMeta = singleRecoveredMeta == null && directories.Any(directory => directory.XmpMeta == null);
+        var hasExtended = singleRecoveredMeta != null
+            ? singleRecoveredMeta.GetProperty(XmpNoteNamespace, "HasExtendedXMP")?.Value != null
+            : directories.Any(directory =>
+                directory.XmpMeta?.GetProperty(XmpNoteNamespace, "HasExtendedXMP")?.Value != null);
 
         XmpRatingSnapshot snapshot;
         if (directories.Length == 0)
@@ -265,10 +272,133 @@ public static class XmpRatingReader
         }
         else
         {
-            snapshot = Read(directories[0].XmpMeta);
+            snapshot = Read(singleRecoveredMeta ?? directories[0].XmpMeta);
         }
 
         return new EmbeddedRatingProbe(directories.Length, hasExtended, hasNullMeta, snapshot);
+    }
+
+    private static XmpRatingSnapshot ReadEmbeddedDirectoriesWithNulFallback(
+        Stream stream,
+        XmpDirectory[] xmpDirectories)
+    {
+        if (xmpDirectories.Length == 1 && xmpDirectories[0].XmpMeta == null && stream.CanSeek)
+        {
+            var recovered = TryParseTiffTag700AfterNulTrim(stream);
+            if (recovered != null)
+                return ReadSafely(recovered, XmpRatingSource.Embedded);
+        }
+
+        return ReadDirectories(xmpDirectories);
+    }
+
+    /// <summary>
+    /// 仅当 TIFF 家族（含 ORF/RW2）IFD0 tag 700 存在合法 <c>&lt;?xpacket end='w|r'?&gt;</c>
+    /// 之后的尾随 NUL 填充且 MetadataExtractor 留下空 <c>XmpMeta</c> 时，裁去尾随 NUL 并重新解析；
+    /// 其它任意格式错误或无尾随 NUL 一律返回 null，绝不掩盖真实损坏包。
+    /// </summary>
+    private static IXmpMeta? TryParseTiffTag700AfterNulTrim(Stream stream)
+    {
+        long savedPos = stream.Position;
+        try
+        {
+            long length = stream.Length;
+            if (length < 8) return null;
+            stream.Position = 0;
+            Span<byte> header = stackalloc byte[8];
+            if (!TryReadExact(stream, header)) return null;
+
+            bool bigEndian;
+            if (header[0] == (byte)'I' && header[1] == (byte)'I') bigEndian = false;
+            else if (header[0] == (byte)'M' && header[1] == (byte)'M') bigEndian = true;
+            else return null;
+
+            ushort magic = bigEndian
+                ? BinaryPrimitives.ReadUInt16BigEndian(header.Slice(2, 2))
+                : BinaryPrimitives.ReadUInt16LittleEndian(header.Slice(2, 2));
+            if (magic is not (42 or 0x4F52 or 0x5352 or 0x0055)) return null;
+
+            uint ifd0Offset = bigEndian
+                ? BinaryPrimitives.ReadUInt32BigEndian(header.Slice(4, 4))
+                : BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(4, 4));
+            if (ifd0Offset < 8 || ifd0Offset + 2L > length) return null;
+
+            stream.Position = ifd0Offset;
+            Span<byte> countBuf = stackalloc byte[2];
+            if (!TryReadExact(stream, countBuf)) return null;
+            ushort entryCount = bigEndian
+                ? BinaryPrimitives.ReadUInt16BigEndian(countBuf)
+                : BinaryPrimitives.ReadUInt16LittleEndian(countBuf);
+            if (entryCount == 0 || entryCount > 4096) return null;
+
+            long tableBytes = entryCount * 12L;
+            if (ifd0Offset + 2L + tableBytes > length) return null;
+            byte[] table = new byte[tableBytes];
+            if (!TryReadExact(stream, table)) return null;
+
+            bool found = false;
+            long packetOffset = 0;
+            int packetLength = 0;
+            for (int i = 0; i < entryCount; i++)
+            {
+                var entry = table.AsSpan(i * 12, 12);
+                ushort tag = bigEndian
+                    ? BinaryPrimitives.ReadUInt16BigEndian(entry)
+                    : BinaryPrimitives.ReadUInt16LittleEndian(entry);
+                if (tag != 0x02BC) continue;
+                if (found) return null; // 多 tag 700 交给原始路径报错
+
+                ushort type = bigEndian
+                    ? BinaryPrimitives.ReadUInt16BigEndian(entry.Slice(2, 2))
+                    : BinaryPrimitives.ReadUInt16LittleEndian(entry.Slice(2, 2));
+                uint count = bigEndian
+                    ? BinaryPrimitives.ReadUInt32BigEndian(entry.Slice(4, 4))
+                    : BinaryPrimitives.ReadUInt32LittleEndian(entry.Slice(4, 4));
+                if (type is not (1 or 7) || count == 0 || count > 16 * 1024 * 1024) return null;
+
+                long offset = count <= 4
+                    ? ifd0Offset + 2L + i * 12L + 8L
+                    : (bigEndian
+                        ? BinaryPrimitives.ReadUInt32BigEndian(entry.Slice(8, 4))
+                        : BinaryPrimitives.ReadUInt32LittleEndian(entry.Slice(8, 4)));
+                if (offset < 8 || offset + count > length) return null;
+
+                found = true;
+                packetOffset = offset;
+                packetLength = (int)count;
+            }
+
+            if (!found) return null;
+
+            byte[] packet = new byte[packetLength];
+            stream.Position = packetOffset;
+            if (!TryReadExact(stream, packet)) return null;
+
+            byte[] trimmed = TrimTrailingNulAfterXpacketEnd(packet);
+            if (trimmed.Length == packet.Length) return null;
+
+            return XmpMetaFactory.ParseFromBuffer(trimmed);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (stream.CanSeek) stream.Position = savedPos;
+        }
+    }
+
+    private static bool TryReadExact(Stream stream, Span<byte> buffer)
+    {
+        int readTotal = 0;
+        while (readTotal < buffer.Length)
+        {
+            int n = stream.Read(buffer[readTotal..]);
+            if (n <= 0) return false;
+            readTotal += n;
+        }
+        return true;
     }
 
     /// <summary>

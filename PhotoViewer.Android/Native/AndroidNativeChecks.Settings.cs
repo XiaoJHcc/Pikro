@@ -420,6 +420,30 @@ internal static partial class AndroidNativeChecks
             && Math.Abs(rsRow.Height - compactRow) <= 1 && rsRow.MinHeight == compactRow
             && Math.Abs(rsRow.CheckGlyphLeft - cardPadding) <= 1,
             LayoutText(ratingSourceRow, $"{compactRow}px / left={cardPadding}px"));
+
+        var autoCreateSwitch = sheet.AutoCreateXmpSwitchForChecks;
+        var sidecarSource = sheet.Settings.RatingSources
+            .First(item => item.Id == PhotoViewer.Core.Settings.RatingSourceIds.Sidecar);
+        int standardIndex = sheet.Settings.RatingSources
+            .ToList()
+            .FindIndex(item => item.Id == PhotoViewer.Core.Settings.RatingSourceIds.Standard);
+        var standardSource = sheet.Settings.RatingSources[standardIndex];
+        bool autoBefore = sheet.Settings.AutoCreateXmpSidecar;
+        bool sidecarBefore = sidecarSource.IsEnabled;
+        sidecarSource.IsEnabled = true;
+        bool enabledWhenOn = autoCreateSwitch?.Enabled == true;
+        sidecarSource.IsEnabled = false;
+        bool disabledWhenOff = autoCreateSwitch?.Enabled == false;
+        bool preservedValue = sheet.Settings.AutoCreateXmpSidecar == autoBefore;
+        sidecarSource.IsEnabled = sidecarBefore;
+        Check("关闭外置 XMP 时允许自动新建 XMP 禁用且保留配置",
+            autoCreateSwitch != null && enabledWhenOn && disabledWhenOff && preservedValue,
+            $"enabledWhenOn={enabledWhenOn} disabledWhenOff={disabledWhenOff} preserved={preservedValue}");
+        bool standardBefore = standardSource.IsEnabled;
+        bool clickedInfo = sheet.ClickRatingSourceInfoForChecks(standardIndex);
+        Check("点按常规行圆圈 i 信息按钮不误切换行勾选",
+            clickedInfo && standardSource.IsEnabled == standardBefore,
+            $"clickedInfo={clickedInfo} enabledBefore={standardBefore} enabledAfter={standardSource.IsEnabled}");
         var exifRow = sheet.ExifRowLayoutForChecks(0);
         Check("EXIF 单行列表统一 48dp 最小行高",
             exifRow is { } exif && Math.Abs(exif.Height - compactRow) <= 1 && exif.MinHeight == compactRow,

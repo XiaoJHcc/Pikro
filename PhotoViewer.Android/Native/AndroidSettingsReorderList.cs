@@ -107,6 +107,21 @@ internal sealed class AndroidSettingsReorderList : RecyclerView
         return false;
     }
 
+    /// <summary>验收：点按指定行的信息图标按钮（如星级来源「常规」行圆圈 i）。</summary>
+    internal bool ClickInfoForChecks(int position)
+    {
+        if (position < 0 || position >= _count()) return false;
+        for (int index = 0; index < ChildCount; index++)
+        {
+            if (GetChildAt(index) is RowView row && GetChildAdapterPosition(row) == position
+                && row.Width > 0)
+            {
+                return row.ClickInfoForChecks();
+            }
+        }
+        return false;
+    }
+
     /// <summary>读取指定行真实视图的绑定可见性与读屏文本（验收使用）。</summary>
     internal RowSnapshot? SnapshotForChecks(int position)
     {
@@ -608,6 +623,10 @@ internal sealed class AndroidSettingsReorderList : RecyclerView
 
         /// <summary>验收：点按勾选框，走与用户点按相同的写回路径。</summary>
         internal void ToggleCheckForChecks() => _check.PerformClick();
+
+        /// <summary>验收：点按行内信息按钮；不可见时返回 false。</summary>
+        internal bool ClickInfoForChecks()
+            => _info.Visibility == ViewStates.Visible && _info.PerformClick();
 
         /// <summary>行布局快照（验收）：行高、勾选字形对齐、图标语义与文本容纳。</summary>
         internal RowLayoutSnapshot LayoutSnapshot()

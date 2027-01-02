@@ -367,8 +367,48 @@ internal static class WindowsSettingsAcceptance
             var exifIcons = FindDescendants<FontIcon>(exifPage)
                 .Count(icon => icon.Width == WindowsSettingsPages.HotkeyIconSize);
             Require(exifIcons == 0, $"EXIF 显示表不应带命令图标槽: {exifIcons}");
+
+            // SETTINGS-09：星级来源「常规」行圆圈 i 仅展示格式清单且不误触勾选；关闭「外置 XMP」时自动新建 XMP 禁用且保留配置。
+            var standardSource = window.Settings.RatingSources
+                .First(item => item.Id == PhotoViewer.Core.Settings.RatingSourceIds.Standard);
+            var sidecarSource = window.Settings.RatingSources
+                .First(item => item.Id == PhotoViewer.Core.Settings.RatingSourceIds.Sidecar);
+            var infoButton = FindDescendants<Button>(exifPage)
+                .FirstOrDefault(btn => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(btn) == Strings.Settings.RatingSourceStandardFormats)
+                ?? throw new InvalidOperationException("EXIF 页星级来源「常规」行缺少格式信息按钮");
+            Require(infoButton.Flyout is Flyout infoFlyout
+                && infoFlyout.Content is TextBlock infoText
+                && infoText.Text == Strings.Settings.RatingSourceStandardFormats,
+                "「常规」行信息浮窗未只显示非 RAW 内嵌格式清单");
+            var standardEnabledBefore = standardSource.IsEnabled;
+            new ButtonAutomationPeer(infoButton).Invoke();
+            await Task.Delay(30);
+            Require(standardSource.IsEnabled == standardEnabledBefore,
+                "点击「常规」行信息按钮误切换了行勾选状态");
+            (infoButton.Flyout as Flyout)?.Hide();
+
+            var autoCreateCard = FindDescendants<SettingsCard>(exifPage)
+                .FirstOrDefault(card => card.Header?.ToString() == Strings.Settings.ExifAutoCreateXmp)
+                ?? throw new InvalidOperationException("EXIF 页缺少「允许自动新建 XMP」开关");
+            var autoCreateToggle = autoCreateCard.Content as ToggleSwitch
+                ?? throw new InvalidOperationException("「允许自动新建 XMP」行缺少 ToggleSwitch");
+            var autoCreateBefore = window.Settings.AutoCreateXmpSidecar;
+            var sidecarBefore = sidecarSource.IsEnabled;
+            sidecarSource.IsEnabled = true;
+            await Task.Delay(20);
+            Require(autoCreateToggle.IsEnabled && autoCreateCard.IsEnabled,
+                "启用「外置 XMP」时「允许自动新建 XMP」开关未启用");
+            sidecarSource.IsEnabled = false;
+            await Task.Delay(20);
+            Require(!autoCreateToggle.IsEnabled && !autoCreateCard.IsEnabled,
+                "关闭「外置 XMP」时「允许自动新建 XMP」开关未禁用");
+            Require(window.Settings.AutoCreateXmpSidecar == autoCreateBefore,
+                "禁用「允许自动新建 XMP」时丢失了已保存配置");
+            sidecarSource.IsEnabled = sidecarBefore;
+            await Task.Delay(20);
             checks.Add(
-                $"PASS SETTINGS-01: 星级无小标题区块位于 EXIF 显示分组“{Strings.Settings.ExifGroupTitle}”之前;"
+                $"PASS SETTINGS-01/09: 星级无小标题区块位于 EXIF 显示分组“{Strings.Settings.ExifGroupTitle}”之前;"
+                + $" 常规行圆圈 i 仅列格式且不切换勾选, 自动新建 XMP 随外置 XMP 禁用并保留配置;"
                 + $" 快捷键行 勾选→图标({iconBounds.Right - iconBounds.Left:0} 宽)→命令名 间距 8/8, EXIF 表无命令图标");
 
             var firstRow = rows[0];

@@ -716,24 +716,53 @@ public static class ExifLoader
     {
         if (!directory.ContainsTag(PentaxMakerNoteShutterCountTag)) return null;
 
+        // Pentax DSLR 的 0x005D 始终以 MakerNote Date(0x0006)/Time(0x0007) 做 XOR 加密，
+        // MetadataExtractor 不会自动解密；严禁把原始整数直接当明文采信。
         var raw = directory.GetObject(PentaxMakerNoteShutterCountTag);
-        if (TryReadInteger(raw, out var decoded))
-            return IsUsableShutterCount(decoded) ? decoded : null;
-
-        // Pentax DSLR 的 0x005D 原始值为 4 字节大端整数，与 MakerNote Date/Time 做 XOR 加密；
-        // 缺少日期或时间密钥时无法还原真实计数，宁可不采信。
-        if (!TryReadBytes(raw, out var encrypted) || encrypted.Length != 4) return null;
-        if (!TryReadBytes(directory.GetObject(PentaxMakerNoteDateTag), out var date) || date.Length != 4)
+        uint encryptedValue;
+        if (TryReadBytes(raw, out var encrypted) && encrypted.Length == 4)
+        {
+            encryptedValue = BinaryPrimitives.ReadUInt32BigEndian(encrypted);
+        }
+        else if (TryReadInteger(raw, out var rawInt) && rawInt is >= 0 and <= uint.MaxValue)
+        {
+            encryptedValue = (uint)rawInt;
+        }
+        else
+        {
             return null;
+        }
+
+        if (!TryReadFourBytes(directory.GetObject(PentaxMakerNoteDateTag), out var date))
+            return null;
+        int year = BinaryPrimitives.ReadUInt16BigEndian(date.AsSpan(0, 2));
+        if (year is < 1990 or > 2100 || date[2] is < 1 or > 12 || date[3] is < 1 or > 31)
+            return null;
+
         if (!TryReadBytes(directory.GetObject(PentaxMakerNoteTimeTag), out var time) || time.Length < 3)
             return null;
+        if (time[0] > 23 || time[1] > 59 || time[2] > 59)
+            return null;
 
-        uint encryptedValue = BinaryPrimitives.ReadUInt32BigEndian(encrypted);
         uint dateKey = BinaryPrimitives.ReadUInt32BigEndian(date);
         ReadOnlySpan<byte> timeBytes = [time[0], time[1], time[2], 0];
         uint timeKey = BinaryPrimitives.ReadUInt32BigEndian(timeBytes);
         long count = encryptedValue ^ dateKey ^ (uint.MaxValue - timeKey);
         return IsUsableShutterCount(count) ? count : null;
+    }
+
+    private static bool TryReadFourBytes(object? value, out byte[] bytes)
+    {
+        if (TryReadBytes(value, out bytes) && bytes.Length == 4)
+            return true;
+        if (TryReadInteger(value, out var rawInt) && rawInt is >= 0 and <= uint.MaxValue)
+        {
+            bytes = new byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(bytes, (uint)rawInt);
+            return true;
+        }
+        bytes = Array.Empty<byte>();
+        return false;
     }
 
     private static long? ReadPositiveShutterCount(
@@ -823,13 +852,9 @@ public static class ExifLoader
     {
         try
         {
-            if (RafReadOnlyXmpReader.IsRafFile(file.Name))
-            {
-                return stream.CanSeek
-                    ? RafReadOnlyXmpReader.ReadFromStream(stream, cancellationToken)
-                    : await RafReadOnlyXmpReader.ReadEmbeddedAsync(file, cancellationToken).ConfigureAwait(false);
-            }
-            return XmpRatingReader.ReadDirectories(directories.OfType<XmpDirectory>());
+            if (RafReadOnlyXmpReader.IsRafFile(file.Name) && !stream.CanSeek)
+                return await RafReadOnlyXmpReader.ReadEmbeddedAsync(file, cancellationToken).ConfigureAwait(false);
+            return XmpRatingReader.ReadEmbeddedFromStream(file.Name, stream, directories, cancellationToken);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

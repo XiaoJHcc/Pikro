@@ -2506,16 +2506,6 @@
       "spec": "SETTINGS-09",
       "desc": "安全修改文件星级说明"
     },
-    "settings.exif.ratingDatabaseWriteMode.fileAndDatabase": {
-      "group": "settings",
-      "spec": "SETTINGS-09",
-      "desc": "数据库写入方式：同时写入文件与数据库"
-    },
-    "settings.exif.ratingDatabaseWriteMode.databaseOnly": {
-      "group": "settings",
-      "spec": "SETTINGS-09",
-      "desc": "数据库写入方式：仅写入数据库"
-    },
     "settings.exif.ratingSourcesGroup": {
       "group": "settings",
       "spec": "SETTINGS-09",
@@ -2545,11 +2535,6 @@
       "group": "settings",
       "spec": "SETTINGS-09",
       "desc": "常规来源可写非 RAW 内嵌格式清单"
-    },
-    "settings.ratingSource.database": {
-      "group": "settings",
-      "spec": "SETTINGS-09",
-      "desc": "星级来源：星级数据库"
     },
     "settings.ai.threshold": {
       "group": "settings",

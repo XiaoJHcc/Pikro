@@ -687,6 +687,15 @@ public sealed class RatingService
             }
         }
 
+        // 提交阶段失败跳过写后 VerifyAsync 时，仍须复核实际来源集合是否发生非预期外部增删，
+        // 避免期间外部新增/消失侧车被误报为干净的 RolledBack（EXIF-04）。
+        if (!sourceSetChanged && verification is null)
+        {
+            sourceSetChanged = await HasUnexpectedSourceSetChangeOnFailureAsync(
+                    group, policy, collection, failedPlan)
+                .ConfigureAwait(false);
+        }
+
         var (finalOutcomes, restorationUnverified) = await ReadTruthAsync(
                 group, planned, receipts, compensationErrors, failedPlan, failedSourceError, verifyRestoration: safeMode)
             .ConfigureAwait(false);
@@ -1751,6 +1760,42 @@ public sealed class RatingService
         }
 
         return GroupOutcomes(group, sourceOutcomes);
+    }
+
+    private async Task<bool> HasUnexpectedSourceSetChangeOnFailureAsync(
+        PhotoGroup group,
+        RatingWritePolicySnapshot policy,
+        SourceCollection before,
+        PlannedWrite? failedPlan)
+    {
+        SourceCollection current;
+        try
+        {
+            current = await CollectSourcesAsync(group, policy, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            return true;
+        }
+
+        var beforeKeys = new HashSet<string>(before.Sources.Select(SourceKey), StringComparer.Ordinal);
+        var currentKeys = new HashSet<string>(current.Sources.Select(SourceKey), StringComparer.Ordinal);
+        string? failedKey = failedPlan is not null ? SourceKey(failedPlan.Source) : null;
+
+        foreach (var key in currentKeys)
+        {
+            if (!beforeKeys.Contains(key)) return true;
+        }
+
+        foreach (var key in beforeKeys)
+        {
+            if (currentKeys.Contains(key)) continue;
+            if (failedKey is not null && string.Equals(key, failedKey, StringComparison.Ordinal))
+                continue;
+            return true;
+        }
+
+        return false;
     }
 
     private async Task<(List<RatingFileOutcome> Outcomes, bool RestorationUnverified)> ReadTruthAsync(

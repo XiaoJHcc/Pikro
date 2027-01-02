@@ -30,8 +30,10 @@ internal static class RawHardeningP1Checks
         await CheckTiffMissingStripByteCountsRejectedAsync(c, root);
         await CheckTiffMismatchedStripArraysRejectedAsync(c, root);
         await CheckRw2ValidAndOverlapRejectedAsync(c, root);
+        await CheckRw2CameraIfdInlineProtectionAsync(c, root);
         await CheckRw2Format8PrivateStripsRejectedAsync(c, root);
         await CheckOrfValidAndMakerNotePreviewOverlapRejectedAsync(c, root);
+        await CheckOrfTrailingNulReadAndProbeConsistencyAsync(c, root);
 
         c.Section("P1 Fujifilm RAF 全入口容器级只读 XMP 一致性");
         await CheckRafAllEntryPointsAsync(c, root);
@@ -132,6 +134,70 @@ internal static class RawHardeningP1Checks
 
         await AssertTiffRejectedZeroChangeAsync(c, root, "rw2-overlap-0x118.rw2", overlapRw2,
             "RW2 私有 0x118 传感器偏移覆盖 XMP 必须拒写且零修改");
+    }
+
+    private static async Task CheckRw2CameraIfdInlineProtectionAsync(Checks c, string root)
+    {
+        var packet = XmpPacket(3);
+        int xmpOffset = 200;
+        int cameraIfdOffset = xmpOffset + packet.Length + 64;
+        int rawOffset = cameraIfdOffset + 128;
+
+        // 合法内联 0x120 CameraIFD（偏移位于 XMP 之后且与 XMP 无重叠）
+        var validBuf = BuildCustomTiff(0x0055, packet, extraTags:
+        [
+            (0x002D, 3, 1, 4),
+            (0x0111, 4, 1, uint.MaxValue),
+            (0x0117, 4, 1, 0),
+            (0x0118, 4, 1, (uint)rawOffset),
+            (0x0120, 4, 1, (uint)cameraIfdOffset),
+        ], rawDataOffset: rawOffset, rawDataLen: 128, fixedXmpOffset: xmpOffset);
+        WriteIfd(validBuf, cameraIfdOffset, [(0x0001, 4, 1, 1)]);
+
+        string validPath = Path.Combine(root, "rw2-cameraifd-valid.rw2");
+        await File.WriteAllBytesAsync(validPath, validBuf);
+        var store = XmpRatingStoreFactory.Create(new LocalFileRef(validPath));
+        var receipt = await store.WriteAsync(4, safeMode: true);
+        c.Equal("RW2 合法内联 CameraIFD(0x120) 写入成功", 4, receipt.After.Value);
+
+        // 负例：0x120 CameraIFD 指向 XMP 区间内，必须拒写且零修改
+        var overlapBuf = BuildCustomTiff(0x0055, packet, extraTags:
+        [
+            (0x002D, 3, 1, 4),
+            (0x0111, 4, 1, uint.MaxValue),
+            (0x0117, 4, 1, 0),
+            (0x0118, 4, 1, (uint)rawOffset),
+            (0x0120, 4, 1, (uint)xmpOffset),
+        ], rawDataOffset: rawOffset, rawDataLen: 128, fixedXmpOffset: xmpOffset);
+        await AssertTiffRejectedZeroChangeAsync(c, root, "rw2-cameraifd-overlap.rw2", overlapBuf,
+            "RW2 内联 CameraIFD(0x120) 与 XMP 重叠必须拒写且零修改");
+    }
+
+    private static async Task CheckOrfTrailingNulReadAndProbeConsistencyAsync(Checks c, string root)
+    {
+        byte[] paddedPacket = Combine(XmpPacket(4), [0x00, 0x00]);
+        int xmpOffset = 200;
+        int mnOffset = xmpOffset + paddedPacket.Length + 64;
+        int previewOffset = mnOffset + 256;
+        int stripOffset = previewOffset + 128;
+
+        var orfBytes = BuildOrfWithOlympusMakerNote(
+            paddedPacket, xmpOffset, mnOffset,
+            previewStartFromMn: 256, previewLen: 64,
+            stripOffset, stripLen: 128);
+        string path = Path.Combine(root, "orf-trailing-nul.orf");
+        await File.WriteAllBytesAsync(path, orfBytes);
+        var file = new LocalFileRef(path);
+
+        var embedded = await XmpRatingReader.ReadEmbeddedAsync(file);
+        var probe = await XmpRatingReader.ProbeEmbeddedAsync(file);
+        var summary = await ExifLoader.LoadSortAndRatingAsync(file, RatingSidecarIndex.Empty, throwOnStorageFailure: false, CancellationToken.None);
+
+        c.Equal("ORF 尾随 NUL ReadEmbeddedAsync 读出 4 星", XmpRatingState.Rated, embedded.State);
+        c.Equal("ORF 尾随 NUL ReadEmbeddedAsync 取值 4", 4, embedded.Value);
+        c.True("ORF 尾随 NUL ProbeEmbeddedAsync 不误判 HasNullMeta", !probe.HasNullMeta);
+        c.Equal("ORF 尾随 NUL ProbeEmbeddedAsync 快照取值 4", 4, probe.Snapshot.Value);
+        c.Equal("ORF 尾随 NUL ExifLoader 快照取值 4", 4, summary.Embedded.Value);
     }
 
     private static async Task CheckRw2Format8PrivateStripsRejectedAsync(Checks c, string root)

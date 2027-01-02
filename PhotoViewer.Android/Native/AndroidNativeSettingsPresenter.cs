@@ -205,6 +205,7 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
     private AndroidSettingsReorderList? _formatList;
     private AndroidSettingsReorderList? _exifList;
     private AndroidSettingsReorderList? _ratingSourceList;
+    private SwitchMaterial? _autoCreateXmpSwitch;
     private PopupWindow? _infoPopup;
     private SettingsViewModel.HotkeyItem? _recordingItem;
     private bool _recordingPrimary;
@@ -401,6 +402,7 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
         _formatList = null;
         _exifList = null;
         _ratingSourceList = null;
+        _autoCreateXmpSwitch = null;
         DismissInfoPopup();
         _layoutSection = null;
         _zoomIndicatorSection = null;
@@ -746,13 +748,15 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
             },
             (from, to) => Settings.MoveRatingSource(from, to));
         _ratingSourceList = ratingSources;
+        var autoCreateRow = SwitchRow(Strings.Settings.ExifAutoCreateXmp, null,
+            () => Settings.AutoCreateXmpSidecar, value => Settings.AutoCreateXmpSidecar = value,
+            () => Settings.CanEditAutoCreateXmpSidecar);
+        _autoCreateXmpSwitch = FindSwitchForChecks(autoCreateRow);
         _exifRatingSection = Section(null,
             SwitchRow(Strings.Settings.ExifShowRating, null, () => Settings.ShowRating, value => Settings.ShowRating = value),
             SwitchRow(Strings.Settings.ExifSafeRating, Strings.Settings.ExifSafeRatingSubtitle,
                 () => Settings.SafeSetRating, value => Settings.SafeSetRating = value),
-            SwitchRow(Strings.Settings.ExifAutoCreateXmp, null,
-                () => Settings.AutoCreateXmpSidecar, value => Settings.AutoCreateXmpSidecar = value,
-                () => Settings.CanEditAutoCreateXmpSidecar));
+            autoCreateRow);
         Add(_content, _exifRatingSection);
         _exifRatingSourcesSection = SectionView(Strings.Settings.ExifRatingSourcesGroup, ratingSources);
         Add(_content, _exifRatingSourcesSection);
@@ -917,6 +921,27 @@ internal sealed class AndroidSettingsSheetView : FrameLayout
     /// <summary>验收：星级来源行的布局快照。</summary>
     internal AndroidSettingsReorderList.RowLayoutSnapshot? RatingSourceRowLayoutForChecks(int index)
         => _ratingSourceList?.LayoutForChecks(index);
+
+    /// <summary>验收：自动新建 XMP 开关视图。</summary>
+    internal SwitchMaterial? AutoCreateXmpSwitchForChecks => _autoCreateXmpSwitch;
+
+    /// <summary>验收：点按星级来源指定行的信息图标按钮。</summary>
+    internal bool ClickRatingSourceInfoForChecks(int index)
+        => _ratingSourceList?.ClickInfoForChecks(index) ?? false;
+
+    private static SwitchMaterial? FindSwitchForChecks(View row)
+    {
+        if (row is SwitchMaterial sw) return sw;
+        if (row is ViewGroup group)
+        {
+            for (int i = 0; i < group.ChildCount; i++)
+            {
+                if (group.GetChildAt(i) is { } child && FindSwitchForChecks(child) is { } found)
+                    return found;
+            }
+        }
+        return null;
+    }
 
     /// <summary>分组标题文本：分组视图的第一个子视图是标题文本时取它，否则视为不带标题。</summary>
     /// <param name="section">分组视图。</param>

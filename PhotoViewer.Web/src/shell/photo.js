@@ -20,7 +20,7 @@ const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_SLOP = 32;
 const TAP_SLOP = 6;
 const NO_LINE_START = "、。，．,.;:：；！？!?）)】」』》〉”’…—～";
-const IMAGE_FILE = /\.(jpe?g|png|heic|heif|hif|tiff?|dng|arw|cr2|cr3|nef|raf|orf|rw2)$/i;
+const IMAGE_FILE = /\.(jpe?g|png|webp|heic|heif|hif|tiff?|dng|arw|sr2|cr2|cr3|nef|nrw|raf|orf|ori|rw2|rwl|pef|3fr|iiq|srw)$/i;
 
 function clamp01(value) {
     return Math.max(0, Math.min(1, value));

@@ -19,6 +19,7 @@ public sealed class RawDevelopNativeSparsePreviewProvider : IRawSparsePreviewPro
     private const ulong WindowsMaxFileBytes = 256UL * 1024 * 1024;
     private const ulong DesktopMaxFileBytes = 512UL * 1024 * 1024;
     private const long SparseReadBudget = 16L * 1024 * 1024;
+    private const long PreviewCopyHeadroom = 16L * 1024 * 1024;
 
     private int _available;
 
@@ -63,8 +64,8 @@ public sealed class RawDevelopNativeSparsePreviewProvider : IRawSparsePreviewPro
         bool windows = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
         ulong maxFileBytes = windows ? WindowsMaxFileBytes : DesktopMaxFileBytes;
         long estimate = windows
-            ? Math.Max(0, fileLength) + SparseReadBudget
-            : Math.Min(Math.Max(0, fileLength), SparseReadBudget);
+            ? Math.Max(0, fileLength) + SparseReadBudget + PreviewCopyHeadroom
+            : Math.Min(Math.Max(0, fileLength), SparseReadBudget) + PreviewCopyHeadroom;
         if (estimate <= 0) estimate = 1;
 
         if (!Concurrency.Wait(0))

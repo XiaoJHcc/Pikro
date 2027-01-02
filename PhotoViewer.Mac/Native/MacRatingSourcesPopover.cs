@@ -30,7 +30,6 @@ internal sealed class MacRatingSourcesPopover : IDisposable
     private readonly MainViewModel _main;
     private Presentation? _presentation;
     private NSView? _positioningView;
-    private ImageFile? _singleCardTarget;
     private bool _disposed;
 
     internal bool IsOpen => _presentation?.Popover.Shown == true;
@@ -74,7 +73,8 @@ internal sealed class MacRatingSourcesPopover : IDisposable
     internal void Show(NSView positioningView, CGRect positioningRect, NSRectEdge preferredEdge, bool controlBarAnchor)
     {
         if (_disposed) return;
-        if (_main.RatingSources.Items.Count == 0)
+        if (_main.RatingSources.Target is null
+            || (controlBarAnchor && _main.RatingSources.Items.Count == 0))
         {
             _main.RatingSources.Close();
             return;
@@ -87,26 +87,6 @@ internal sealed class MacRatingSourcesPopover : IDisposable
         Refresh();
         // RATING-04：横排卡片入口默认向下；底部卡片在屏幕下方放不下时改向上。
         var edge = ResolveEdge(preferredEdge, positioningRect, presentation.Content.Frame.Size, controlBarAnchor);
-        LastPreferredEdge = edge;
-        presentation.Popover.Show(positioningRect, positioningView, edge);
-    }
-
-    /// <summary>
-    /// RATING-04 / RATING-07：非冲突卡片的单条目星级弹窗；复用同一浮窗与条目样式，
-    /// 不依赖冲突来源订阅，点选任意星位后立即关闭并在后台写回。
-    /// </summary>
-    internal void ShowSingleCard(ImageFile target, NSView positioningView, CGRect positioningRect, NSRectEdge preferredEdge)
-    {
-        if (_disposed) return;
-        _main.RatingSources.Close();
-        ClosePresentation();
-        _singleCardTarget = target;
-        _positioningView = positioningView;
-        IsAnchoredToControlBar = false;
-        AnchorRect = positioningRect;
-        var presentation = GetOrCreatePresentation();
-        RefreshSingleCard(presentation, target);
-        var edge = ResolveEdge(preferredEdge, positioningRect, presentation.Content.Frame.Size, false);
         LastPreferredEdge = edge;
         presentation.Popover.Show(positioningRect, positioningView, edge);
     }
@@ -149,11 +129,6 @@ internal sealed class MacRatingSourcesPopover : IDisposable
     internal void Refresh()
     {
         if (_presentation is not { } presentation) return;
-        if (_singleCardTarget is { } single)
-        {
-            RefreshSingleCard(presentation, single);
-            return;
-        }
         // RATING-04：仅一个实际来源且无冲突时收拢为单条目，不带来源标签。
         if (_main.RatingSources.Target is { } target && !_main.RatingSources.ShowAllSources)
         {
@@ -423,7 +398,6 @@ internal sealed class MacRatingSourcesPopover : IDisposable
     private void ClosePresentation()
     {
         _positioningView = null;
-        _singleCardTarget = null;
         IsAnchoredToControlBar = false;
         AnchorRect = null;
         if (_presentation is { } presentation && presentation.Popover.Shown) presentation.Popover.Close();

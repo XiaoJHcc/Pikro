@@ -355,7 +355,7 @@ public sealed class TiffXmpContainerAdapter : IXmpContainerAdapter
             {
                 await ProtectPanasonicRootAsync(
                     chunkTags, panasonicRawOffset, panasonicRawFormat, panasonicCameraIfd,
-                    hasPanasonicPrivateStrips, cancellationToken).ConfigureAwait(false);
+                    hasPanasonicPrivateStrips, queue, cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -416,6 +416,7 @@ public sealed class TiffXmpContainerAdapter : IXmpContainerAdapter
             TiffEntry? rawFormatEntry,
             TiffEntry? cameraIfdEntry,
             bool hasPrivateStrips,
+            Queue<(long Offset, bool Root)> queue,
             CancellationToken cancellationToken)
         {
             // RW2/RWL 私有格式 8（tag 0x40–0x48 条带表）或未声明有效 RAW 偏移时无法证明独占，保守拒写。
@@ -435,12 +436,26 @@ public sealed class TiffXmpContainerAdapter : IXmpContainerAdapter
                 }
             }
 
-            // CameraIFD (0x120) 若以内联偏移形式出现且未按外置大值保护，标记未证明。
+            // CameraIFD (0x120)：外置大值（常见 UNDEFINED 块）已由 AddDataRange 整块保护；
+            // 内联 4 字节 LONG/IFD 偏移则纳入有界目录队列遍历保护，其余异常内联形式标记未证明。
             if (cameraIfdEntry is not null &&
                 TypeSize(cameraIfdEntry.Tag, cameraIfdEntry.Type) * (long)cameraIfdEntry.Count <= InlineValueCapacity)
             {
-                MarkUnprovenVendorLayout("Panasonic RW2 CameraIFD 偏移结构异常");
-                return;
+                if (cameraIfdEntry.Count == 1 && cameraIfdEntry.Type is 4 or 13)
+                {
+                    long cameraIfdOffset = ReadUInt32(cameraIfdEntry.Raw.AsSpan(8, 4), _bigEndian);
+                    if (cameraIfdOffset < HeaderSize || (cameraIfdOffset & 1) != 0 || cameraIfdOffset + 2 > _fileLength)
+                    {
+                        MarkUnprovenVendorLayout("Panasonic RW2 CameraIFD 偏移越界");
+                        return;
+                    }
+                    queue.Enqueue((cameraIfdOffset, false));
+                }
+                else
+                {
+                    MarkUnprovenVendorLayout("Panasonic RW2 CameraIFD 偏移结构异常");
+                    return;
+                }
             }
 
             bool protectedSensorData = false;

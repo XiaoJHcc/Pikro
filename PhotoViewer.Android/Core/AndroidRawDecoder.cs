@@ -245,18 +245,22 @@ public static partial class AndroidRawDecoder
                         if (index < 0) return null;
                         ct.ThrowIfCancellationRequested();
                         if (pv_raw_thumb_get_info(handle, index, out var thumb) != LibRawSuccess) return null;
-                        if (pv_raw_thumb_unpack(handle, index) != LibRawSuccess) return null;
-
-                        byte* data = pv_raw_thumb_data(handle, out int bytes);
-                        if (data == null || bytes < 4 || data[0] != 0xFF || data[1] != 0xD8) return null;
 
                         int sampleSize = ComputePreviewSampleSize(thumb.Width, thumb.Height);
                         long sampledWidth = ((long)thumb.Width + sampleSize - 1) / sampleSize;
                         long sampledHeight = ((long)thumb.Height + sampleSize - 1) / sampleSize;
-                        long estimate = bytes + sampledWidth * sampledHeight * 4L * 2;
+                        // 峰值覆盖原生拆包预览 + 托管 JPEG 拷贝 + BitmapFactory/ReadPixels/色彩转换临时缓冲。
+                        long thumbBytes = Math.Max(0L, thumb.Bytes);
+                        long estimate = thumbBytes * 2L + sampledWidth * sampledHeight * 4L * 3L;
+                        if (estimate <= 0) estimate = 1;
                         if (!MemoryGovernor.TryAcquire(estimate, DecodeContext.Priority, out var permit)) return null;
                         using (permit)
                         {
+                            if (pv_raw_thumb_unpack(handle, index) != LibRawSuccess) return null;
+
+                            byte* data = pv_raw_thumb_data(handle, out int bytes);
+                            if (data == null || bytes < 4 || data[0] != 0xFF || data[1] != 0xD8) return null;
+
                             var jpeg = new ReadOnlySpan<byte>(data, bytes).ToArray();
 
                             var options = new BitmapFactory.Options
