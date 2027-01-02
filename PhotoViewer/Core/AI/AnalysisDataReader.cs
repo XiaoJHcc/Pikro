@@ -11,8 +11,9 @@ using PhotoViewer.Core.Library;
 namespace PhotoViewer.Core.AI;
 
 /// <summary>
-/// 分析栏只读门面：从 <see cref="ImageFile"/> 出发计算指纹，AI 版并行读 <c>photo_patches</c> + <c>photo_blur</c>，
-/// 标准版只读 <c>photo_blur</c>；返回反序列化后的视觉 patch token（AI）与 <see cref="BlurAnalysisResult"/>。
+/// 分析栏只读门面：从 <see cref="ImageFile"/> 出发计算指纹，按当前活跃模糊后端通道读库
+/// （保守默认 <see cref="BlurAnalysisBackend.LegacyCv"/> 读 <c>photos.cv_grid</c>；
+/// <see cref="BlurAnalysisBackend.PhotoBlur"/> 读 <c>photo_blur</c>），AI 版并行读 <c>photo_patches</c>。
 /// 仅做读库，不触发任何解码、推理或模糊计算——缺失即为缺失，由调用方呈现「未提取」占位。
 /// </summary>
 public static class AnalysisDataReader
@@ -36,23 +37,26 @@ public static class AnalysisDataReader
         /// <summary>每个 patch token 的特征维度；无 patch 时为 0。</summary>
         public int PatchFeatureDim { get; init; }
 
-        /// <summary>版本化 BLR1 模糊/抖动原始分析结果，null 表示未入库或引擎不匹配。</summary>
+        /// <summary>保守通道 32×32 CV 网格原始结果（LegacyCv 模式），null 表示未入库或版本不匹配。</summary>
+        public CvGridResult? CvGrid { get; init; }
+
+        /// <summary>版本化 BLR1 模糊/抖动原始分析结果（PhotoBlur 模式），null 表示未入库或引擎不匹配。</summary>
         public BlurAnalysisResult? Blur { get; init; }
 
-        /// <summary>产出 <see cref="Blur"/> 的引擎标识。</summary>
+        /// <summary>产出 <see cref="Blur"/> 或 <see cref="CvGrid"/> 的引擎/规格标识。</summary>
         public string? BlurEngineId { get; init; }
 
-        /// <summary>提取时源图显示朝向宽度（像素）；用于热力图 letterbox 长宽比。</summary>
+        /// <summary>提取时源图显示朝向宽度（像素）；用于热力图 letterbox 长宽比与保守通道刚体拟合对角线。</summary>
         public int ImageWidth { get; init; }
 
-        /// <summary>提取时源图显示朝向高度（像素）；用于热力图 letterbox 长宽比。</summary>
+        /// <summary>提取时源图显示朝向高度（像素）；用于热力图 letterbox 长宽比与保守通道刚体拟合对角线。</summary>
         public int ImageHeight { get; init; }
 
         /// <summary>可选 Sony 对焦点归一化提示（现算派生判定时加权主体区域，不入库）。</summary>
         public BlurFocusHint? FocusHint { get; init; }
 
         /// <summary>所有数据都缺失。</summary>
-        public bool IsEmpty => Patches == null && Blur == null;
+        public bool IsEmpty => Patches == null && Blur == null && CvGrid == null;
     }
 
     /// <summary>从已加载的 <see cref="ExifData"/> 提取归一化 Sony 对焦点提示（无效或缺失返回 null）。</summary>
@@ -81,7 +85,7 @@ public static class AnalysisDataReader
     }
 
     /// <summary>
-    /// 给定指纹，按当前活跃模型与活跃模糊引擎并行读 <c>photo_patches</c> + <c>photo_blur</c> 并反序列化。
+    /// 给定指纹，按当前活跃视觉模型与模糊后端通道并行读库并反序列化。
     /// </summary>
     public static async Task<Result> ReadByFingerprintAsync(
         string fingerprint,
@@ -91,18 +95,28 @@ public static class AnalysisDataReader
         try
         {
             ct.ThrowIfCancellationRequested();
+            bool useLegacyCv = BlurAnalyzerRegistry.UsesLegacyCv;
             string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
             float[]? patches = null;
             int patchW = 0;
             int patchH = 0;
             int patchDim = 0;
+            CvGridResult? cvGrid = null;
+            BlurAnalysisResult? blur = null;
+            int imgW = 0;
+            int imgH = 0;
+            string? resolvedEngine = null;
+
+            Task<CvGridRecord?>? cvTask = useLegacyCv ? PhotoDatabase.ReadCvGridAsync(fingerprint) : null;
+            Task<BlurAnalysisRecord?>? blurTask = useLegacyCv ? null : PhotoDatabase.ReadBlurAsync(fingerprint, engineId);
 #if PHOTOVIEWER_DINO
             var spec = VisionModelRegistry.ActiveSpec;
-            var blurTask = PhotoDatabase.ReadBlurAsync(fingerprint, engineId);
-            if (spec.HasPatches)
+            Task<byte[]?>? patchTask = spec.HasPatches ? PhotoDatabase.ReadPatchesAsync(fingerprint, spec.ModelId) : null;
+            if (patchTask != null)
             {
-                var patchTask = PhotoDatabase.ReadPatchesAsync(fingerprint, spec.ModelId);
-                await Task.WhenAll(patchTask, blurTask).ConfigureAwait(false);
+                if (cvTask != null) await Task.WhenAll(patchTask, cvTask).ConfigureAwait(false);
+                else await Task.WhenAll(patchTask, blurTask!).ConfigureAwait(false);
+
                 if (patchTask.Result is byte[] pBlob)
                 {
                     patches = spec.DecodePatches(pBlob);
@@ -116,17 +130,28 @@ public static class AnalysisDataReader
             }
             else
             {
-                await blurTask.ConfigureAwait(false);
+                if (cvTask != null) await cvTask.ConfigureAwait(false);
+                else await blurTask!.ConfigureAwait(false);
             }
-            var blurRecord = blurTask.Result;
 #else
-            var blurRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId).ConfigureAwait(false);
+            if (cvTask != null) await cvTask.ConfigureAwait(false);
+            else await blurTask!.ConfigureAwait(false);
 #endif
-            BlurAnalysisResult? blur = null;
-            int imgW = 0;
-            int imgH = 0;
-            string? resolvedEngine = null;
-            if (blurRecord is { Blob: var blurBlob, EngineId: var recEngine, ImageWidth: var w, ImageHeight: var h }
+            if (cvTask != null)
+            {
+                if (cvTask.Result is { Blob: var cvBlob, Spec: var cvSpec, ImageWidth: var w, ImageHeight: var h }
+                    && string.Equals(cvSpec, CvGridResult.CurrentVersion, StringComparison.Ordinal))
+                {
+                    cvGrid = CvGridResult.Decode(cvBlob, cvSpec);
+                    if (cvGrid != null)
+                    {
+                        imgW = w;
+                        imgH = h;
+                        resolvedEngine = cvSpec;
+                    }
+                }
+            }
+            else if (blurTask!.Result is { Blob: var blurBlob, EngineId: var recEngine, ImageWidth: var w, ImageHeight: var h }
                 && string.Equals(recEngine, engineId, StringComparison.Ordinal))
             {
                 blur = BlurAnalysisResult.Decode(blurBlob);
@@ -144,6 +169,7 @@ public static class AnalysisDataReader
                 PatchGridWidth = patchW,
                 PatchGridHeight = patchH,
                 PatchFeatureDim = patchDim,
+                CvGrid = cvGrid,
                 Blur = blur,
                 BlurEngineId = resolvedEngine,
                 ImageWidth = imgW,

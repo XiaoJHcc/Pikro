@@ -628,8 +628,10 @@ internal sealed partial class WindowsMainWindow
             RequireSmoke(rows <= 2, $"诊断瓦片行错位: {rows} 行");
 #if PHOTOVIEWER_DINO
             var dino = _main.Tools.DinoPresenter;
+            int expectedX = dino.PatchGridWidth / 4;
+            int expectedY = dino.PatchGridHeight / 4;
             dino.OnTileClicked(0.25, 0.25);
-            await WaitForSmokeAsync(() => dino.RefGridX == 8 && dino.RefGridY == 8, "DINO 诊断 cosine 参考点", 20);
+            await WaitForSmokeAsync(() => dino.RefGridX == expectedX && dino.RefGridY == expectedY, "DINO 诊断 cosine 参考点", 20);
             string detail = $"reference={dino.RefGridX},{dino.RefGridY}";
 #else
             var before = await ComputeFeatureDigestAsync();
@@ -744,9 +746,10 @@ internal sealed partial class WindowsMainWindow
 #endif
             var after = await ComputeFeatureDigestAsync();
             var added = after.Rows.Except(before.Rows).ToArray();
-            RequireSmoke(after.Rows.Count == before.Rows.Count + 1 && added.Length == 1 && added[0].Kind == "blur",
+            string expectedKind = BlurAnalyzerRegistry.UsesLegacyCv ? "cv" : "blur";
+            RequireSmoke(after.Rows.Count == before.Rows.Count + 1 && added.Length == 1 && added[0].Kind == expectedKind,
                 $"即时计算的库写入边界不正确: {after.Summary}");
-            checks.Add("PASS edition compute boundary: full-resolution blur fallback persists one photo_blur row for the read-only path; other immediate results stay in memory");
+            checks.Add($"PASS edition compute boundary: full-resolution blur fallback persists one {expectedKind} row for the read-only path; other immediate results stay in memory");
         }
         finally
         {
@@ -840,6 +843,8 @@ internal sealed partial class WindowsMainWindow
             SELECT 'cls', fingerprint, model_id, cls_vector, length(cls_vector) FROM photo_features
             UNION ALL
             SELECT 'patch', fingerprint, model_id, patch_tokens, length(patch_tokens) FROM photo_patches
+            UNION ALL
+            SELECT 'cv', fingerprint, coalesce(cv_grid_spec, ''), cv_grid, length(cv_grid) FROM photos WHERE cv_grid IS NOT NULL
             UNION ALL
             SELECT 'blur', fingerprint, engine_id, blob, length(blob) FROM photo_blur
             ORDER BY 1, 2

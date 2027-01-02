@@ -28,6 +28,8 @@ public static class AnalysisComputer
         DecodedImage? sharpnessBmp = null;
         DecodedImage? blurBmp = null;
         BlurEvaluation? blurEval = null;
+        ShakeVerdict? legacyVerdict = null;
+        string? blurEngineId = data.BlurEngineId;
         int imgW = data.ImageWidth;
         int imgH = data.ImageHeight;
         double aspect = imgW > 0 && imgH > 0 ? (double)imgW / imgH : 1.0;
@@ -39,6 +41,17 @@ public static class AnalysisComputer
             blurEval = BlurVerdictEvaluator.Evaluate(data.Blur, data.FocusHint);
             if (imgW <= 0 || imgH <= 0)
                 aspect = data.Blur.GridHeight > 0 ? (double)data.Blur.GridWidth / data.Blur.GridHeight : 1.0;
+        }
+        else if (data.CvGrid != null && imgW > 0 && imgH > 0)
+        {
+            float diagonal = MathF.Sqrt((float)imgW * imgW + (float)imgH * imgH);
+            var sharpness = CvHeatmap.BuildSharpness(data.CvGrid);
+            sharpnessBmp = HeatmapBitmapBuilder.BuildViridis(sharpness, CvGridResult.GridSize, CvGridResult.GridSize);
+            var shakeField = CvHeatmap.BuildShakeField(data.CvGrid, diagonal);
+            blurBmp = CvHeatmap.BuildShakeHeatmap(shakeField);
+            var rigid = CvHeatmap.FitRigidMotion(shakeField);
+            legacyVerdict = ShakeClassifier.Classify(rigid, diagonal);
+            blurEngineId ??= data.CvGrid.Version;
         }
 
         DecodedImage? pcaBmp = null;
@@ -97,8 +110,10 @@ public static class AnalysisComputer
             SharpnessBmp = sharpnessBmp,
             BlurBmp = blurBmp,
             Blur = data.Blur,
+            CvGrid = data.CvGrid,
             BlurEvaluation = blurEval,
-            BlurEngineId = data.BlurEngineId,
+            LegacyShakeVerdict = legacyVerdict,
+            BlurEngineId = blurEngineId,
             Patches = patchW > 0 ? data.Patches : null,
             PatchGridWidth = patchW,
             PatchGridHeight = patchH,

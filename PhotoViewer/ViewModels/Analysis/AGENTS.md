@@ -18,12 +18,12 @@
 
 | 文件 | 职责 |
 |---|---|
-| [AnalysisTile.cs](AnalysisTile.cs) | 平台中立瓦片状态：`AnalysisTileKind`、角标、位图与矢量场；位图归拥有者。 |
+| [AnalysisTile.cs](AnalysisTile.cs) | 平台中立瓦片状态：`AnalysisTileKind`、角标与热力图/预览位图；位图归拥有者。 |
 | [IAnalysisHost.cs](IAnalysisHost.cs) | 分析栏宿主契约：可见性、即时开关、当前图、展示位图、增强态与代理/顶替标记。 |
 | [AnalysisPresenter.cs](AnalysisPresenter.cs) | 分析栏状态机：只读快路径、增强现算与未提取回退、非增强全图单图 CV 回写、直方图与瓦片清理。 |
 | [CvDiagnosticPresenter.cs](CvDiagnosticPresenter.cs) | 标准版 CV 诊断页呈现器：只读已有 CV 或显式现算，现算不写库。 |
 | [DinoDiagnosticPresenter.cs](DinoDiagnosticPresenter.cs) | **仅 AI 版**：AI 版 DINO 诊断页呈现器：读库与两路推理，结果不回写库。 |
-| [DiagnosticTextFormatter.cs](DiagnosticTextFormatter.cs) | DINO/CV 共用的刚体拟合文本格式化，判定标签取共享文案。 |
+| [DiagnosticTextFormatter.cs](DiagnosticTextFormatter.cs) | DINO/CV 共用的双通道结构化文本格式化（`LegacyCv` 刚体拟合 / `PhotoBlur` 模糊评估），判定标签取共享文案。 |
 
 ## 4. 本模块硬约束
 

@@ -34,26 +34,61 @@ public interface IBlurShakeAnalyzer
     }
 }
 
+/// <summary>模糊/抖动分析后端通道（AI-01 / AI-06）。</summary>
+public enum BlurAnalysisBackend
+{
+    /// <summary>保守稳定通道：沿用 1.0.0 验证的 CvGridExtractor + photos.cv_grid + CvHeatmap + ShakeClassifier。</summary>
+    LegacyCv = 0,
+
+    /// <summary>现代多引擎通道：经 IBlurShakeAnalyzer + photo_blur(BLR1) + BlurVerdictEvaluator + BlurHeatmap 扩展。</summary>
+    PhotoBlur = 1,
+}
+
 /// <summary>
-/// 当前进程活跃模糊/抖动分析引擎的单一登记点（AI-06 / ARCH-02）：
-/// 启动期由装配确定并随 <see cref="PlatformFreezeGate"/> 冻结，运行期不做热切，避免缓存与徽标失步。
+/// 当前进程活跃模糊/抖动分析后端的单一登记点（AI-06 / ARCH-02）：
+/// 默认运行保守稳定的 <see cref="BlurAnalysisBackend.LegacyCv"/>；启动装配冻结前可通过
+/// <see cref="ConfigureAnalyzer"/>（或外挂 <c>dev-models/blur/</c>）切换至 <see cref="BlurAnalysisBackend.PhotoBlur"/>
+/// 通道，或通过 <see cref="ConfigureLegacyCv"/> 显式回退。冻结后运行期不可变，避免缓存与徽标失步。
 /// </summary>
 public static class BlurAnalyzerRegistry
 {
     private static readonly object Gate = new();
+    private static BlurAnalysisBackend _backend = BlurAnalysisBackend.LegacyCv;
     private static IBlurShakeAnalyzer _active = new ClassicalBlurAnalyzer();
 
-    /// <summary>默认纯 C# 经典模糊分析引擎。</summary>
+    /// <summary>保守稳定通道的引擎描述（对应 <c>photos.cv_grid_spec</c>）。</summary>
+    public static BlurEngineDescriptor LegacyCvDescriptor { get; } = new(
+        EngineId: CvGridResult.CurrentVersion,
+        DisplayName: "Legacy CV v5 (Structure Tensor + Rigid Fit)",
+        IsNeural: false);
+
+    /// <summary>PhotoBlur 通道的纯托管经典基线描述（仅显式挂载或测试用，不默认启用）。</summary>
     public static BlurEngineDescriptor DefaultDescriptor => ClassicalBlurAnalyzer.EngineDescriptor;
 
-    /// <summary>当前活跃模糊分析引擎。</summary>
+    /// <summary>当前活跃模糊分析后端通道（默认为 <see cref="BlurAnalysisBackend.LegacyCv"/>）。</summary>
+    public static BlurAnalysisBackend ActiveBackend
+    {
+        get { lock (Gate) return _backend; }
+    }
+
+    /// <summary>当前是否运行在 1.0.0 保守稳定通道（读写 <c>photos.cv_grid</c>）。</summary>
+    public static bool UsesLegacyCv => ActiveBackend == BlurAnalysisBackend.LegacyCv;
+
+    /// <summary>PhotoBlur 通道当前绑定的分析引擎实例。</summary>
     public static IBlurShakeAnalyzer ActiveAnalyzer => Volatile.Read(ref _active);
 
-    /// <summary>当前活跃模糊分析引擎描述（其 <c>EngineId</c> 用作 <c>photo_blur</c> 键与空库短路口径）。</summary>
-    public static BlurEngineDescriptor ActiveDescriptor => Volatile.Read(ref _active).Descriptor;
+    /// <summary>当前活跃模糊分析后端描述（保守通道返回 <c>cv_grid_v5_contrast</c>，PhotoBlur 通道返回引擎 <c>EngineId</c>）。</summary>
+    public static BlurEngineDescriptor ActiveDescriptor
+    {
+        get
+        {
+            lock (Gate)
+                return _backend == BlurAnalysisBackend.LegacyCv ? LegacyCvDescriptor : _active.Descriptor;
+        }
+    }
 
     /// <summary>
-    /// 在启动装配冻结前替换活跃模糊分析引擎（受 <see cref="PlatformFreezeGate"/> 保护）。
+    /// 在启动装配冻结前注册 PhotoBlur 通道引擎并激活 <see cref="BlurAnalysisBackend.PhotoBlur"/>（受 <see cref="PlatformFreezeGate"/> 保护）。
     /// </summary>
     public static void ConfigureAnalyzer(IBlurShakeAnalyzer analyzer)
     {
@@ -61,29 +96,68 @@ public static class BlurAnalyzerRegistry
         IBlurShakeAnalyzer? previous = null;
         lock (Gate)
         {
-            if (!PlatformFreezeGate.GuardReplace("BlurShakeAnalyzer", _active, analyzer))
+            if (_backend == BlurAnalysisBackend.PhotoBlur && ReferenceEquals(_active, analyzer))
+                return;
+            if (!PlatformFreezeGate.GuardReplace("BlurShakeAnalyzer", (_backend, _active), (BlurAnalysisBackend.PhotoBlur, analyzer)))
                 return;
             previous = _active;
             _active = analyzer;
+            _backend = BlurAnalysisBackend.PhotoBlur;
         }
         if (previous is IDisposable disposable && !ReferenceEquals(previous, analyzer))
             disposable.Dispose();
     }
 
-    /// <summary>仅契约自检用：临时替换活跃分析引擎并在释放时无损还原。</summary>
+    /// <summary>
+    /// 在启动装配冻结前显式回退至保守稳定通道 <see cref="BlurAnalysisBackend.LegacyCv"/>（受 <see cref="PlatformFreezeGate"/> 保护）。
+    /// </summary>
+    public static void ConfigureLegacyCv()
+    {
+        lock (Gate)
+        {
+            if (_backend == BlurAnalysisBackend.LegacyCv)
+                return;
+            if (!PlatformFreezeGate.GuardReplace("BlurShakeAnalyzer", (_backend, _active), (BlurAnalysisBackend.LegacyCv, _active)))
+                return;
+            _backend = BlurAnalysisBackend.LegacyCv;
+        }
+    }
+
+    /// <summary>仅契约自检用：临时切换至 PhotoBlur 通道并替换活跃引擎，释放时无损还原原通道与原引擎。</summary>
     internal static IDisposable SwapForTest(IBlurShakeAnalyzer replacement)
     {
         ArgumentNullException.ThrowIfNull(replacement);
-        IBlurShakeAnalyzer previous;
+        BlurAnalysisBackend previousBackend;
+        IBlurShakeAnalyzer previousAnalyzer;
         lock (Gate)
         {
-            previous = _active;
+            previousBackend = _backend;
+            previousAnalyzer = _active;
+            _backend = BlurAnalysisBackend.PhotoBlur;
             _active = replacement;
         }
-        return new TestSwapScope(previous, replacement);
+        return new TestSwapScope(previousBackend, previousAnalyzer, BlurAnalysisBackend.PhotoBlur, replacement);
     }
 
-    private sealed class TestSwapScope(IBlurShakeAnalyzer previous, IBlurShakeAnalyzer replacement) : IDisposable
+    /// <summary>仅契约自检用：临时切换至 LegacyCv 保守通道，释放时无损还原。</summary>
+    internal static IDisposable SwapLegacyCvForTest()
+    {
+        BlurAnalysisBackend previousBackend;
+        IBlurShakeAnalyzer previousAnalyzer;
+        lock (Gate)
+        {
+            previousBackend = _backend;
+            previousAnalyzer = _active;
+            _backend = BlurAnalysisBackend.LegacyCv;
+        }
+        return new TestSwapScope(previousBackend, previousAnalyzer, BlurAnalysisBackend.LegacyCv, previousAnalyzer);
+    }
+
+    private sealed class TestSwapScope(
+        BlurAnalysisBackend previousBackend,
+        IBlurShakeAnalyzer previousAnalyzer,
+        BlurAnalysisBackend installedBackend,
+        IBlurShakeAnalyzer installedAnalyzer) : IDisposable
     {
         private int _disposed;
 
@@ -92,8 +166,11 @@ public static class BlurAnalyzerRegistry
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
             lock (Gate)
             {
-                if (ReferenceEquals(_active, replacement))
-                    _active = previous;
+                if (_backend == installedBackend && ReferenceEquals(_active, installedAnalyzer))
+                {
+                    _backend = previousBackend;
+                    _active = previousAnalyzer;
+                }
             }
         }
     }

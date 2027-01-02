@@ -133,14 +133,14 @@ public sealed record VisionModelSpec(
     int InputChannels = 3,
     string? ExternalFilePath = null)
 {
-    /// <summary>当前随包默认规格：DINOv3 ViT-S/16 @ 518（FP32，32×32 patch，线性余弦映射）。</summary>
+    /// <summary>历史 518 回退规格：DINOv3 ViT-S/16 @ 518（FP32，32×32 patch，线性余弦映射）。</summary>
     public static VisionModelSpec DinoV3VitS518 { get; } = new(
-        ModelId: DinoModelResources.ModelId,
-        AssetPath: DinoModelResources.ModelAssetPath,
-        InputSize: DinoModelResources.InputSize,
+        ModelId: DinoModelResources.Legacy518ModelId,
+        AssetPath: DinoModelResources.Legacy518ModelAssetPath,
+        InputSize: 518,
         FeatureDim: DinoModelResources.FeatureDim,
-        PatchGridWidth: DinoModelResources.PatchGrid,
-        PatchGridHeight: DinoModelResources.PatchGrid,
+        PatchGridWidth: 32,
+        PatchGridHeight: 32,
         InputName: DinoModelResources.InputName,
         ClsOutputName: DinoModelResources.ClsOutputName,
         PatchOutputName: DinoModelResources.PatchOutputName,
@@ -153,24 +153,42 @@ public sealed record VisionModelSpec(
         DecodeShortSide: 560);
 
     /// <summary>
-    /// 轻量化目标预设：DINOv3 ViT-S/16 @ 256（FP16 权重存储 + 图内 Cast FP32，uint8 图内归一化，
-    /// 16×16 网格，FP16 patch 持久化，约 6.2 GMACs）。标定曲线待标定产物就绪后替换。
+    /// 当前随包默认规格：DINOv3 ViT-S/16 @ 256（FP16 权重存储 + 图内 Cast FP32，uint8 图内归一化，
+    /// 16×16 网格，FP16 patch 持久化，约 6.2 GMACs），携带由多目录标定拟合的 17 点保序回归分数标定曲线。
     /// </summary>
     public static VisionModelSpec DinoV3VitS256Fp16 { get; } = new(
-        ModelId: "dinov3_vits16_fp16w_256_v1",
-        AssetPath: "models/dinov3_vits16_256.onnx",
-        InputSize: 256,
-        FeatureDim: 384,
-        PatchGridWidth: 16,
-        PatchGridHeight: 16,
-        InputName: "pixel_values",
-        ClsOutputName: "cls_embedding",
-        PatchOutputName: "patch_tokens",
+        ModelId: DinoModelResources.ModelId,
+        AssetPath: DinoModelResources.ModelAssetPath,
+        InputSize: DinoModelResources.InputSize,
+        FeatureDim: DinoModelResources.FeatureDim,
+        PatchGridWidth: DinoModelResources.PatchGrid,
+        PatchGridHeight: DinoModelResources.PatchGrid,
+        InputName: DinoModelResources.InputName,
+        ClsOutputName: DinoModelResources.ClsOutputName,
+        PatchOutputName: DinoModelResources.PatchOutputName,
         InputEncoding: VisionInputEncoding.Uint8Rgb,
         NormalizeMean: null,
         NormalizeStd: null,
         PatchPrecision: PatchStoragePrecision.Float16,
-        Calibration: ScoreCalibration.DefaultLinear,
+        Calibration: ScoreCalibration.FromKnots([
+            (-1.0, 0.0),
+            (-0.04731, 0.48603),
+            (0.0, 0.50293),
+            (0.0527, 0.52588),
+            (0.12403, 0.5538),
+            (0.2, 0.58583),
+            (0.23288, 0.60103),
+            (0.35999, 0.66099),
+            (0.4, 0.67634),
+            (0.5, 0.73544),
+            (0.6, 0.79063),
+            (0.67661, 0.8371),
+            (0.78, 0.89595),
+            (0.83008, 0.9256),
+            (0.91, 0.96404),
+            (0.96, 0.98482),
+            (1.0, 1.0),
+        ]),
         BackendPolicy: OnnxBackendPolicy.Default,
         DecodeShortSide: 288,
         SessionWorkspaceBytes: 64L * 1024 * 1024);

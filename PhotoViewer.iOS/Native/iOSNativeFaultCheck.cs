@@ -317,15 +317,21 @@ internal static class iOSNativeFaultCheck
             string fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(main.CurrentFile!, CancellationToken.None)
                 ?? throw new InvalidOperationException("CV 探针缺少指纹");
             string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
-            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null)
-                throw new InvalidOperationException("首次探测前已存在同指纹模糊分析");
+            bool hasInitial = BlurAnalyzerRegistry.UsesLegacyCv
+                ? await PhotoViewer.Core.Database.PhotoDatabase.ReadCvGridAsync(fingerprint) != null
+                : await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null;
+            if (hasInitial)
+                throw new InvalidOperationException("首次探测前已存在同指纹模糊/CV分析");
             await WaitAsync(() => diagnostics.All(tile => tile.Source == null &&
                 tile.Placeholder == Strings.Analysis.StateNotExtracted), "只读库未命中时显示未提取");
 
             await UiDispatcher.InvokeAsync(() => main.Settings.AnalysisImmediateCvCompute = true);
             await WaitAsync(() => diagnostics.All(tile => tile.Source != null), "模糊分析诊断出图");
-            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) == null)
-                throw new InvalidOperationException("全分辨率原图即时模糊分析未写入特征库");
+            bool persisted = BlurAnalyzerRegistry.UsesLegacyCv
+                ? await PhotoViewer.Core.Database.PhotoDatabase.ReadCvGridAsync(fingerprint) != null
+                : await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null;
+            if (!persisted)
+                throw new InvalidOperationException("全分辨率原图即时模糊/CV分析未写入特征库");
 
             // 关闭即时计算只切回读库。切走后重开，避免沿用切换前的当前瓦片造成假阳性。
             await UiDispatcher.InvokeAsync(() => main.Settings.AnalysisImmediateCvCompute = false);

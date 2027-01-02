@@ -52,19 +52,27 @@ public static class AnalysisResultCache
         /// <summary>抖动/失焦四态热力图，null 表示未提取模糊分析。</summary>
         public DecodedImage? BlurBmp { get; init; }
 
-        /// <summary>版本化模糊分析原始结果，null 表示未提取。</summary>
+        /// <summary>版本化模糊分析原始结果（PhotoBlur 通道），null 表示未提取或为保守通道。</summary>
         public BlurAnalysisResult? Blur { get; init; }
 
-        /// <summary>模糊/抖动综合派生评估，按当前语言实时格式化为 <see cref="BlurBadgeLabel"/>。</summary>
+        /// <summary>保守通道 32×32 CV 网格原始结果（LegacyCv 通道），null 表示未提取或为 PhotoBlur 通道。</summary>
+        public CvGridResult? CvGrid { get; init; }
+
+        /// <summary>模糊/抖动综合派生评估（PhotoBlur 通道），按当前语言实时格式化为 <see cref="BlurBadgeLabel"/>。</summary>
         public BlurEvaluation? BlurEvaluation { get; init; }
 
-        /// <summary>产出 <see cref="Blur"/> 的引擎标识。</summary>
+        /// <summary>保守通道刚体拟合判定（LegacyCv 通道），按当前语言实时格式化为 <see cref="BlurBadgeLabel"/>。</summary>
+        public ShakeVerdict? LegacyShakeVerdict { get; init; }
+
+        /// <summary>产出 <see cref="Blur"/> 或 <see cref="CvGrid"/> 的引擎/规格标识。</summary>
         public string? BlurEngineId { get; init; }
 
-        /// <summary>分析栏抖动/失焦瓦片左上角简洁角标文案（信息不足 / 清晰 / 抖动 / 失焦 / 不确定），按当前语言动态解析。</summary>
+        /// <summary>分析栏抖动/失焦瓦片左上角简洁角标文案，按当前通道与语言动态解析。</summary>
         public string BlurBadgeLabel => BlurEvaluation is { } eval
             ? BlurVerdictEvaluator.FormatBadgeLabel(eval.Verdict)
-            : Strings.Analysis.TileShake;
+            : LegacyShakeVerdict is { } legacyVerdict
+                ? ShakeClassifier.FormatLabel(legacyVerdict)
+                : Strings.Analysis.TileShake;
 
         /// <summary>视觉空间 patch token，null 表示未提取或当前模型不输出 patch；用于 cosine 切参考点时重算。</summary>
         public float[]? Patches { get; init; }

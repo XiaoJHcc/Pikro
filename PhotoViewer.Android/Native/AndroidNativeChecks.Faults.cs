@@ -932,7 +932,7 @@ internal static partial class AndroidNativeChecks
             Console.WriteLine($"[NativeCheck] SCOPE-03 诊断瓦片出图 [{DescribeDiagnostics(diagnostics)}]");
 
             var originalImage = session.Image ?? throw new InvalidOperationException("缺少原图展示");
-            var originalRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, blurEngineId);
+            var originalRecord = await ReadActiveBlurAsync(fingerprint);
             var (photosImmediate, featuresImmediate, patchesImmediate) = await CountFingerprintRowsAsync(fingerprint);
             bool bytesImmediateSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
             bool xmpImmediate = HasXmpSidecar(first) || HasXmpSidecar(second);
@@ -972,7 +972,7 @@ internal static partial class AndroidNativeChecks
                     && diagnostics.All(tile => tile.Placeholder == null);
             }, "增强图诊断瓦片出图", 90000);
             var (photosEnhanced, featuresEnhanced, patchesEnhanced) = await CountFingerprintRowsAsync(fingerprint);
-            var enhancedRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, blurEngineId);
+            var enhancedRecord = await ReadActiveBlurAsync(fingerprint);
             bool xmpEnhanced = HasXmpSidecar(first) || HasXmpSidecar(second);
             bool bytesEnhancedSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
             Check("SCOPE-03 增强不覆盖原图入库记录不写 XMP",
@@ -1005,7 +1005,7 @@ internal static partial class AndroidNativeChecks
                 && presenter.ShakeTile.Source != null
                 && presenter.SharpnessTile.Placeholder == null && presenter.ShakeTile.Placeholder == null,
                 "关闭即时后从库恢复原图 CV", 30000);
-            var reloadedRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, blurEngineId);
+            var reloadedRecord = await ReadActiveBlurAsync(fingerprint);
             bool dinoStillMissing = presenter.PcaTile.Source == null
                 && presenter.PcaTile.Placeholder == Strings.Analysis.StateNotExtracted
                 && presenter.CosineTile.Source == null
@@ -1167,7 +1167,7 @@ internal static partial class AndroidNativeChecks
                 $"tiles=[{DescribeDiagnostics(diagnostics)}] cv={main.Settings.AnalysisImmediateCvCompute}");
 
             var originalImage = session.Image ?? throw new InvalidOperationException("缺少原图展示");
-            var originalRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, blurEngineId);
+            var originalRecord = await ReadActiveBlurAsync(fingerprint);
             var (photos, features, patches) = await CountFingerprintRowsAsync(fingerprint);
             bool bytesSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
             bool xmp = HasXmpSidecar(first) || HasXmpSidecar(second);
@@ -1194,7 +1194,7 @@ internal static partial class AndroidNativeChecks
             await WaitAsync(() => cvPresenter.ThumbnailTile.Source != null && cvPresenter.SharpnessTile.Source != null
                 && cvPresenter.ShakeTile.Source != null, "CV 诊断页三瓦片出图", 90000);
             var (photosTool, featuresTool, patchesTool) = await CountFingerprintRowsAsync(fingerprint);
-            var toolRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, blurEngineId);
+            var toolRecord = await ReadActiveBlurAsync(fingerprint);
             bool bytesToolSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
             bool xmpTool = HasXmpSidecar(first) || HasXmpSidecar(second);
             Check("SCOPE-03 CV 诊断页不覆盖原图记录不改照片",
@@ -1217,7 +1217,7 @@ internal static partial class AndroidNativeChecks
             {
                 await Task.Delay(100);
                 var (laterPhotos, laterFeatures, laterPatches) = await CountFingerprintRowsAsync(fingerprint);
-                var laterRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, blurEngineId);
+                var laterRecord = await ReadActiveBlurAsync(fingerprint);
                 laterDetail = $"row={laterPhotos}/{laterFeatures}/{laterPatches} blur={DescribeBlur(laterRecord)}";
                 if (laterPhotos != 1 || laterFeatures != 0 || laterPatches != 0
                     || !SameBlur(originalRecord, laterRecord)) writes++;
@@ -1244,7 +1244,7 @@ internal static partial class AndroidNativeChecks
                     && diagnostics.All(tile => tile.Placeholder == null);
             }, "标准版增强图 CV 诊断出图", 90000);
             var (photosEnhanced, featuresEnhanced, patchesEnhanced) = await CountFingerprintRowsAsync(fingerprint);
-            var enhancedRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, blurEngineId);
+            var enhancedRecord = await ReadActiveBlurAsync(fingerprint);
             bool bytesEnhancedSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
             bool xmpEnhanced = HasXmpSidecar(first) || HasXmpSidecar(second);
             Check("SCOPE-03 标准版增强不覆盖原图入库记录不写 XMP",
@@ -1276,7 +1276,7 @@ internal static partial class AndroidNativeChecks
                 && presenter.ShakeTile.Source != null
                 && presenter.SharpnessTile.Placeholder == null && presenter.ShakeTile.Placeholder == null,
                 "关闭即时后从库恢复原图 CV", 30000);
-            var reloadedRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, blurEngineId);
+            var reloadedRecord = await ReadActiveBlurAsync(fingerprint);
             bool bytesReloadSame = FileBytesEqual(first, firstBefore) && FileBytesEqual(second, secondBefore);
             Check("SCOPE-03 关闭即时后原图 CV 从库恢复",
                 cleared && reloadedCv
@@ -1472,34 +1472,60 @@ internal static partial class AndroidNativeChecks
     private static bool FileBytesEqual(string path, byte[] expected)
         => File.ReadAllBytes(path).AsSpan().SequenceEqual(expected);
 
-    /// <summary>原图模糊分析记录是否已按活跃引擎与实际解码尺寸持久化且载荷可解码。</summary>
-    private static bool IsCurrentBlur(BlurAnalysisRecord? record, int width, int height)
+    private readonly record struct ActiveBlurSnapshot(string EngineId, byte[] Blob, int ImageWidth, int ImageHeight, bool IsLegacyCv);
+
+    private static async Task<ActiveBlurSnapshot?> ReadActiveBlurAsync(string fingerprint)
+    {
+        if (BlurAnalyzerRegistry.UsesLegacyCv)
+        {
+            var rec = await PhotoDatabase.ReadCvGridAsync(fingerprint);
+            return rec is { } v ? new ActiveBlurSnapshot(v.Spec, v.Blob, v.ImageWidth, v.ImageHeight, IsLegacyCv: true) : null;
+        }
+        var blur = await PhotoDatabase.ReadBlurAsync(fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
+        return blur is { } b ? new ActiveBlurSnapshot(b.EngineId, b.Blob, b.ImageWidth, b.ImageHeight, IsLegacyCv: false) : null;
+    }
+
+    /// <summary>原图模糊/CV分析记录是否已按活跃引擎与实际解码尺寸持久化且载荷可解码。</summary>
+    private static bool IsCurrentBlur(ActiveBlurSnapshot? record, int width, int height)
         => record is { } value
            && string.Equals(value.EngineId, BlurAnalyzerRegistry.ActiveDescriptor.EngineId, StringComparison.Ordinal)
            && value.ImageWidth == width && value.ImageHeight == height
-           && BlurAnalysisResult.Decode(value.Blob) != null;
+           && (value.IsLegacyCv
+               ? CvGridResult.Decode(value.Blob, value.EngineId) != null
+               : BlurAnalysisResult.Decode(value.Blob) != null);
 
-    /// <summary>两条模糊分析记录的引擎、解码尺寸与原始 BLOB 完全一致（增强/诊断不得覆盖原图记录）。</summary>
-    private static bool SameBlur(BlurAnalysisRecord? left, BlurAnalysisRecord? right)
+    /// <summary>两条模糊/CV分析记录的引擎、解码尺寸与原始 BLOB 完全一致（增强/诊断不得覆盖原图记录）。</summary>
+    private static bool SameBlur(ActiveBlurSnapshot? left, ActiveBlurSnapshot? right)
         => left is { } a && right is { } b
+           && a.IsLegacyCv == b.IsLegacyCv
            && string.Equals(a.EngineId, b.EngineId, StringComparison.Ordinal)
            && a.ImageWidth == b.ImageWidth && a.ImageHeight == b.ImageHeight
            && a.Blob.AsSpan().SequenceEqual(b.Blob);
 
-    /// <summary>模糊分析记录摘要，供报告核对入库引擎与尺寸。</summary>
-    private static string DescribeBlur(BlurAnalysisRecord? record)
+    /// <summary>模糊/CV分析记录摘要，供报告核对入库引擎与尺寸。</summary>
+    private static string DescribeBlur(ActiveBlurSnapshot? record)
         => record is { } value
             ? $"{value.EngineId}@{value.ImageWidth}x{value.ImageHeight}/{value.Blob.Length}B"
             : "none";
 
-    /// <summary>按模糊判定纯函数从已入库的原图模糊分析记录推导徽标状态；引擎/尺寸无效或库缺失返回 null。</summary>
-    private static bool? ExpectedShakeFlag(BlurAnalysisRecord? record, BlurFocusHint? focus = null)
+    /// <summary>按活跃通道判定纯函数从已入库的原图分析记录推导徽标状态；引擎/尺寸无效或库缺失返回 null。</summary>
+    private static bool? ExpectedShakeFlag(ActiveBlurSnapshot? record, BlurFocusHint? focus = null)
     {
         if (record is not { } value) return null;
         if (!string.Equals(value.EngineId, BlurAnalyzerRegistry.ActiveDescriptor.EngineId, StringComparison.Ordinal))
             return null;
+        if (value.ImageWidth <= 0 || value.ImageHeight <= 0) return null;
+        if (value.IsLegacyCv)
+        {
+            var cvGrid = CvGridResult.Decode(value.Blob, value.EngineId);
+            if (cvGrid == null) return null;
+            float diag = MathF.Sqrt((float)value.ImageWidth * value.ImageWidth + (float)value.ImageHeight * value.ImageHeight);
+            var field = CvHeatmap.BuildShakeField(cvGrid, diag);
+            var rigid = CvHeatmap.FitRigidMotion(field);
+            return ShakeClassifier.IsShake(ShakeClassifier.Classify(rigid, diag));
+        }
         var blur = BlurAnalysisResult.Decode(value.Blob);
-        if (blur == null || value.ImageWidth <= 0 || value.ImageHeight <= 0) return null;
+        if (blur == null) return null;
         var eval = BlurVerdictEvaluator.Evaluate(blur, focus);
         return BlurVerdictEvaluator.ShouldFlagBadge(eval.Verdict);
     }
@@ -1515,13 +1541,12 @@ internal static partial class AndroidNativeChecks
     private static async Task<(bool Ok, bool HasRecordVerdict, string Detail)> WaitShakeMatchesDatabaseAsync(
         IReadOnlyList<FingerprintGroup> groups, IReadOnlyList<ImageFile> files)
     {
-        string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
         var expectations = new Dictionary<string, bool?>();
         foreach (var group in groups)
         {
             expectations[group.Fingerprint] =
                 ExpectedShakeFlag(
-                    await PhotoDatabase.ReadBlurAsync(group.Fingerprint, engineId),
+                    await ReadActiveBlurAsync(group.Fingerprint),
                     ResolveFocusHint(group.Files));
         }
         bool hasVerdict = expectations.Values.Any(value => value.HasValue);

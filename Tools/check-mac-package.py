@@ -19,7 +19,7 @@ CFBundleShortVersionString / CFBundleVersion / CFBundleIdentifier / CFBundleExec
 standard：不得包含 .onnx、文件名含 onnxruntime（不区分大小写）、DirectML、
           Microsoft.ML.OnnxRuntime 托管 dll、MathNet.Numerics.dll 或 DINOv3 许可证。
 ai：      必须包含 Microsoft.ML.OnnxRuntime.dll、MathNet.Numerics.dll、
-          精确模型 dinov3_vits16.onnx（字节数与 SHA-256 固定）、DINOv3-LICENSE.md，
+          精确模型 dinov3_vits16_256.onnx（字节数与 SHA-256 固定）、DINOv3-LICENSE.md，
           以及 arm64 Mach-O 的 libonnxruntime*.dylib。
 两个版本都拒绝 Windows 的 onnxruntime*.dll。
 
@@ -41,9 +41,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-MODEL_NAME = "dinov3_vits16.onnx"
-MODEL_BYTES = 86_594_677
-MODEL_SHA256 = "bcba38490ec2eded4a240751bebac198903daba7263871e8fee3aa39b03352e8"
+MODEL_NAME = "dinov3_vits16_256.onnx"
+MODEL_BYTES = 44_890_609
+MODEL_SHA256 = "b47e71d4a4a33e8003d197374b59f96e74715bb809f2994f9fd2f31409ea4484"
 
 # 产品显示名（AI 版含空格）；.app 目录名与 CFBundleName/DisplayName 同值。
 # 分发包文件名另用 Pikro-AI，只出现在 publish.sh 的 PACKAGE_PRODUCT 与 release/packages。

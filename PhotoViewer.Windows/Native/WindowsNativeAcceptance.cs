@@ -2231,10 +2231,19 @@ internal sealed partial class WindowsMainWindow
                     var missing = await FolderFeatureIndexer.EvaluateMissingPartsAsync(group.Fingerprint);
                     RequireSmoke(!missing.AnyMissing,
                         $"组 {group.Representative.Name} 三路不齐: cls={missing.NeedCls} patches={missing.NeedPatches} cv={missing.NeedCv}");
-                    var blur = await PhotoDatabase.ReadBlurAsync(
-                        group.Fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
-                    RequireSmoke(blur is { ImageWidth: 6000, ImageHeight: 4000 },
-                        $"组 {group.Representative.Name} 的模糊分析并非原始 6000×4000: {blur?.ImageWidth}×{blur?.ImageHeight}");
+                    if (BlurAnalyzerRegistry.UsesLegacyCv)
+                    {
+                        var cvRec = await PhotoDatabase.ReadCvGridAsync(group.Fingerprint);
+                        RequireSmoke(cvRec is { ImageWidth: 6000, ImageHeight: 4000 },
+                            $"组 {group.Representative.Name} 的保守 CV 分析并非原始 6000×4000: {cvRec?.ImageWidth}×{cvRec?.ImageHeight}");
+                    }
+                    else
+                    {
+                        var blur = await PhotoDatabase.ReadBlurAsync(
+                            group.Fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
+                        RequireSmoke(blur is { ImageWidth: 6000, ImageHeight: 4000 },
+                            $"组 {group.Representative.Name} 的模糊分析并非原始 6000×4000: {blur?.ImageWidth}×{blur?.ImageHeight}");
+                    }
                 }
 
                 var midrunFullsAfter = FullCacheEntries(midrunFiles);
@@ -4558,15 +4567,19 @@ internal sealed partial class WindowsMainWindow
     private static (string? Hash, string? Failure) CheckModel()
     {
 #if PHOTOVIEWER_DINO
-        var bytes = DinoModelResources.TryLoadModelBytes() ?? throw new InvalidOperationException("DINO 模型资源缺失：按 DEV.md「DINOv3 ONNX 模型」导出 dinov3_vits16.onnx 后重跑");
+        var spec = VisionModelRegistry.ActiveSpec;
+        var bytes = DinoModelResources.TryLoadModelBytes()
+            ?? throw new InvalidOperationException($"DINO 模型资源缺失：按 DEV.md「DINOv3 ONNX 模型」导出 {Path.GetFileName(spec.AssetPath)} 后重跑");
         using var options = new SessionOptions { EnableMemoryPattern = false, ExecutionMode = ExecutionMode.ORT_SEQUENTIAL, IntraOpNumThreads = 1 };
         options.AppendExecutionProvider_DML();
         using var session = new InferenceSession(bytes, options);
-        var input = new DenseTensor<float>(new[] { 1, 3, DinoModelResources.InputSize, DinoModelResources.InputSize });
-        using var outputs = session.Run(new[] { NamedOnnxValue.CreateFromTensor(DinoModelResources.InputName, input) });
-        var cls = outputs.Single(output => output.Name == DinoModelResources.ClsOutputName).AsTensor<float>();
-        var patches = outputs.Single(output => output.Name == DinoModelResources.PatchOutputName).AsTensor<float>();
-        RequireSmoke(cls.Length == DinoModelResources.FeatureDim && patches.Length == DinoModelResources.PatchTokenCount * DinoModelResources.FeatureDim,
+        NamedOnnxValue inputValue = spec.InputEncoding == VisionInputEncoding.Uint8Rgb
+            ? NamedOnnxValue.CreateFromTensor(spec.InputName, new DenseTensor<byte>(new[] { 1, spec.InputChannels, spec.InputSize, spec.InputSize }))
+            : NamedOnnxValue.CreateFromTensor(spec.InputName, new DenseTensor<float>(new[] { 1, spec.InputChannels, spec.InputSize, spec.InputSize }));
+        using var outputs = session.Run(new[] { inputValue });
+        var cls = outputs.Single(output => output.Name == spec.ClsOutputName).AsTensor<float>();
+        var patches = outputs.Single(output => output.Name == spec.PatchOutputName).AsTensor<float>();
+        RequireSmoke(cls.Length == spec.FeatureDim && patches.Length == spec.ExpectedPatchElementCount,
             "DINO 输出维度错误");
         RequireSmoke(cls.All(float.IsFinite) && patches.All(float.IsFinite), "DINO 输出包含非有限值");
         return (Convert.ToHexString(SHA256.HashData(bytes)), null);
@@ -4609,8 +4622,9 @@ internal sealed partial class WindowsMainWindow
             return "标准版输出仍带推理原生组件: " + string.Join(",", shipped);
         }
 
-        var model = Path.Combine(AppContext.BaseDirectory, "dinov3_vits16.onnx");
-        RequireSmoke(!File.Exists(model), "标准版输出仍带 DINO 模型文件");
+        var model = Path.Combine(AppContext.BaseDirectory, "dinov3_vits16_256.onnx");
+        var legacyModel = Path.Combine(AppContext.BaseDirectory, "dinov3_vits16.onnx");
+        RequireSmoke(!File.Exists(model) && !File.Exists(legacyModel), "标准版输出仍带 DINO 模型文件");
         RequireSmoke(core.GetManifestResourceNames().All(name => !name.EndsWith(".onnx", StringComparison.OrdinalIgnoreCase)),
             "标准版程序集仍嵌入 ONNX 模型资源");
         return null;

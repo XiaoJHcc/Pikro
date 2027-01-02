@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.ML.OnnxRuntime;
 using Microsoft.ML.OnnxRuntime.Tensors;
 using PhotoViewer.Core.Color;
+using PhotoViewer.Core.Database;
 using PhotoViewer.Core.Decoding;
 using PhotoViewer.Core.Design;
 using PhotoViewer.Core.Diagnostics;
@@ -353,16 +354,76 @@ public static class VisionModelRegistry
 {
     private static readonly ILogger Log = AppLog.For(typeof(VisionModelRegistry));
     private static readonly object Gate = new();
-    private static IVisionEmbeddingEngine _active = new OnnxVisionEmbeddingEngine(VisionModelSpec.DinoV3VitS518);
+    private static IVisionEmbeddingEngine _active = new OnnxVisionEmbeddingEngine(VisionModelSpec.DinoV3VitS256Fp16);
+    private static string? _prunedForModelId;
 
-    /// <summary>默认随包视觉模型规格。</summary>
-    public static VisionModelSpec DefaultSpec => VisionModelSpec.DinoV3VitS518;
+    /// <summary>默认随包视觉模型规格（DINOv3 ViT-S/16 @ 256 FP16 存储）。</summary>
+    public static VisionModelSpec DefaultSpec => VisionModelSpec.DinoV3VitS256Fp16;
 
     /// <summary>当前活跃视觉嵌入引擎。</summary>
     public static IVisionEmbeddingEngine ActiveEngine => Volatile.Read(ref _active);
 
     /// <summary>当前活跃视觉模型规格。</summary>
     public static VisionModelSpec ActiveSpec => Volatile.Read(ref _active).Spec;
+
+    /// <summary>当前是否运行在启动期加载的外部调试模型覆盖模式（<c>dev-models/vision/</c>）。</summary>
+    public static bool IsExternalOverride => !string.IsNullOrEmpty(ActiveSpec.ExternalFilePath);
+
+    /// <summary>
+    /// 在启动装配冻结前按规格切换活跃视觉模型（如回退至 <see cref="VisionModelSpec.DinoV3VitS518"/>）。
+    /// </summary>
+    public static void ConfigureSpec(VisionModelSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(spec);
+        ConfigureEngine(new OnnxVisionEmbeddingEngine(spec));
+    }
+
+    /// <summary>
+    /// 正式内置模型首次进入特征提取时，静默清理 <c>photo_features</c>/<c>photo_patches</c> 中
+    /// 非当前 <c>model_id</c> 的历史滞留行（如旧 518 patch），外挂调试模型跳过清理以保护正式库。
+    /// 进程内按活跃 <c>model_id</c> 去重执行，失败只记诊断日志不阻塞提取。
+    /// </summary>
+    public static async Task<int> PruneInactiveModelsIfNeededAsync(CancellationToken ct = default)
+    {
+        var spec = ActiveSpec;
+        if (!string.IsNullOrEmpty(spec.ExternalFilePath) || string.IsNullOrWhiteSpace(spec.ModelId))
+            return 0;
+
+        lock (Gate)
+        {
+            if (string.Equals(_prunedForModelId, spec.ModelId, StringComparison.Ordinal))
+                return 0;
+        }
+
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            int deleted = await PhotoDatabase.PruneInactiveVisionModelsAsync(spec.ModelId).ConfigureAwait(false);
+            lock (Gate) _prunedForModelId = spec.ModelId;
+            if (deleted > 0)
+            {
+                Log.LogInformation(
+                    "[VisionModelRegistry] 已清理非活跃视觉模型历史特征行 {Count} 条（当前活跃：{ModelId}）",
+                    deleted, spec.ModelId);
+            }
+            return deleted;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Log.LogWarning(ex, "[VisionModelRegistry] 清理非活跃视觉模型历史特征失败（当前活跃：{ModelId}）", spec.ModelId);
+            return 0;
+        }
+    }
+
+    /// <summary>仅契约自检用：重置单次清理去重标记。</summary>
+    internal static void ResetPruneStateForTest()
+    {
+        lock (Gate) _prunedForModelId = null;
+    }
 
     /// <summary>
     /// 在启动装配冻结前替换活跃视觉引擎（受 <see cref="PlatformFreezeGate"/> 保护，冻结后常规运行拒绝替换）。

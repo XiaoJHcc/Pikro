@@ -405,7 +405,7 @@ dotnet run --project Tools/ColorEngineLutCheck -c Release
 
 ### DINOv3 ONNX 模型
 
-`PhotoViewer/Assets/Models/dinov3_vits16.onnx` 受 **Meta DINOv3 License** 约束，不入库；开发者在本地生成。导出脚本在独立仓 [PhotoViewer-Training](https://github.com/XiaoJHcc/PhotoViewer-Training)，按约定检出到本仓 `Training/`（主库忽略）：
+`PhotoViewer/Assets/Models/dinov3_vits16_256.onnx` 受 **Meta DINOv3 License** 约束，不入库；开发者在本地生成。导出脚本在独立仓 [PhotoViewer-Training](https://github.com/XiaoJHcc/PhotoViewer-Training)，按约定检出到本仓 `Training/`（主库忽略）：
 
 ```bash
 git clone https://github.com/XiaoJHcc/PhotoViewer-Training.git Training
@@ -413,15 +413,17 @@ git clone https://github.com/XiaoJHcc/PhotoViewer-Training.git Training
 
 原始权重可从需授权的 HuggingFace `facebook/dinov3-vits16-pretrain-lvd1689m` 或 ModelScope 镜像获取。
 
-准备 Python 环境中的 `torch transformers onnx onnxruntime onnxscript`，然后导出并校验：
+准备 Python 环境中的 `torch transformers onnx onnxruntime onnxscript`，然后导出并校验（静态 `uint8 [1, 3, 256, 256]` 输入、FP16 权重存储 + 图内 Cast FP32 计算）：
 
 ```bash
 python Training/onnx/export_dinov3_onnx.py \
     --model-id <本地权重目录或HF模型ID> \
-    --output PhotoViewer/Assets/Models/dinov3_vits16.onnx
+    --image-size 256 --uint8-input --fp16-storage \
+    --output PhotoViewer/Assets/Models/dinov3_vits16_256.onnx
 python Training/onnx/verify_onnx_parity.py \
     --model-id <同上> \
-    --onnx PhotoViewer/Assets/Models/dinov3_vits16.onnx
+    --image-size 256 --uint8-input \
+    --onnx PhotoViewer/Assets/Models/dinov3_vits16_256.onnx
 ```
 
-模型权重内嵌在同一个 ONNX 文件中（`external_data=False`）；一致性校验要求 `cos_mean ≥ 0.999`。四端标准版不打包模型或推理运行时；AI 版随包附 `Assets/Models/DINOv3-LICENSE.md`，发布扫描严格核对固定导出的字节数与 SHA-256，模型缺失或不符即停止发布。Windows AI 普通开发构建允许模型缺失，只有相关入口与验收会报缺少模型；发布不允许此状态。Windows 目前保持其既有发布模型的 `b1579…` 导出，其他三端新版扫描器使用 `bcba…` 导出，精确值与跨端统一前的数值核对边界见 [模型契约](Plans/distribution-package-size-optimization-plan.md#12-当前模型契约)；不得只凭相同文件名或 ModelId 替换模型。
+模型权重内嵌在同一个 ONNX 文件中（`external_data=False`）；一致性校验要求 `cos_mean ≥ 0.999`。四端标准版不打包模型或推理运行时；AI 版随包附 `Assets/Models/DINOv3-LICENSE.md`，四端发布扫描器统一锁定同一份跨端字节契约（`dinov3_vits16_256.onnx`，`44,890,609` bytes，SHA-256 `b47e71d4a4a33e8003d197374b59f96e74715bb809f2994f9fd2f31409ea4484`，`ModelId = dinov3_vits16_fp16w_256_v1`），模型缺失或不符即停止发布。Windows AI 普通开发构建允许模型缺失，只有相关入口与验收会报缺少模型；发布不允许此状态。

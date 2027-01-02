@@ -68,6 +68,24 @@ internal static class VisionModelSpecChecks
 #if PHOTOVIEWER_DINO
     private static void RunScoreCalibrationChecks(Checks c)
     {
+        c.Section("默认视觉模型规格（DINOv3 @ 256 FP16 存储）");
+        var defaultSpec = VisionModelRegistry.DefaultSpec;
+        c.Equal("默认视觉模型 ModelId 为 dinov3_vits16_fp16w_256_v1",
+            "dinov3_vits16_fp16w_256_v1", defaultSpec.ModelId);
+        c.Equal("默认视觉模型资源为 models/dinov3_vits16_256.onnx",
+            "models/dinov3_vits16_256.onnx", defaultSpec.AssetPath);
+        c.Equal("默认视觉模型输入尺寸为 256", 256, defaultSpec.InputSize);
+        c.Equal("默认视觉模型网格为 16×16", (16, 16), (defaultSpec.PatchGridWidth, defaultSpec.PatchGridHeight));
+        c.Equal("默认视觉模型输入编码为 Uint8Rgb", VisionInputEncoding.Uint8Rgb, defaultSpec.InputEncoding);
+        c.Equal("默认视觉模型 patch 存库精度为 Float16", PatchStoragePrecision.Float16, defaultSpec.PatchPrecision);
+        c.True("默认视觉模型携带 17 点单调分数标定曲线",
+            defaultSpec.Calibration.IsPiecewiseLinear && defaultSpec.Calibration.Knots.Count == 17,
+            $"IsPiecewiseLinear={defaultSpec.Calibration.IsPiecewiseLinear}, Knots={defaultSpec.Calibration.Knots.Count}");
+        c.True("历史 518 回退预设完整保留",
+            VisionModelSpec.DinoV3VitS518.InputSize == 518
+            && VisionModelSpec.DinoV3VitS518.PatchGridWidth == 32
+            && VisionModelSpec.DinoV3VitS518.ModelId == DinoModelResources.Legacy518ModelId);
+
         c.Section("ScoreCalibration 分数标定曲线");
         var linear = ScoreCalibration.DefaultLinear;
         c.True("DefaultLinear：非分段线性且无控制点",
@@ -504,9 +522,38 @@ internal static class VisionModelSpecChecks
                 retainedPatch is null ? "null" : string.Join(",", retainedPatch));
             c.True("清理后 photos 表记录仍存在",
                 await PhotoDatabase.GetAsync(fingerprint).ConfigureAwait(false) is not null);
+
+            // 验证 VisionModelRegistry.PruneInactiveModelsIfNeededAsync：
+            // 1) 外挂调试模型跳过自动清理，保护正式库；
+            // 2) 正式内置模型执行一次并按 model_id 去重。
+            c.True("补写旧 518 模型行供外挂保护验证",
+                await PhotoDatabase.WriteIndexedAsync(
+                    input, fingerprint, DinoModelResources.Legacy518ModelId, oldCls, oldPatch, null, null).ConfigureAwait(false));
+            var externalSpec = VisionModelSpec.DinoV3VitS256Fp16 with
+            {
+                ModelId = "dev_external_vision_v1",
+                ExternalFilePath = Path.Combine(Path.GetTempPath(), "dummy-external-vision.onnx"),
+            };
+            using (VisionModelRegistry.SwapForTest(new OnnxVisionEmbeddingEngine(externalSpec)))
+            {
+                VisionModelRegistry.ResetPruneStateForTest();
+                int skipped = await VisionModelRegistry.PruneInactiveModelsIfNeededAsync().ConfigureAwait(false);
+                c.Equal("外挂调试模型跳过非活跃特征自动清理", 0, skipped);
+                c.True("外挂模式下旧 518 CLS 完整保留",
+                    await PhotoDatabase.ReadFeatureAsync(fingerprint, DinoModelResources.Legacy518ModelId).ConfigureAwait(false) is not null);
+            }
+
+            VisionModelRegistry.ResetPruneStateForTest();
+            int autoPruned = await VisionModelRegistry.PruneInactiveModelsIfNeededAsync().ConfigureAwait(false);
+            c.True("正式内置模型自动清理旧 518 行", autoPruned >= 2, $"autoPruned={autoPruned}");
+            c.True("自动清理后旧 518 CLS 行消失",
+                await PhotoDatabase.ReadFeatureAsync(fingerprint, DinoModelResources.Legacy518ModelId).ConfigureAwait(false) is null);
+            int deduped = await VisionModelRegistry.PruneInactiveModelsIfNeededAsync().ConfigureAwait(false);
+            c.Equal("同一活跃模型二次调用自动去重返回 0", 0, deduped);
         }
         finally
         {
+            VisionModelRegistry.ResetPruneStateForTest();
             await DeleteFingerprintRowsAsync(fingerprint).ConfigureAwait(false);
         }
     }

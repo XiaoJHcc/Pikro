@@ -43,6 +43,7 @@ public sealed class DinoDiagnosticPresenter : IDisposable
     private DecodedImage? _pca;
     private DecodedImage? _cosine;
     private (BlurEvaluation Eval, ExifData? Exif, string EngineId)? _lastBlurInfo;
+    private (RigidMotionResult Rigid, float Diagonal)? _lastRigidInfo;
     private bool _hasLoadedFile;
     private bool _disposed;
 
@@ -168,9 +169,8 @@ public sealed class DinoDiagnosticPresenter : IDisposable
         try
         {
             var spec = VisionModelRegistry.ActiveSpec;
-            var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
+            bool useLegacyCv = BlurAnalyzerRegistry.UsesLegacyCv;
             var cached = await AnalysisDataReader.TryReadAsync(file, ct).ConfigureAwait(false);
-            bool hasCachedBlur = cached.Blur != null;
             dinoBitmap = await ThumbnailService.GetThumbnailAsync(file.File, spec.DecodeShortSide).ConfigureAwait(false);
             if (dinoBitmap == null)
             {
@@ -184,22 +184,65 @@ public sealed class DinoDiagnosticPresenter : IDisposable
             int bh = dinoBitmap.Height;
             double ratio = bh > 0 ? (double)bw / bh : 1.0;
 
-            BlurAnalysisResult blur;
-            string engineId;
-            if (hasCachedBlur)
+            var exif = file.ExifData;
+            (BlurEvaluation Eval, ExifData? Exif, string EngineId)? blurInfo = null;
+            (RigidMotionResult Rigid, float Diagonal)? rigidInfo = null;
+            string blurText;
+            if (useLegacyCv)
             {
-                blur = cached.Blur!;
-                engineId = cached.BlurEngineId ?? analyzer.Descriptor.EngineId;
+                CvGridResult cvGrid;
+                int imgW;
+                int imgH;
+                if (cached.CvGrid != null && cached.ImageWidth > 0 && cached.ImageHeight > 0)
+                {
+                    cvGrid = cached.CvGrid;
+                    imgW = cached.ImageWidth;
+                    imgH = cached.ImageHeight;
+                }
+                else
+                {
+                    using var lease = await BitmapLoader.AcquireAnalysisImageAsync(file.File, ct).ConfigureAwait(false);
+                    imgW = lease.Image.Width;
+                    imgH = lease.Image.Height;
+                    cvGrid = await CvGridExtractor.ExtractAsync(lease.Image, ct).ConfigureAwait(false);
+                }
+
+                float diagonal = MathF.Sqrt((float)imgW * imgW + (float)imgH * imgH);
+                sharpness = HeatmapBitmapBuilder.BuildViridis(
+                    CvHeatmap.BuildSharpness(cvGrid), CvGridResult.GridSize, CvGridResult.GridSize);
+                var shakeField = CvHeatmap.BuildShakeField(cvGrid, diagonal);
+                blurBmp = CvHeatmap.BuildShakeHeatmap(shakeField);
+                var rigid = CvHeatmap.FitRigidMotion(shakeField);
+                rigidInfo = (rigid, diagonal);
+                blurText = DiagnosticTextFormatter.FormatRigidMotion(rigid, diagonal);
             }
             else
             {
-                BlurPatchBatch batch;
-                using (var lease = await BitmapLoader.AcquireAnalysisImageAsync(file.File, ct).ConfigureAwait(false))
+                var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
+                BlurAnalysisResult blur;
+                string engineId;
+                if (cached.Blur != null)
                 {
-                    batch = BlurPatchSampler.Sample(lease.Image, analyzer.SamplerOptions);
+                    blur = cached.Blur;
+                    engineId = cached.BlurEngineId ?? analyzer.Descriptor.EngineId;
                 }
-                blur = await analyzer.AnalyzeAsync(batch, ct).ConfigureAwait(false);
-                engineId = analyzer.Descriptor.EngineId;
+                else
+                {
+                    BlurPatchBatch batch;
+                    using (var lease = await BitmapLoader.AcquireAnalysisImageAsync(file.File, ct).ConfigureAwait(false))
+                    {
+                        batch = BlurPatchSampler.Sample(lease.Image, analyzer.SamplerOptions);
+                    }
+                    blur = await analyzer.AnalyzeAsync(batch, ct).ConfigureAwait(false);
+                    engineId = analyzer.Descriptor.EngineId;
+                }
+
+                var focusHint = AnalysisDataReader.ExtractFocusHint(exif);
+                var blurEval = BlurVerdictEvaluator.Evaluate(blur, focusHint);
+                sharpness = BlurHeatmap.BuildSharpnessMap(blur);
+                blurBmp = BlurHeatmap.BuildBlurMap(blur);
+                blurInfo = (blurEval, exif, engineId);
+                blurText = DiagnosticTextFormatter.FormatBlurAnalysis(blurEval, exif, engineId);
             }
 
             float[]? patches = cached.Patches;
@@ -219,13 +262,6 @@ public sealed class DinoDiagnosticPresenter : IDisposable
             }
 
             ct.ThrowIfCancellationRequested();
-
-            var exif = file.ExifData;
-            var focusHint = AnalysisDataReader.ExtractFocusHint(exif);
-            var blurEval = BlurVerdictEvaluator.Evaluate(blur, focusHint);
-            sharpness = BlurHeatmap.BuildSharpnessMap(blur);
-            blurBmp = BlurHeatmap.BuildBlurMap(blur);
-            var blurText = DiagnosticTextFormatter.FormatBlurAnalysis(blurEval, exif, engineId);
 
             int rx = patchW > 0 ? patchW / 2 : (spec.HasPatches ? spec.PatchGridWidth / 2 : 0);
             int ry = patchH > 0 ? patchH / 2 : (spec.HasPatches ? spec.PatchGridHeight / 2 : 0);
@@ -265,7 +301,8 @@ public sealed class DinoDiagnosticPresenter : IDisposable
                 SwapCosine(cosine);
                 _cosineTile.Caption = Strings.Tools.DiagTileCosine(rx, ry);
                 _cosineTile.ShortLabel = _cosineTile.Caption;
-                _lastBlurInfo = (blurEval, exif, engineId);
+                _lastBlurInfo = blurInfo;
+                _lastRigidInfo = rigidInfo;
                 _hasLoadedFile = true;
                 BlurAnalysisText = blurText;
                 Status = file.Name;
@@ -353,7 +390,9 @@ public sealed class DinoDiagnosticPresenter : IDisposable
         if (_cosineTile.Source == null) _cosineTile.Placeholder = Strings.Analysis.StateNotExtracted;
         BlurAnalysisText = _lastBlurInfo is { } info
             ? DiagnosticTextFormatter.FormatBlurAnalysis(info.Eval, info.Exif, info.EngineId)
-            : Strings.Tools.DiagStatusNotLoaded;
+            : _lastRigidInfo is { } rigidInfo
+                ? DiagnosticTextFormatter.FormatRigidMotion(rigidInfo.Rigid, rigidInfo.Diagonal)
+                : Strings.Tools.DiagStatusNotLoaded;
         if (!_hasLoadedFile && !IsBusy) Status = Strings.Tools.DiagStatusNotLoaded;
         Changed?.Invoke();
     }
@@ -366,6 +405,7 @@ public sealed class DinoDiagnosticPresenter : IDisposable
         SwapPca(null);
         SwapCosine(null);
         _lastBlurInfo = null;
+        _lastRigidInfo = null;
         _hasLoadedFile = false;
         BlurAnalysisText = Strings.Tools.DiagStatusNotLoaded;
         _patchTokens = null;

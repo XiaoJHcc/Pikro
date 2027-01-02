@@ -117,9 +117,9 @@
     </ItemGroup>
 
     <ItemGroup Condition="'$(PhotoViewerDinoEnabled)' == 'true'">
-        <EmbeddedResource Include="..\PhotoViewer\Assets\Models\dinov3_vits16.onnx"
-                          LogicalName="PhotoViewer.Windows.NativeAssets.Assets.Models.dinov3_vits16.onnx"
-                          Condition="Exists('..\PhotoViewer\Assets\Models\dinov3_vits16.onnx')" />
+        <EmbeddedResource Include="..\PhotoViewer\Assets\Models\dinov3_vits16_256.onnx"
+                          LogicalName="PhotoViewer.Windows.NativeAssets.Assets.Models.dinov3_vits16_256.onnx"
+                          Condition="Exists('..\PhotoViewer\Assets\Models\dinov3_vits16_256.onnx')" />
         <Content Include="..\PhotoViewer\Assets\Models\DINOv3-LICENSE.md"
                  Link="Assets/Models/DINOv3-LICENSE.md"
                  CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
@@ -128,8 +128,8 @@
 
     <Target Name="RequireWindowsPublishModel" BeforeTargets="ComputeFilesToPublish"
             Condition="'$(PhotoViewerDinoEnabled)' == 'true'">
-        <Error Condition="!Exists('..\PhotoViewer\Assets\Models\dinov3_vits16.onnx')"
-               Text="AI 版发布必须包含固定 DINOv3 模型，参见 DEV.md。" />
+        <Error Condition="!Exists('..\PhotoViewer\Assets\Models\dinov3_vits16_256.onnx')"
+               Text="AI 版发布必须包含固定 DINOv3 模型（dinov3_vits16_256.onnx），参见 DEV.md。" />
     </Target>
 
     <ItemGroup>

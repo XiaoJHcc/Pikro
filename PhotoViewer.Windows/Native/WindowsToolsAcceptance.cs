@@ -144,23 +144,49 @@ internal static class WindowsToolsAcceptance
             var file = main.CurrentFile ?? throw new InvalidOperationException("工具素材未打开");
             var fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(file, CancellationToken.None)
                 ?? throw new InvalidOperationException("工具素材没有指纹");
-            var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
-            string engineId = analyzer.Descriptor.EngineId;
-            Require(await PhotoDatabase.ReadBlurAsync(fingerprint, engineId) == null, "工具诊断意外写入模糊缓存");
-            var indexer = new FolderFeatureIndexer();
-            await indexer.RunAsync([file]);
-            Require(indexer.LastError == null, $"工具素材索引失败: {indexer.LastError}");
-            var record = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId)
-                ?? throw new InvalidOperationException("没有活跃引擎的模糊记录");
-            var blur = BlurAnalysisResult.Decode(record.Blob)
-                ?? throw new InvalidOperationException("模糊分析载荷无法解码");
-            Require(record is { ImageWidth: 400, ImageHeight: 300 }
-                && blur.PatchSize == analyzer.SamplerOptions.PatchSize, "模糊分析的尺寸与引擎规格不一致");
-            Require(!(await FolderFeatureIndexer.EvaluateMissingPartsAsync(fingerprint)).NeedCv, "刚写入的模糊缓存未命中");
-            var evaluation = BlurVerdictEvaluator.Evaluate(blur);
-            Require(evaluation.ValidCells > 0, "工具素材缺少有效采样块");
-            await WaitAsync(() => file.IsShake == evaluation.FlagAsBlurred, "索引后徽标回填");
-            checks.Add($"PASS blur: read-only diagnostics, index, cache, badge, {engineId}, {blur.PatchSize}px, {evaluation.ValidCells} cells, {evaluation.Verdict}");
+            bool useLegacyCv = BlurAnalyzerRegistry.UsesLegacyCv;
+            string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
+            if (useLegacyCv)
+            {
+                Require(await PhotoDatabase.ReadCvGridAsync(fingerprint) == null, "工具诊断意外写入保守 CV 缓存");
+                var indexer = new FolderFeatureIndexer();
+                await indexer.RunAsync([file]);
+                Require(indexer.LastError == null, $"工具素材索引失败: {indexer.LastError}");
+                var record = await PhotoDatabase.ReadCvGridAsync(fingerprint)
+                    ?? throw new InvalidOperationException("没有保守 CV 网格记录");
+                var cvGrid = CvGridResult.Decode(record.Blob, record.Spec)
+                    ?? throw new InvalidOperationException("保守 CV 网格载荷无法解码");
+                Require(record is { ImageWidth: 400, ImageHeight: 300 }
+                    && string.Equals(record.Spec, CvGridResult.CurrentVersion, StringComparison.Ordinal),
+                    "保守 CV 网格尺寸或规格不一致");
+                Require(!(await FolderFeatureIndexer.EvaluateMissingPartsAsync(fingerprint)).NeedCv, "刚写入的保守 CV 缓存未命中");
+                float diagonal = MathF.Sqrt(400f * 400f + 300f * 300f);
+                var field = CvHeatmap.BuildShakeField(cvGrid, diagonal);
+                var rigid = CvHeatmap.FitRigidMotion(field);
+                var verdict = ShakeClassifier.Classify(rigid, diagonal);
+                bool expectedFlag = ShakeClassifier.IsShake(verdict);
+                await WaitAsync(() => file.IsShake == expectedFlag, "索引后徽标回填");
+                checks.Add($"PASS blur(legacy-cv): read-only diagnostics, index, cache, badge, {engineId}, verdict={verdict}");
+            }
+            else
+            {
+                var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
+                Require(await PhotoDatabase.ReadBlurAsync(fingerprint, engineId) == null, "工具诊断意外写入模糊缓存");
+                var indexer = new FolderFeatureIndexer();
+                await indexer.RunAsync([file]);
+                Require(indexer.LastError == null, $"工具素材索引失败: {indexer.LastError}");
+                var record = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId)
+                    ?? throw new InvalidOperationException("没有活跃引擎的模糊记录");
+                var blur = BlurAnalysisResult.Decode(record.Blob)
+                    ?? throw new InvalidOperationException("模糊分析载荷无法解码");
+                Require(record is { ImageWidth: 400, ImageHeight: 300 }
+                    && blur.PatchSize == analyzer.SamplerOptions.PatchSize, "模糊分析的尺寸与引擎规格不一致");
+                Require(!(await FolderFeatureIndexer.EvaluateMissingPartsAsync(fingerprint)).NeedCv, "刚写入的模糊缓存未命中");
+                var evaluation = BlurVerdictEvaluator.Evaluate(blur);
+                Require(evaluation.ValidCells > 0, "工具素材缺少有效采样块");
+                await WaitAsync(() => file.IsShake == evaluation.FlagAsBlurred, "索引后徽标回填");
+                checks.Add($"PASS blur(photo-blur): read-only diagnostics, index, cache, badge, {engineId}, {blur.PatchSize}px, {evaluation.ValidCells} cells, {evaluation.Verdict}");
+            }
 #else
             Require(window.DiagnosticPage.TileCount == 3, "CV 瓦片数不是 3");
             Require(window.DiagnosticPage.HasThumbnail, "CV 缩略图瓦片没有位图");
@@ -185,10 +211,11 @@ internal static class WindowsToolsAcceptance
                 && Math.Abs((cv.CrosshairV ?? -1) - 0.25) < 0.01, "CV 诊断准星");
             // EDITION-04：诊断页现算只进进程缓存,不写特征数据库。
             var fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(main.CurrentFile!, CancellationToken.None);
-            Require(fingerprint == null || await PhotoDatabase.ReadBlurAsync(
-                    fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId) == null,
-                "CV 诊断页现算写入了 photo_blur");
-            checks.Add($"PASS CV diagnostics: 3 tiles in one row ({maxSide:0}px wide, top-aligned, captions only), status = {window.DiagnosticPage.StatusText}, shared crosshair, current-photo compute stays in memory (no photo_blur write)");
+            Require(fingerprint == null || (BlurAnalyzerRegistry.UsesLegacyCv
+                    ? await PhotoDatabase.ReadCvGridAsync(fingerprint) == null
+                    : await PhotoDatabase.ReadBlurAsync(fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId) == null),
+                "CV 诊断页现算意外写入了特征数据库");
+            checks.Add($"PASS CV diagnostics: 3 tiles in one row ({maxSide:0}px wide, top-aligned, captions only), status = {window.DiagnosticPage.StatusText}, shared crosshair, current-photo compute stays in memory (no DB write)");
 #endif
 
             var previous = window;

@@ -156,18 +156,37 @@ internal static class NativeEditionAcceptance
     {
         var state = new EditionState { Zoom = zoom };
         string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
-        var blurRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId);
-        if (blurRecord is { } record && string.Equals(record.EngineId, engineId, StringComparison.Ordinal)
-            && BlurAnalysisResult.Decode(record.Blob) != null)
+        if (BlurAnalyzerRegistry.UsesLegacyCv)
         {
-            state.Blur = new EditionBlurSnapshot
+            var cvRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
+            if (cvRecord is { } record && string.Equals(record.Spec, engineId, StringComparison.Ordinal)
+                && CvGridResult.Decode(record.Blob, record.Spec) != null)
             {
-                EngineId = record.EngineId,
-                Width = record.ImageWidth,
-                Height = record.ImageHeight,
-                Bytes = record.Blob.Length,
-                Sha256 = Sha256Hex(record.Blob),
-            };
+                state.Blur = new EditionBlurSnapshot
+                {
+                    EngineId = record.Spec,
+                    Width = record.ImageWidth,
+                    Height = record.ImageHeight,
+                    Bytes = record.Blob.Length,
+                    Sha256 = Sha256Hex(record.Blob),
+                };
+            }
+        }
+        else
+        {
+            var blurRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId);
+            if (blurRecord is { } record && string.Equals(record.EngineId, engineId, StringComparison.Ordinal)
+                && BlurAnalysisResult.Decode(record.Blob) != null)
+            {
+                state.Blur = new EditionBlurSnapshot
+                {
+                    EngineId = record.EngineId,
+                    Width = record.ImageWidth,
+                    Height = record.ImageHeight,
+                    Bytes = record.Blob.Length,
+                    Sha256 = Sha256Hex(record.Blob),
+                };
+            }
         }
         await using var connection = PhotoDatabase.OpenConnection();
 

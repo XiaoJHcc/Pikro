@@ -147,7 +147,10 @@ internal static class iOSNativeAnalysisCheck
                 // 二、瓦片顺序与角标（标准版无 DINO PCA / Cosine）。
                 var labels = root.AnalysisPane.Presenter.Tiles.Select(tile => tile.ShortLabel).ToArray();
 #if PHOTOVIEWER_DINO
-                string[] leading = ["中心", "直方图", "DINO PCA", "Cosine 16,16", "锐度"];
+                string cosineDefault = Strings.Analysis.TileCosine(
+                    VisionModelRegistry.ActiveSpec.PatchGridWidth / 2,
+                    VisionModelRegistry.ActiveSpec.PatchGridHeight / 2);
+                string[] leading = ["中心", "直方图", "DINO PCA", cosineDefault, "锐度"];
                 const int tileCount = 6;
 #else
                 string[] leading = ["中心", "直方图", "锐度"];
@@ -698,20 +701,27 @@ internal static class iOSNativeAnalysisCheck
             string fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(main.CurrentFile!, CancellationToken.None)
                 ?? throw new InvalidOperationException("CV 探针缺少指纹");
             string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
-            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null)
-                throw new InvalidOperationException("开启增强前已存在同指纹模糊分析");
+            bool hasInitial = BlurAnalyzerRegistry.UsesLegacyCv
+                ? await PhotoViewer.Core.Database.PhotoDatabase.ReadCvGridAsync(fingerprint) != null
+                : await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null;
+            if (hasInitial)
+                throw new InvalidOperationException("开启增强前已存在同指纹模糊/CV分析");
             await UiDispatcher.InvokeAsync(() => { if (!session.IsEnhanced) session.ToggleEnhanced(); });
             await WaitAsync(() => session.EnhancedDisplay, "CV 探针增强图上屏");
             await UiDispatcher.InvokeAsync(() => main.Settings.AnalysisImmediateCvCompute = true);
             var presenter = root.AnalysisPane.Presenter;
-            if (presenter.Tiles.Any(tile => tile.ShortLabel is "DINO PCA" or "Cosine 16,16"))
+            if (presenter.Tiles.Any(tile => tile.ShortLabel == "DINO PCA"
+                || tile.ShortLabel.StartsWith("Cosine ", StringComparison.Ordinal)))
                 throw new InvalidOperationException("标准版分析栏出现了 DINO 瓦片");
             await WaitAsync(() => presenter.SharpnessTile.Source != null && presenter.ShakeTile.Source != null,
                 "即时模糊分析出图");
             stopwatch.Stop();
             if (!session.EnhancedDisplay) throw new InvalidOperationException("CV 探针应保持增强展示");
-            if (await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null)
-                throw new InvalidOperationException("增强图即时模糊分析写入了特征库");
+            bool written = BlurAnalyzerRegistry.UsesLegacyCv
+                ? await PhotoViewer.Core.Database.PhotoDatabase.ReadCvGridAsync(fingerprint) != null
+                : await PhotoViewer.Core.Database.PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null;
+            if (written)
+                throw new InvalidOperationException("增强图即时模糊/CV分析写入了特征库");
             if (main.CurrentFile?.Name != Path.GetFileName(probe))
                 throw new InvalidOperationException("回归期间当前照片被切换");
             lines.Add("PASS 即时 CV：增强图只现算当前照片（锐度/抖动出图），未写特征库");

@@ -1,6 +1,6 @@
 # AI 相似模型与抖动/失焦分析解耦重构计划
 
-> M0 至 M2b 已落地。M3 本机盲验暴露夜景漏检，冻结版仅作对照。抖动检测改为现成引擎选型，M4 暂缓。详见[实拍评测及交付边界](blur-public-evaluation.md)。
+> **当前状态（2027-01-02 收尾）**：本解耦重构计划的工程与视觉 256 轻量化目标已全部收尾闭环（M0–M2b、视觉 256 切换、跨端扫描器同步、旧特征自动清理、模糊默认保守回退 `LegacyCv` 与 `PhotoBlur` 多版本切换接口均已落地并通过双版契约与 Windows 原生验收）。抖动与虚焦检测算法本身已独立拆出为单独计划：[抖动与虚焦检测算法升级计划](blur-shake-algorithm-upgrade-plan.md)。原始实拍评测口径与历史对照数据见 [实拍模糊评测](blur-public-evaluation.md)。
 > 关联规范：[Design/backend/06-ai-analysis.md](../Design/backend/06-ai-analysis.md) · [Design/backend/02-identity-db.md](../Design/backend/02-identity-db.md) · [Design/backend/05-memory.md](../Design/backend/05-memory.md) · [Design/spec/analysis.md](../Design/spec/analysis.md) · [Design/spec/tools.md](../Design/spec/tools.md) · [Design/spec/editions.md](../Design/spec/editions.md) · [Design/spec/similarity.md](../Design/spec/similarity.md) · [Design/spec/scope.md](../Design/spec/scope.md) · [分发包体积优化计划](distribution-package-size-optimization-plan.md)
 
 ## 1. 背景、目标与战略边界
@@ -86,18 +86,12 @@
 ### 3.3 线二：1:1 清晰度 / 抖动 / 失焦分析框架（双版共用契约）
 
 ```text
-源分辨率原图 ──▶ [BlurPatchSampler] 按引擎规格裁出有效 uint8 块 ──▶ 立即释放全图租约
-                                        │
-                                        ▼
-                       [IBlurShakeAnalyzer]（按 Edition 注入）
-              ├── AI 版：兼容规格可挂载 OnnxPatchBlurAnalyzer，默认使用经典引擎
-              └── 标准版：S1′ 经典局部模糊特征+轻量分类器（0 MiB，或视实测升级 S2）
-                                        │
-                                        ▼
-               [photo_blur(fingerprint, engine_id)] 只存逐格原始量 + 采样几何
-                                        │
-                                        ▼
-          [BlurHeatmap / BlurVerdictEvaluator] 按 AI-06 现算
+全分辨率原图 ──▶ [BlurAnalyzerRegistry]（启动冻结前可切通道，运行期不可变）
+  ├── 默认保守通道 LegacyCv（1.0.0 验证基线，零回归）：
+  │     CvGridExtractor(32×32) → photos.cv_grid → CvHeatmap(锐度 + BuildShakeHeatmap) / ShakeClassifier
+  └── 开放扩展通道 PhotoBlur（挂载达标引擎或 dev-models/blur/ 外挂自动切入，拔掉无损回退）：
+        BlurPatchSampler（裁 uint8 块即释全图租约）→ IBlurShakeAnalyzer(ONNX / 纯 C#)
+        → photo_blur(fingerprint, engine_id, BLR1) → BlurHeatmap / BlurVerdictEvaluator
 ```
 
 #### 1) 为什么不做局部区块解码，以及交互路径为何零额外解码负担
@@ -220,23 +214,29 @@ flowchart LR
 - 已接线 `AnalysisPresenter`（落实 `ANALYSIS-09` 全分辨率门控，代理/顶替图不抢跑计算）、`ShakeFlagService`、`AnalysisComputer`、`AnalysisDataReader`、`FolderFeatureIndexer`（裁块后立刻释放全分辨率租约）与双诊断呈现器/工具页模型。
 - 已退役 `analysis.background.alpha` 令牌，移除 `MacShakeFieldView`、`iOSShakeFieldView`、`WindowsShakeFieldView` 与 Android 矢量场绘制，四端壳层与 `PhotoViewer.Web/` 全部收敛为统一四态热力图，补齐 `BlurAnalysisChecks` 并完成双版 `CoreContractCheck`（AI 5360 PASS / 标准 5115 PASS）、Web（412 PASS）及四端双版编译验收。
 
-### M3 模型导出、引擎选型、公开集基准与真机探针（`Training/` 仓，与 M1/M2a 并行）
+### M3 视觉 256 切换闭环与模糊算法开放阻塞
 
-- **相似模型**导出 `DINOv3 ViT-S/16 @ 256`（FP16 存储、图内 Cast FP32、uint8 输入、静态 shape），用 `onnx/calibrate_vision_similarity.py` 对照 518 基线标定 `ScoreCalibration`。经现有探针实测四端耗时、Mac CoreML 内存与 CPU 回退数值一致度。
-- **AI 抖动检测**按[实拍评测方案](blur-public-evaluation.md)筛选可离线运行的成品。先核对输出语义和夜景原片表现，再确定接入方式。无法验证原版能力时暂停入包。
-- **真实库盲验**：由用户在本机 Windows AI 验收构建中评估。标准版 S2 另行评估收益与发布可行性。
+- **视觉 256 线（已完成）**：
+  - 产出跨端统一字节 `dinov3_vits16_256.onnx`（`44,890,609` B，SHA-256 `b47e71d4a4a33e8003d197374b59f96e74715bb809f2994f9fd2f31409ea4484`，`ModelId = dinov3_vits16_fp16w_256_v1`），PyTorch 对拍 20/20 `cls_min = 0.999999` / `patch_min = 1.000000`；CPU 4 线程平均 `36.1 ms`（较 518 的 `184.2 ms` 提速 **5.10×**），体积较 518 缩小 **48.2%**；FP16 16×16 patch 存库体积 `196,608` B/张（较 518 FP32 瘦身 **8×**）。
+  - 17 点保序回归 `ScoreCalibration` 已固化至 `VisionModelSpec.DinoV3VitS256Fp16` 并切换为 `VisionModelRegistry` 默认引擎；保留 `DinoV3VitS518` 回退预设与 `dev-models/vision/` 外挂覆盖；正式内置模型首次批量提取自动清理非活跃旧 `model_id` 滞留特征行（外挂模式跳过保护正式库）。
+  - 四端发布包扫描器（`Tools/check-{windows,mac,ios,android}-package.py`）与 `PhotoViewer.Windows.csproj` 已同步至 256 契约；Windows AI 实机通过 DirectML 双输出推理、动态 16×16 Cosine 网格（默认 `8,8` / 点击 `4,4`）、工具诊断与 AI→Standard→AI 双版本往返；双版 `CoreContractCheck`（AI `5426 PASS` / 标准版 `5129 PASS` / 0 FAIL）与 `PhotoViewer.Web`（`412 PASS`）全部通过。macOS / iOS / Android 真机实测（含 Mac CoreML 内存峰值）待后续设备上复核。
+- **模糊/抖动默认回退与多版本接口（已完成）**：
+  - 未经实拍拟合验证的 `ClassicalBlurAnalyzer`（`s1_classical_v1`）已摘除默认挂载；`BlurAnalyzerRegistry` 默认回退至 1.0.0 保守稳定通道 `LegacyCv`（`CvGridExtractor` + `photos.cv_grid` + `CvHeatmap.BuildShakeHeatmap` + `ShakeClassifier`，四端统一复用热力图瓦片、零功能与旧库回归，全分辨率门控照常生效）。
+  - `PhotoBlur` 扩展通道（`photo_blur`、`BLR1`、`BlurPatchSampler`、`IBlurShakeAnalyzer`、`OnnxPatchBlurAnalyzer`、`dev-models/blur/`）完整保留，与 `photos.cv_grid` 物理隔离，支持启动冻结前切换或无损回退。
+
+### 唯一开放待续项（已拆为独立计划）
+
+抖动与虚焦检测算法的基线现状、历史失败复盘、准入判据与后续攻关路线已整体移入独立计划文档：**[抖动与虚焦检测算法升级计划](blur-shake-algorithm-upgrade-plan.md)**，本重构计划不再重复展开。
 
 ### M2b：AI 版抖动 ONNX 接入 *(已完成)*
 
 - 已在 `PhotoViewer/Core/AI/` 实现仅 AI 版编译的 `BlurModelSpec`（静态 `[B_fixed, 3, P, P] uint8 → [B_fixed, 6] float32` 协议与 `dev-models/blur/spec.json` 解析）、`OnnxPatchBlurAnalyzer`（复用独立 `OnnxSessionHost`、`BlurOnnxSession` 内存客户端、静态固定批与尾批零填充、批间取消、独立 GPU 回退及数值防御解码）与 `OnnxBlurModelLoader`（`DEBUG || PHOTOVIEWER_ACCEPTANCE` 下随 `AppBootstrap.VerifyAssemblyComplete` 在冻结前自动探测 `dev-models/blur/`）。
 - 已将 `BlurModelSpec.cs` 与 `OnnxPatchBlurAnalyzer.cs` 纳入标准版 `Compile Remove`，新增 `OnnxBlurAnalyzerChecks` 并通过双版 `CoreContractCheck`（AI 5397 PASS / 标准 5118 PASS）及四端双版编译验证。
 
-### M4：统一模型入包、扫描器升级与全端收尾
+### M4：后续合入与全端最终验收（待续）
 
-- 将锁定的视觉与抖动两份**跨端统一字节** ONNX 合入 AI 版随包资产，同步许可证文件；若启用标准版 S2，同步非 `.onnx` 权重白名单。
-- 升级四端发布包扫描器（`Tools/check-*-package.py` 及 Windows bundle 扫描器），由单模型断言改为**多模型清单 + SHA-256 校验**，并核验标准版继续保持零 ORT / 零原生推理依赖。
-- 全量验收：四端加速后端与 CPU 回退数值对拍、双版 `CoreContractCheck` 0 FAIL、`PhotoViewer.Web` 差分自检、Mac CoreML 双会话内存峰值核查，以及双版包体最终对账。
-- *后续独立提交*：`Training/` 完成迁移后，从主仓移除冻结的旧 `CvGridExtractor` / `CvGridResult`。
+- 本分支不阻塞工作（视觉 256 切换、扫描器同步、旧模型自动清理、`LegacyCv` 保守默认与 `PhotoBlur` 开放切换接口、Windows 与共享契约验收）已收口就绪。
+- 待择机合入或抖动/虚焦检测算法解除阻塞后，再补齐 macOS / iOS / Android 真机验收（含 Mac CoreML 耗时与内存峰值）；若后续合入第二份神经模糊模型，将四端扫描器扩展为多模型清单校验并在 `Training/` 完成迁移后移除旧 `CvGridExtractor` / `CvGridResult`。
 
 ---
 

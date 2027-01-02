@@ -28,7 +28,7 @@ standard：不得包含 .onnx 模型、onnxruntime（原生、托管、AOT 或 a
           MathNet（托管或 AOT）、DINOv3 许可证。
 两版共同：必须包含液态玻璃移植库的上游 Apache-2.0 许可与归属声明
           （assets/Licenses/AndroidLiquidGlass-{LICENSE,NOTICE}.txt）。
-ai：      必须包含唯一模型 dinov3_vits16.onnx（字节数与 SHA-256 固定）、
+ai：      必须包含唯一模型 dinov3_vits16_256.onnx（字节数与 SHA-256 固定）、
           DINOv3-LICENSE.md、托管 Microsoft.ML.OnnxRuntime 与 MathNet.Numerics
           （普通 assemblies/、Debug 的 lib_*.dll.so、Release 的 libaot-*.so 或
           libassembly-store.so / libxamarin-app.so 内的名字表均算证据），
@@ -77,9 +77,9 @@ CANONICAL_IDENTITY = {
     },
 }
 
-MODEL_NAME = "dinov3_vits16.onnx"
-MODEL_BYTES = 86_594_677
-MODEL_SHA256 = "bcba38490ec2eded4a240751bebac198903daba7263871e8fee3aa39b03352e8"
+MODEL_NAME = "dinov3_vits16_256.onnx"
+MODEL_BYTES = 44_890_609
+MODEL_SHA256 = "b47e71d4a4a33e8003d197374b59f96e74715bb809f2994f9fd2f31409ea4484"
 
 TARGET_ABI = "arm64-v8a"
 FORBIDDEN_ABIS = ("x86_64", "armeabi-v7a", "arm64", "x86")
@@ -1055,7 +1055,7 @@ def self_test() -> int:
     cases: list[tuple[str, dict, bool, str | None]] = []
 
     # 自检用小模型替换固定契约；仍断言正式常量与根 props 的身份映射一致。
-    if MODEL_BYTES != 86_594_677 or len(MODEL_SHA256) != 64:
+    if MODEL_BYTES != 44_890_609 or len(MODEL_SHA256) != 64:
         failures.append("模型契约常量被意外改动")
     for edition in EDITIONS:
         parsed = _ROOT_PROPS.get("editions", {}).get(edition, {})

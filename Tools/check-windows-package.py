@@ -54,11 +54,11 @@ EXE 文件名可任意改名（含中文与空格），不参与身份判定，�
 standard：不得包含 .onnx 文件或嵌入资源、ONNX Runtime（托管/原生）、DirectML、MathNet 数值库、
           DINOv3 许可证；嵌入资源按元数据表逐条核对字节与哈希，不做文件名扫描。
 ai：      必须包含 Microsoft.ML.OnnxRuntime.dll、MathNet.Numerics.dll、onnxruntime.dll、
-          DirectML.dll、DINOv3-LICENSE.md，以及唯一模型 dinov3_vits16.onnx
-          （86582598 bytes，SHA-256 b1579b92…，ModelId dinov3_vits16_f32_518_v2）。
+          DirectML.dll、DINOv3-LICENSE.md，以及唯一模型 dinov3_vits16_256.onnx
+          （44890609 bytes，SHA-256 b47e71d4…，ModelId dinov3_vits16_fp16w_256_v1）。
           模型可在主程序集的 ManifestResource
-          （LogicalName PhotoViewer.Windows.NativeAssets.Assets.Models.dinov3_vits16.onnx），
-          也可为包内文件 Assets/Models/dinov3_vits16.onnx；两处同时出现视为重复模型。
+          （LogicalName PhotoViewer.Windows.NativeAssets.Assets.Models.dinov3_vits16_256.onnx），
+          也可为包内文件 Assets/Models/dinov3_vits16_256.onnx；两处同时出现视为重复模型。
 两种形态都需要：根目录唯一一份 pvhevc.dll（不得再有 NativeLibs/win-x64 副本）、根目录
 resources.pri、四个 VC++ CRT、HEIF 解码原生库与 pvhevc 许可说明；EXE 另需自包含
 net10.0/win-x64 的 deps.json / runtimeconfig.json；缺少应用资源包 <主程序集>.pri 时只告警。
@@ -119,10 +119,10 @@ FILE_ASSOCIATION_EXTENSIONS = (
     ".orf", ".dng", ".pef", ".srw",
 )
 
-MODEL_NAME = "dinov3_vits16.onnx"
-MODEL_BYTES = 86_582_598
-MODEL_SHA256 = "b1579b92faa070106c613a6a502abe41d507588cab236727396bb2a2505cfc01"
-MODEL_ID = "dinov3_vits16_f32_518_v2"
+MODEL_NAME = "dinov3_vits16_256.onnx"
+MODEL_BYTES = 44_890_609
+MODEL_SHA256 = "b47e71d4a4a33e8003d197374b59f96e74715bb809f2994f9fd2f31409ea4484"
+MODEL_ID = "dinov3_vits16_fp16w_256_v1"
 DINO_LICENSE_NAME = "dinov3-license.md"
 DINO_LICENSE_DISPLAY = "DINOv3-LICENSE.md"
 ICON_ASSETS = (
@@ -3535,10 +3535,10 @@ def self_test() -> int:
                      "sha256": sha256_bytes(tiny_model)}
     forbidden_contract = {"name": MODEL_NAME, "bytes": len(tiny_model) + 1,
                           "sha256": sha256_bytes(tiny_model + b"x")}
-    # Windows 模型契约锁定为已发布 Windows 包与训练审计逐字节相同的唯一模型。
+    # Windows 模型契约锁定为跨端统一的 DINOv3 ViT-S/16 @ 256 FP16 存储模型。
     documented_contract = (
-        86_582_598,
-        "b1579b92faa070106c613a6a502abe41d507588cab236727396bb2a2505cfc01")
+        44_890_609,
+        "b47e71d4a4a33e8003d197374b59f96e74715bb809f2994f9fd2f31409ea4484")
     if (MODEL_BYTES, MODEL_SHA256) != documented_contract:
         failures.append("正式模型契约常量与本轮裁决的单一模型不一致")
 

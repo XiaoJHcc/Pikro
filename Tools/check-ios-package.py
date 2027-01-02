@@ -22,7 +22,7 @@ ai → cc.xiaojh.pikro.ai）；--bundle-id / --product-name 只用于显式覆�
 能力边界（用真实 nm / otool 检查主执行文件，不只看文件名）：
 standard：不得包含 .onnx 模型、任何文件名含 onnxruntime 的托管/原生文件、MathNet.Numerics、
           DINOv3 许可证；主执行文件不得出现 _Ort* 符号，也不得动态依赖 onnxruntime。
-ai：      必须包含精确模型 dinov3_vits16.onnx（字节数与 SHA-256 固定）、DINOv3-LICENSE.md、
+ai：      必须包含精确模型 dinov3_vits16_256.onnx（字节数与 SHA-256 固定）、DINOv3-LICENSE.md、
           Microsoft.ML.OnnxRuntime.dll 与 MathNet.Numerics.dll，并且主执行文件里有
           ONNX Runtime 静态符号 _OrtGetApiBase（只有同名文件而主执行文件无符号视为未通过）。
 
@@ -46,9 +46,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-MODEL_NAME = "dinov3_vits16.onnx"
-MODEL_BYTES = 86_594_677
-MODEL_SHA256 = "bcba38490ec2eded4a240751bebac198903daba7263871e8fee3aa39b03352e8"
+MODEL_NAME = "dinov3_vits16_256.onnx"
+MODEL_BYTES = 44_890_609
+MODEL_SHA256 = "b47e71d4a4a33e8003d197374b59f96e74715bb809f2994f9fd2f31409ea4484"
 
 # 产品身份（显示名、Bundle ID、分发名前缀、DINO 能力）只在根 Directory.Build.props 定义；
 # 本扫描器按 --edition 读取该映射作为默认期望值，不另立一份产品判断。

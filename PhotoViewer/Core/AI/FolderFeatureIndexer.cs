@@ -81,13 +81,15 @@ public sealed class FolderFeatureIndexer
         return FingerprintGrouping.GroupByFingerprintAsync(files, cancellationToken);
     }
 
-    /// <summary>查询某指纹三路数据齐备情况（按当前活跃视觉模型与模糊引擎判定）。</summary>
+    /// <summary>查询某指纹三路数据齐备情况（按当前活跃视觉模型与模糊后端通道判定）。</summary>
     public static async Task<MissingParts> EvaluateMissingPartsAsync(string fingerprint)
     {
         var spec = VisionModelRegistry.ActiveSpec;
-        string blurEngineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
-        var missing = await PhotoDatabase.EvaluateMissingPartsForBlurAsync(
-            fingerprint, spec.ModelId, blurEngineId).ConfigureAwait(false);
+        MissingParts missing = BlurAnalyzerRegistry.UsesLegacyCv
+            ? await PhotoDatabase.EvaluateMissingPartsAsync(
+                fingerprint, spec.ModelId, CvGridResult.CurrentVersion).ConfigureAwait(false)
+            : await PhotoDatabase.EvaluateMissingPartsForBlurAsync(
+                fingerprint, spec.ModelId, BlurAnalyzerRegistry.ActiveDescriptor.EngineId).ConfigureAwait(false);
         return spec.HasPatches ? missing : missing with { NeedPatches = false };
     }
 
@@ -166,6 +168,9 @@ public sealed class FolderFeatureIndexer
 
         var groups = await GroupByFingerprintAsync(files, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
+
+        // 正式内置视觉模型切版后首次批量提取前，静默清理非活跃旧模型滞留特征行（外挂调试跳过）。
+        await VisionModelRegistry.PruneInactiveModelsIfNeededAsync(token).ConfigureAwait(false);
 
         _total = groups.Count;
         try { ProgressChanged?.Invoke(new IndexProgress(0, _total, 0)); }
@@ -576,14 +581,15 @@ public sealed class FolderFeatureIndexer
         }
     }
 
-    /// <summary>单路模糊分析计算：裁出紧凑 uint8 局部块后立刻归还全分辨率原图租约，再进引擎分析（AI-02）。</summary>
+    /// <summary>单路模糊/抖动分析计算：按活跃通道执行 LegacyCv 或 PhotoBlur（裁块后立刻释全图租约，AI-02）。</summary>
     private async Task ComputeCvAsync(
         ChannelReader<CvReady> ready,
         ChannelWriter<PathResult> results,
         CancellationToken ct)
     {
-        var analyzer = BlurAnalyzerRegistry.ActiveAnalyzer;
-        using var blurScope = analyzer.EnterBatchSessionScope();
+        bool useLegacyCv = BlurAnalyzerRegistry.UsesLegacyCv;
+        var analyzer = useLegacyCv ? null : BlurAnalyzerRegistry.ActiveAnalyzer;
+        using var blurScope = analyzer?.EnterBatchSessionScope();
         await foreach (var item in ready.ReadAllAsync(ct).ConfigureAwait(false))
         {
             var ticket = item.Ticket;
@@ -594,16 +600,30 @@ public sealed class FolderFeatureIndexer
             {
                 int imgW = lease.Image.Width;
                 int imgH = lease.Image.Height;
-                var patchBatch = BlurPatchSampler.Sample(lease.Image, analyzer.SamplerOptions);
-                // AI-02：裁出紧凑 uint8 块后立刻释放全分辨率原图租约，绝不持整幅原图等推理闸。
-                lease.Dispose();
-                lease = null!;
+                if (useLegacyCv)
+                {
+                    var cvResult = await CvGridExtractor.ExtractAsync(lease.Image, ct).ConfigureAwait(false);
+                    lease.Dispose();
+                    lease = null!;
 
-                var blurResult = await analyzer.AnalyzeAsync(patchBatch, ct).ConfigureAwait(false);
-                result.BlurBlob = blurResult.Encode();
-                result.BlurEngineId = analyzer.Descriptor.EngineId;
-                result.BlurWidth = imgW;
-                result.BlurHeight = imgH;
+                    result.CvGridBlob = cvResult.Encode();
+                    result.CvSpec = cvResult.Version;
+                    result.CvWidth = imgW;
+                    result.CvHeight = imgH;
+                }
+                else
+                {
+                    var patchBatch = BlurPatchSampler.Sample(lease.Image, analyzer!.SamplerOptions);
+                    // AI-02：裁出紧凑 uint8 块后立刻释放全分辨率原图租约，绝不持整幅原图等推理闸。
+                    lease.Dispose();
+                    lease = null!;
+
+                    var blurResult = await analyzer.AnalyzeAsync(patchBatch, ct).ConfigureAwait(false);
+                    result.BlurBlob = blurResult.Encode();
+                    result.BlurEngineId = analyzer.Descriptor.EngineId;
+                    result.BlurWidth = imgW;
+                    result.BlurHeight = imgH;
+                }
             }
             catch (OperationCanceledException)
             {
@@ -692,10 +712,10 @@ public sealed class FolderFeatureIndexer
                 VisionModelRegistry.ActiveSpec.ModelId,
                 result.ClsBlob,
                 result.PatchBlob,
-                CvGridBlob: null,
-                CvSpec: null,
-                CvImageWidth: 0,
-                CvImageHeight: 0,
+                result.CvGridBlob,
+                result.CvSpec,
+                result.CvWidth,
+                result.CvHeight,
                 BuildExifSnapshot(ticket.Group.Representative),
                 ticket.WriteGeneration,
                 result.BlurBlob,
@@ -1029,12 +1049,16 @@ public sealed class FolderFeatureIndexer
         public byte[]? ClsBlob;
         public float[]? ClsVector;
         public byte[]? PatchBlob;
+        public byte[]? CvGridBlob;
+        public string? CvSpec;
+        public int CvWidth;
+        public int CvHeight;
         public byte[]? BlurBlob;
         public string? BlurEngineId;
         public int BlurWidth;
         public int BlurHeight;
 
-        public bool HasData => ClsBlob != null || PatchBlob != null || BlurBlob != null;
+        public bool HasData => ClsBlob != null || PatchBlob != null || CvGridBlob != null || BlurBlob != null;
     }
 
     private sealed class Slot

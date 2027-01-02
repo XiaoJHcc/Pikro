@@ -15,16 +15,24 @@ namespace PhotoViewer.Core.AI;
 
 /// <summary>
 /// 抖动/失焦徽标判定服务（AI-06 / FILM-05）：
-/// 只读 <c>features.db</c> 的 <c>photo_blur</c>（按当前活跃 <see cref="BlurAnalyzerRegistry.ActiveDescriptor"/> 匹配），
-/// 在读取时现算 <see cref="BlurVerdictEvaluator.Evaluate"/> 并回填 <see cref="ImageFile.IsShake"/> 与 <see cref="ImageFile.ShakeLabel"/>。
-/// 全程零图像解码、零模型推理；空库或无活跃引擎数据时直接短路。
+/// 按 <see cref="BlurAnalyzerRegistry.ActiveBackend"/> 只读对应特征表——
+/// 保守默认 <see cref="BlurAnalysisBackend.LegacyCv"/> 读 <c>photos.cv_grid</c> 并现算
+/// <see cref="CvHeatmap.FitRigidMotion"/> + <see cref="ShakeClassifier"/>；
+/// <see cref="BlurAnalysisBackend.PhotoBlur"/> 通道读 <c>photo_blur</c>（匹配当前活跃引擎）并现算
+/// <see cref="BlurVerdictEvaluator.Evaluate"/>——回填 <see cref="ImageFile.IsShake"/> 与 <see cref="ImageFile.ShakeLabel"/>。
+/// 全程零图像解码、零模型推理；空库或无匹配记录时直接短路。
 /// </summary>
 public static class ShakeFlagService
 {
     private static readonly ILogger Log = AppLog.For(typeof(ShakeFlagService));
 
-    /// <summary>指纹 → 派生判定分类。指纹相同的 RAW/HEIF/JPG 共享同一判定。</summary>
-    private static readonly ConcurrentDictionary<string, BlurVerdict> _cache = new();
+    private readonly record struct CachedFlag(
+        string EngineId,
+        ShakeVerdict? LegacyVerdict,
+        BlurVerdict? BlurVerdict);
+
+    /// <summary>指纹 → 派生判定（附 EngineId 隔离通道切换）。指纹相同的 RAW/HEIF/JPG 共享同一判定。</summary>
+    private static readonly ConcurrentDictionary<string, CachedFlag> _cache = new();
 
     /// <summary>判定缓存写入锁：代际检查与写入在同一把锁内完成，避免清库瞬间回填旧判定。</summary>
     private static readonly object _cacheLock = new();
@@ -53,22 +61,25 @@ public static class ShakeFlagService
         files = files.ToArray();
         ct.ThrowIfCancellationRequested();
 
+        bool useLegacyCv = BlurAnalyzerRegistry.UsesLegacyCv;
         string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
 
         // 空库/引擎不匹配短路：无任何活跃引擎记录时全部归为未判定，不做指纹分组、不开文件
-        bool hasAnyBlur;
+        bool hasAnyData;
         try
         {
-            hasAnyBlur = await PhotoDatabase.HasAnyBlurAsync(engineId).ConfigureAwait(false);
+            hasAnyData = useLegacyCv
+                ? await PhotoDatabase.HasAnyCvGridAsync().ConfigureAwait(false)
+                : await PhotoDatabase.HasAnyBlurAsync(engineId).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            Log.LogWarning(ex, "[ShakeFlagService] photo_blur probe failed");
-            hasAnyBlur = false;
+            Log.LogWarning(ex, "[ShakeFlagService] feature table probe failed");
+            hasAnyData = false;
         }
-        if (!hasAnyBlur)
+        if (!hasAnyData)
         {
-            await ApplyVerdictAsync(files, null).ConfigureAwait(false);
+            await ApplyFlagAsync(files, null).ConfigureAwait(false);
             return;
         }
 
@@ -93,17 +104,36 @@ public static class ShakeFlagService
 
             if (string.IsNullOrEmpty(group.Fingerprint))
             {
-                await ApplyVerdictAsync(group.Files, null).ConfigureAwait(false);
+                await ApplyFlagAsync(group.Files, null).ConfigureAwait(false);
                 continue;
             }
 
             try
             {
                 long cacheEpoch = CaptureCacheEpoch();
-                BlurVerdict? verdict = null;
-                if (TryGetCached(group.Fingerprint, out var cached))
+                CachedFlag? decision = null;
+                if (TryGetCached(group.Fingerprint, engineId, out var cached))
                 {
-                    verdict = cached;
+                    decision = cached;
+                }
+                else if (useLegacyCv)
+                {
+                    var cvRec = await PhotoDatabase.ReadCvGridAsync(group.Fingerprint).ConfigureAwait(false);
+                    if (cvRec is { } rec
+                        && string.Equals(rec.Spec, CvGridResult.CurrentVersion, StringComparison.Ordinal)
+                        && rec.ImageWidth > 0 && rec.ImageHeight > 0)
+                    {
+                        var cvGrid = CvGridResult.Decode(rec.Blob, rec.Spec);
+                        if (cvGrid != null)
+                        {
+                            float diag = MathF.Sqrt((float)rec.ImageWidth * rec.ImageWidth + (float)rec.ImageHeight * rec.ImageHeight);
+                            var field = CvHeatmap.BuildShakeField(cvGrid, diag);
+                            var rigid = CvHeatmap.FitRigidMotion(field);
+                            var legacyVerdict = ShakeClassifier.Classify(rigid, diag);
+                            decision = new CachedFlag(engineId, legacyVerdict, null);
+                            TryPutCacheCore(group.Fingerprint, decision.Value, cacheEpoch);
+                        }
+                    }
                 }
                 else
                 {
@@ -115,18 +145,18 @@ public static class ShakeFlagService
                         {
                             var focus = ResolveFocusHint(group.Files);
                             var eval = BlurVerdictEvaluator.Evaluate(blur, focus);
-                            verdict = eval.Verdict;
-                            TryPutCache(group.Fingerprint, verdict.Value, cacheEpoch);
+                            decision = new CachedFlag(engineId, null, eval.Verdict);
+                            TryPutCacheCore(group.Fingerprint, decision.Value, cacheEpoch);
                         }
                     }
                 }
 
-                await ApplyVerdictAsync(group.Files, verdict).ConfigureAwait(false);
+                await ApplyFlagAsync(group.Files, decision).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 Log.LogWarning(ex, "[ShakeFlagService] evaluate failed for {GroupRepresentativeName}", group.Representative.Name);
-                await ApplyVerdictAsync(group.Files, null).ConfigureAwait(false);
+                await ApplyFlagAsync(group.Files, null).ConfigureAwait(false);
             }
         }
     }
@@ -161,10 +191,27 @@ public static class ShakeFlagService
     /// <summary>锁内校验代际后回填判定；清库后旧代际结果返回 false 且不写入。</summary>
     internal static bool TryPutCache(string fingerprint, BlurVerdict verdict, long capturedEpoch)
     {
+        return TryPutCacheCore(
+            fingerprint,
+            new CachedFlag(BlurAnalyzerRegistry.ActiveDescriptor.EngineId, null, verdict),
+            capturedEpoch);
+    }
+
+    /// <summary>锁内校验代际后回填保守通道判定；清库后旧代际结果返回 false 且不写入。</summary>
+    internal static bool TryPutLegacyCache(string fingerprint, ShakeVerdict verdict, long capturedEpoch)
+    {
+        return TryPutCacheCore(
+            fingerprint,
+            new CachedFlag(BlurAnalyzerRegistry.ActiveDescriptor.EngineId, verdict, null),
+            capturedEpoch);
+    }
+
+    private static bool TryPutCacheCore(string fingerprint, CachedFlag flag, long capturedEpoch)
+    {
         lock (_cacheLock)
         {
             if (_cacheEpoch != capturedEpoch) return false;
-            _cache[fingerprint] = verdict;
+            _cache[fingerprint] = flag;
             return true;
         }
     }
@@ -173,9 +220,16 @@ public static class ShakeFlagService
     internal static bool ContainsCacheForTest(string fingerprint)
         => _cache.ContainsKey(fingerprint);
 
-    private static bool TryGetCached(string fingerprint, out BlurVerdict verdict)
+    private static bool TryGetCached(string fingerprint, string engineId, out CachedFlag flag)
     {
-        lock (_cacheLock) return _cache.TryGetValue(fingerprint, out verdict);
+        lock (_cacheLock)
+        {
+            if (_cache.TryGetValue(fingerprint, out flag)
+                && string.Equals(flag.EngineId, engineId, StringComparison.Ordinal))
+                return true;
+            flag = default;
+            return false;
+        }
     }
 
     static ShakeFlagService()
@@ -218,10 +272,25 @@ public static class ShakeFlagService
         }
     }
 
-    private static async Task ApplyVerdictAsync(IReadOnlyList<ImageFile> files, BlurVerdict? verdict)
+    private static async Task ApplyFlagAsync(IReadOnlyList<ImageFile> files, CachedFlag? flag)
     {
-        bool? isShake = verdict.HasValue ? BlurVerdictEvaluator.ShouldFlagBadge(verdict.Value) : null;
-        string? shakeLabel = isShake == true ? BlurVerdictEvaluator.FormatVerdictLabel(verdict!.Value) : null;
+        bool? isShake = null;
+        string? shakeLabel = null;
+        if (flag is { } f)
+        {
+            if (f.BlurVerdict is { } blurVerdict)
+            {
+                bool flagged = BlurVerdictEvaluator.ShouldFlagBadge(blurVerdict);
+                isShake = flagged;
+                shakeLabel = flagged ? BlurVerdictEvaluator.FormatVerdictLabel(blurVerdict) : null;
+            }
+            else if (f.LegacyVerdict is { } legacyVerdict)
+            {
+                bool flagged = ShakeClassifier.IsShake(legacyVerdict);
+                isShake = flagged;
+                shakeLabel = flagged ? ShakeClassifier.FormatLabel(legacyVerdict) : null;
+            }
+        }
         if (UiDispatcher.CurrentOrNull is { } dispatcher && !dispatcher.CheckAccess())
         {
             await dispatcher.InvokeAsync(() => ApplyVerdictCore(files, isShake, shakeLabel)).ConfigureAwait(false);

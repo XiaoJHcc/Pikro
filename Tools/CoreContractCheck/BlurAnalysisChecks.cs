@@ -24,6 +24,7 @@ internal static class BlurAnalysisChecks
         await RunClassicalAnalyzerChecksAsync(c).ConfigureAwait(false);
         RunVerdictAndHeatmapChecks(c);
         await RunDatabaseIsolationChecksAsync(c).ConfigureAwait(false);
+        await RunBackendSwitchingChecksAsync(c).ConfigureAwait(false);
     }
 
     private static void RunCodecChecks(Checks c)
@@ -274,6 +275,82 @@ internal static class BlurAnalysisChecks
         await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
         c.True("外键级联删除同步清除 photo_blur 行",
             await PhotoDatabase.ReadBlurAsync(fp, engineB).ConfigureAwait(false) == null);
+    }
+
+    private static async Task RunBackendSwitchingChecksAsync(Checks c)
+    {
+        c.Equal("默认模糊分析后端为保守稳定通道 LegacyCv",
+            BlurAnalysisBackend.LegacyCv, BlurAnalyzerRegistry.ActiveBackend);
+        c.True("默认 UsesLegacyCv 为 true", BlurAnalyzerRegistry.UsesLegacyCv);
+        c.Equal("默认活跃引擎标识为 cv_grid_v5_contrast",
+            CvGridResult.CurrentVersion, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
+
+        using var sharp = CreateSharpPattern(512, 384);
+        var cvGrid = await CvGridExtractor.ExtractAsync(sharp).ConfigureAwait(false);
+        float diag = MathF.Sqrt(512f * 512f + 384f * 384f);
+        var shakeField = CvHeatmap.BuildShakeField(cvGrid, diag);
+        using var shakeHeatmap = CvHeatmap.BuildShakeHeatmap(shakeField);
+        c.Equal("LegacyCv 抖动热力图宽为 32", CvGridResult.GridSize, shakeHeatmap.Width);
+        c.Equal("LegacyCv 抖动热力图高为 32", CvGridResult.GridSize, shakeHeatmap.Height);
+
+        var legacyEntry = AnalysisComputer.Compute(new AnalysisDataReader.Result
+        {
+            CvGrid = cvGrid,
+            ImageWidth = 512,
+            ImageHeight = 384,
+        });
+        c.True("LegacyCv 派生产出锐度与抖动热力图及刚体判定",
+            legacyEntry.SharpnessBmp != null
+            && legacyEntry.BlurBmp != null
+            && legacyEntry.LegacyShakeVerdict.HasValue
+            && legacyEntry.BlurEvaluation == null);
+
+        // 切换至 PhotoBlur 通道并验证可无损回退至 LegacyCv，两表数据物理隔离
+        var input = new PhotoFingerprintInput
+        {
+            FilenameNoExt = "blur-backend-switch-test",
+            CaptureTime = new DateTime(2026, 8, 1, 10, 0, 0, DateTimeKind.Unspecified),
+            CaptureSubSec = "777",
+        };
+        string fp = PhotoFingerprint.Compute(input);
+        var blurSample = BuildResult(3, 2, (_, _) => new BlurCellRaw(0.85f, 0.10f, 0.05f, 0f, 0f, 0f, 0.9f));
+        try
+        {
+            c.True("写入 LegacyCv 网格行",
+                await PhotoDatabase.WriteSingleCvAsync(input, fp, cvGrid.Encode(), cvGrid.Version, 512, 384).ConfigureAwait(false));
+            c.True("写入 PhotoBlur 载荷行",
+                await PhotoDatabase.WriteSingleBlurAsync(input, fp, ClassicalBlurAnalyzer.EngineDescriptor.EngineId, blurSample.Encode(), 512, 384).ConfigureAwait(false));
+
+            var legacyRead = await AnalysisDataReader.ReadByFingerprintAsync(fp, CancellationToken.None).ConfigureAwait(false);
+            c.True("LegacyCv 通道只读 photos.cv_grid，不混入 photo_blur",
+                legacyRead.CvGrid != null && legacyRead.Blur == null);
+
+            using (BlurAnalyzerRegistry.SwapForTest(new ClassicalBlurAnalyzer()))
+            {
+                c.Equal("切入 PhotoBlur 后 ActiveBackend 为 PhotoBlur",
+                    BlurAnalysisBackend.PhotoBlur, BlurAnalyzerRegistry.ActiveBackend);
+                c.True("切入 PhotoBlur 后 UsesLegacyCv 为 false", !BlurAnalyzerRegistry.UsesLegacyCv);
+                c.Equal("切入 PhotoBlur 后引擎 ID 为 s1_classical_v1",
+                    ClassicalBlurAnalyzer.EngineDescriptor.EngineId, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
+
+                var modernRead = await AnalysisDataReader.ReadByFingerprintAsync(fp, CancellationToken.None).ConfigureAwait(false);
+                c.True("PhotoBlur 通道只读 photo_blur，不混入 cv_grid",
+                    modernRead.Blur != null && modernRead.CvGrid == null);
+            }
+
+            c.Equal("作用域释放后无损回退至 LegacyCv",
+                BlurAnalysisBackend.LegacyCv, BlurAnalyzerRegistry.ActiveBackend);
+            c.Equal("回退后活跃引擎标识恢复为 cv_grid_v5_contrast",
+                CvGridResult.CurrentVersion, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
+        }
+        finally
+        {
+            await using var conn = PhotoDatabase.OpenConnection();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM photos WHERE fingerprint = $fp;";
+            cmd.Parameters.AddWithValue("$fp", fp);
+            await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        }
     }
 
     private static BlurAnalysisResult BuildResult(int gw, int gh, Func<int, int, BlurCellRaw> factory)

@@ -421,7 +421,8 @@ internal static class iOSNativeEditionCheck
         await UiDispatcher.InvokeAsync(() => main.IsAnalysisViewVisible = true);
         await WaitAsync(() => root.AnalysisPane.Presenter.Tiles.Count(tile => tile.Kind == AnalysisTileKind.Diagnostic) == 2,
             "标准版分析栏只有锐度/抖动两张诊断瓦片");
-        if (root.AnalysisPane.Presenter.Tiles.Any(tile => tile.ShortLabel is "DINO PCA" or "Cosine 16,16"))
+        if (root.AnalysisPane.Presenter.Tiles.Any(tile => tile.ShortLabel == "DINO PCA"
+            || tile.ShortLabel.StartsWith("Cosine ", StringComparison.Ordinal)))
             throw new InvalidOperationException("标准版分析栏出现 DINO 瓦片");
         lines.Add($"PASS 标准入口：无相似面板/toggle、无 DINO 瓦片；工具列表 = {Strings.Tools.ExifTitle} / {Strings.Tools.DiagCvTitle}");
     }
@@ -748,27 +749,51 @@ internal static class iOSNativeEditionCheck
             long count = Convert.ToInt64(await command.ExecuteScalarAsync() ?? 0L);
             if (count != 0) throw new InvalidOperationException($"{label} 已存在于 {table}");
         }
-        await using var blur = connection.CreateCommand();
-        blur.CommandText = "SELECT COUNT(*) FROM photo_blur WHERE fingerprint = $fp AND engine_id = $e;";
-        blur.Parameters.AddWithValue("$fp", fingerprint);
-        blur.Parameters.AddWithValue("$e", BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
-        long blurCount = Convert.ToInt64(await blur.ExecuteScalarAsync() ?? 0L);
-        if (blurCount != 0) throw new InvalidOperationException($"{label} 已存在于 photo_blur");
+        if (BlurAnalyzerRegistry.UsesLegacyCv)
+        {
+            if (await PhotoDatabase.ReadCvGridAsync(fingerprint) != null)
+                throw new InvalidOperationException($"{label} 已存在于 photos.cv_grid");
+        }
+        else
+        {
+            await using var blur = connection.CreateCommand();
+            blur.CommandText = "SELECT COUNT(*) FROM photo_blur WHERE fingerprint = $fp AND engine_id = $e;";
+            blur.Parameters.AddWithValue("$fp", fingerprint);
+            blur.Parameters.AddWithValue("$e", BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
+            long blurCount = Convert.ToInt64(await blur.ExecuteScalarAsync() ?? 0L);
+            if (blurCount != 0) throw new InvalidOperationException($"{label} 已存在于 photo_blur");
+        }
     }
 
     private static async Task<EditionState> CaptureDbAsync(string fingerprint)
     {
         var state = new EditionState { Fingerprint = fingerprint };
         string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
-        var blurRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId);
-        if (blurRecord is { } record && string.Equals(record.EngineId, engineId, StringComparison.Ordinal)
-            && BlurAnalysisResult.Decode(record.Blob) != null)
+        if (BlurAnalyzerRegistry.UsesLegacyCv)
         {
-            state.Blur = new EditionBlurSnapshot
+            var cvRecord = await PhotoDatabase.ReadCvGridAsync(fingerprint);
+            if (cvRecord is { } record && string.Equals(record.Spec, engineId, StringComparison.Ordinal)
+                && CvGridResult.Decode(record.Blob, record.Spec) != null)
             {
-                EngineId = record.EngineId, Width = record.ImageWidth, Height = record.ImageHeight,
-                Bytes = record.Blob.Length, Sha256 = Sha256Hex(record.Blob),
-            };
+                state.Blur = new EditionBlurSnapshot
+                {
+                    EngineId = record.Spec, Width = record.ImageWidth, Height = record.ImageHeight,
+                    Bytes = record.Blob.Length, Sha256 = Sha256Hex(record.Blob),
+                };
+            }
+        }
+        else
+        {
+            var blurRecord = await PhotoDatabase.ReadBlurAsync(fingerprint, engineId);
+            if (blurRecord is { } record && string.Equals(record.EngineId, engineId, StringComparison.Ordinal)
+                && BlurAnalysisResult.Decode(record.Blob) != null)
+            {
+                state.Blur = new EditionBlurSnapshot
+                {
+                    EngineId = record.EngineId, Width = record.ImageWidth, Height = record.ImageHeight,
+                    Bytes = record.Blob.Length, Sha256 = Sha256Hex(record.Blob),
+                };
+            }
         }
         await using var connection = PhotoDatabase.OpenConnection();
         await using (var command = connection.CreateCommand())

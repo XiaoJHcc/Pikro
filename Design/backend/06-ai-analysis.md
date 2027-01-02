@@ -11,10 +11,11 @@
   - `features.db` 只持久化：
     - `photo_features`：视觉全局特征（主键 `(fingerprint, model_id)`，L2 归一化 `float32` 小端 BLOB）；
     - `photo_patches`：视觉空间 patch tokens（主键 `(fingerprint, model_id)`，元素精度与动态网格尺寸由 `model_id` 对应规格确定，支持 `float16` / `float32`）；
-    - `photo_blur`：1:1 清晰度 / 抖动 / 失焦原始分析载荷（主键 `(fingerprint, engine_id)`，版本化小端二进制载荷 `BLR1`，仅含逐格原始量 `[sharp_prob, motion_prob, defocus_prob, cos2θ, sin2θ, log_extent, valid_weight]`、采样几何与规范像素尺度，附提取时源图显示朝向尺寸 `image_w`、`image_h`）；
-    - `photos` 拍摄参数 `focal_length`、`aperture`、`shutter_speed`、`crop_factor` 与训练评分快照 `rating`（`DATA-06`），及为离线训练兼容冻结保留的 `cv_grid`。
-  - 模型与分析引擎版本由 `model_id` 与 `engine_id` 携带，不匹配视为未命中；同一照片按 `model_id` / `engine_id` 隔离存储，互不覆盖。
-  - 锐度热力图、抖动/失焦四态热力图、全局方向一致性与综合判定、PCA-RGB、参考点 cosine 热力图与徽标标签在读取或展示时由原始特征现算；判定阈值、对焦点权重与失焦徽标开关集中于派生层。
+    - `photos.cv_grid`：保守稳定通道（`LegacyCv`，当前默认）的 32×32×7 标量网格与显示朝向尺寸（`cv_grid_spec = cv_grid_v5_contrast`）；
+    - `photo_blur`：现代多引擎通道（`PhotoBlur`，按引擎切换）的 1:1 清晰度 / 抖动 / 失焦原始分析载荷（主键 `(fingerprint, engine_id)`，版本化小端二进制载荷 `BLR1`，仅含逐格原始量 `[sharp_prob, motion_prob, defocus_prob, cos2θ, sin2θ, log_extent, valid_weight]`、采样几何与规范像素尺度，附提取时源图显示朝向尺寸 `image_w`、`image_h`）；
+    - `photos` 拍摄参数 `focal_length`、`aperture`、`shutter_speed`、`crop_factor` 与训练评分快照 `rating`（`DATA-06`）。
+  - 模糊/抖动分析经 `BlurAnalyzerRegistry` 冻结闸路由：`LegacyCv`（默认）读写 `photos.cv_grid`，`PhotoBlur`（挂载 `IBlurShakeAnalyzer` 或外挂 `dev-models/blur/`）读写 `photo_blur`，两表物理隔离，支持切换与无损回退；同通道内按 `model_id` / `engine_id` 精确匹配，不匹配视为未命中。
+  - 锐度热力图、抖动/失焦热力图、综合判定、PCA-RGB、参考点 cosine 热力图与徽标标签在读取或展示时由原始特征现算。
 - **禁止与故障**：
   - 禁止混用旧版特征或静默回退旧算法；禁止全局聚合分、判定结果与等效焦距或快门比等换算值入库。
 
@@ -24,7 +25,7 @@
 - **规则**：
   - 批量提取（`FolderFeatureIndexer`）只在 AI 版存在（`ARCH-05`）。
   - 按 `PhotoFingerprint` 聚合同次曝光的不同格式文件；每组的**分析源文件**按解码代价升序选择（HEIF → JPG → 其它 → RAW），与展示代表文件（`APP-03`）相互独立；无法计算指纹的文件各自成组。
-  - 每组按当前活跃 `model_id` 与 `engine_id` 评估 `(needCls, needPatch, needBlur)`，全部齐备即跳过；分析源文件解码失败或拿不到全分辨率有效帧时，回退尝试同组其它文件并保留已成功部分（应当）。
+  - 每组按当前活跃 `model_id` 与活跃模糊后端通道（`LegacyCv` 核对 `photos.cv_grid_spec`，`PhotoBlur` 核对 `photo_blur.engine_id`）评估 `(needCls, needPatch, needBlur)`，全部齐备即跳过；分析源文件解码失败或拿不到全分辨率有效帧时，回退尝试同组其它文件并保留已成功部分（应当）。正式内置视觉模型首次启动批量提取前，静默清理 `photo_features` / `photo_patches` 中非活跃旧 `model_id` 滞留行；外挂调试模型跳过清理以保护正式库。
   - 视觉特征与模糊分析分别以有界队列与有限在途组数推进；批量推理排队优先级低于交互请求，多 ONNX 会话共享进程级优先级推理闸与独占 CPU 调度器。
   - 分析取图优先借用展示缓存中的全分辨率图（或已达源分辨率的代理）；未命中时在后台短命解码，产物不进浏览 LRU，统一转为显示朝向 sRGB8。
   - 批量、单张与诊断入口按同一引擎规格从全分辨率分析图裁取有效 `uint8` 局部块。原生尺度逐像素采样，尺度记为 1。默认规格按长边上限约 `6000 px` 规整，块边长 `256`，长边网格数 `14`。变更采样规格、权重或输出语义须更换 `engine_id`。批量与诊断裁块后**立即释放全分辨率原图租约**，再排队进入推理闸。
@@ -38,7 +39,7 @@
 - **意图**：特征写入单路串行、增量提交，写后进程缓存即时一致。
 - **规则**：
   - 批量写入汇聚为单路串行（`PhotoDatabase.WriteIndexedAsync`）：视觉与模糊分析路径各自完成即提交；空 BLOB 不覆写已有项，空的 EXIF 快照与 `rating` 经 `COALESCE` 保留旧值。
-  - **单图模糊分析回写**（两版均有）：分析栏即时计算在当前照片全分辨率源图上完成时（与批量提取同一取图口径与活跃 `engine_id`），经同一串行写入路径写入 `photo_blur`（[scope.md](../spec/scope.md) SCOPE-03）。雾天增强图、非源分辨率图以及无法计算指纹的照片不回写。
+  - **单图模糊/CV 分析回写**（两版均有）：分析栏即时计算在当前照片全分辨率源图上完成时（与批量提取同一取图口径与活跃模糊通道：`LegacyCv` 写 `photos.cv_grid`，`PhotoBlur` 写 `photo_blur`），经同一串行写入路径持久化（[scope.md](../spec/scope.md) SCOPE-03）。雾天增强图、非源分辨率图以及无法计算指纹的照片不回写。
   - 批量写入、单图 CLS 回写、单图模糊分析回写与评分快照更新全部受 `DATA-04` 写入代际门控。
   - 批量入库或单图模糊分析回写成功后，经两版共有的特征写入事件发布通知（不绑定仅 AI 版存在的批量索引器）：驱动受影响照片的徽标重判，并使旧的缺失/未提取缓存失效；批量入库驱动分析栏当前图重路由，单图回写不得对刚刚完成展示的同一触发帧产生自触发闪烁或二次重路由。
   - `DinoFeatureCache` 只在数据库命中或持久化成功后写入内存。
@@ -51,7 +52,7 @@
 - **规则**：
   - 相似计算只在相似面板展开且文件栏可见时触发单图懒加载与聚类重算（[scope.md](../spec/scope.md) SCOPE-01、SCOPE-02）；面板收起或文件栏隐藏立即取消在途计算。
   - `DinoFeatureCache` 对同一指纹单飞去重，遵循 `ARCH-09` 单飞取消约定。
-  - 视觉嵌入由运行时规格对象 `VisionModelSpec` 声明（`ModelId`、资源路径、输入尺寸、特征维度、可选动态 `PatchGrid`、静态输入/输出张量名、`ScoreCalibration` 与后端策略），经 `IVisionEmbeddingEngine` 屏蔽具体网络结构差异。
+  - 视觉嵌入默认随包规格为 `DINOv3 ViT-S/16 @ 256`（`dinov3_vits16_fp16w_256_v1`，16×16 FP16 patch、`uint8` 图内归一化、17 点保序回归 `ScoreCalibration`），同时保留 `DinoV3VitS518` 回退预设与 `dev-models/vision/` 启动期外挂覆盖。运行时规格对象 `VisionModelSpec` 经 `IVisionEmbeddingEngine` 屏蔽具体网络结构差异。
   - 批量与单图两路的视觉输入经同一取图与预处理入口（目标短边满足当前规格输入、显示朝向 sRGB8、静态固定尺寸；新模型优先采用 `uint8` 输入与图内归一化），同一照片两路全局特征一致。
   - 相似度计算经当前规格的 `ScoreCalibration` 单调映射将原始余弦校准到统一 `[0, 1]` 展示与阈值区间（[similarity.md](../spec/similarity.md) SIM-08）。
 
@@ -75,8 +76,8 @@
 - **意图**：诊断页与缩略图徽标只消费已有数据，不产生隐式写入。
 - **规则**：
   - DINO 诊断页与 CV 诊断页命中 `features.db` 时直接现算派生层；未命中时只对当前照片显式现算并保留在页面内存。
-  - `ShakeFlagService` 只从 `features.db` 读取当前活跃 `engine_id` 的 `photo_blur` 载荷，现算综合判定并回填 `ImageFile.IsShake` 与 `ImageFile.ShakeLabel`（运动抖动与可配置开关的失焦判定均由统一派生评估器产生）；空库或无活跃引擎匹配记录时直接短路，全部归为未判定。快门参考直接消费已加载的 `ImageFile.ExifData`，仅作诊断展示、不参与自动判定。
-  - 标准版经同一解耦分析端口 `IBlurShakeAnalyzer` 挂载零 ONNX Runtime 的纯 C# 引擎，保留模糊现算、CV 诊断页与 `photo_blur` 读写（写入只经 `AI-03` 单图回写，[editions.md](../spec/editions.md) EDITION-04、EDITION-05）。
+  - `ShakeFlagService` 按当前活跃模糊后端通道只读特征库（`LegacyCv` 读 `photos.cv_grid` 现算刚体拟合与 `ShakeClassifier`；`PhotoBlur` 读 `photo_blur` 现算 `BlurVerdictEvaluator`）并回填 `ImageFile.IsShake` 与 `ImageFile.ShakeLabel`；空库或无匹配记录时直接短路，全部归为未判定。快门参考直接消费已加载的 `ImageFile.ExifData`，仅作诊断展示、不参与自动判定。
+  - 标准版与 AI 版共用同一双通道端口（默认零 ORT 的 `LegacyCv`，并在 `PhotoBlur` 通道支持挂载纯 C# 或 AI 版 ONNX 引擎），保留模糊/CV 现算、诊断页与单图回写（[editions.md](../spec/editions.md) EDITION-04、EDITION-05）。
 - **禁止与故障**：
   - 诊断页禁止回写 `features.db`；徽标判定全程零解码、零推理；标准版禁止隐式空写或清理视觉特征表（`DATA-07`）。
 

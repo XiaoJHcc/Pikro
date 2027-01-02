@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using PhotoViewer.Core.Design;
+using PhotoViewer.Core.Imaging;
 
 namespace PhotoViewer.Core.AI;
 
@@ -370,6 +372,45 @@ public static class CvHeatmap
         byte G8 = (byte)Math.Clamp((int)MathF.Round(baseColor.G * lum * contrastFactor), 0, 255);
         byte B8 = (byte)Math.Clamp((int)MathF.Round(baseColor.B * lum * contrastFactor), 0, 255);
         return (R8, G8, B8);
+    }
+
+    /// <summary>
+    /// 将保守通道的 32×32 <see cref="ShakeField"/> 光栅化为热力图位图（BGRA32 sRGB，放大交原生最近邻），
+    /// 复用唯一权威配色 <see cref="ColorForShake"/>，无效/低信号格填充 <c>color.analysis.blur.invalid</c>。
+    /// </summary>
+    public static DecodedImage BuildShakeHeatmap(ShakeField field)
+    {
+        ArgumentNullException.ThrowIfNull(field);
+        var pixels = new byte[Grid * Grid * 4];
+        uint invalidArgb = DesignTokens.ColorAnalysisBlurInvalid;
+        byte invR = (byte)((invalidArgb >> 16) & 0xFF);
+        byte invG = (byte)((invalidArgb >> 8) & 0xFF);
+        byte invB = (byte)(invalidArgb & 0xFF);
+        float diag = field.Diagonal;
+
+        for (int i = 0; i < Grid * Grid; i++)
+        {
+            byte r = invR, g = invG, b = invB;
+            if (i < field.Mask.Length && field.Mask[i] && diag > 0f)
+            {
+                float wpx = i < field.Width.Length ? field.Width[i] : float.NaN;
+                float dragR = !float.IsNaN(wpx) ? wpx / diag : 0f;
+                if (dragR >= DragRMinDisplay)
+                {
+                    float rLocal = i < field.LocalConsistency.Length ? field.LocalConsistency[i] : float.NaN;
+                    float cf = i < field.Contrast.Length ? ContrastFactor(field.Contrast[i]) : 1f;
+                    (r, g, b) = ColorForShake(dragR, rLocal, cf);
+                }
+            }
+
+            int o = i * 4;
+            pixels[o + 0] = b;
+            pixels[o + 1] = g;
+            pixels[o + 2] = r;
+            pixels[o + 3] = 255;
+        }
+
+        return new DecodedImage(pixels, Grid, Grid, Grid * 4, PixelEncoding.Bgra32, ImageColorSpace.Srgb);
     }
 
     /// <summary>

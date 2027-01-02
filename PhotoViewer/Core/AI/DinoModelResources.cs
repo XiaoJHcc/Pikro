@@ -5,16 +5,19 @@ using PhotoViewer.Core.Platform;
 namespace PhotoViewer.Core.AI;
 
 /// <summary>
-/// DINOv3 ViT-S/16 端侧模型的静态资源与预处理规格。
-/// 改动此处需同步更新 Training/onnx/export_dinov3_onnx.py 与 Training/onnx/verify_onnx_parity.py。
+/// DINOv3 ViT-S/16 端侧默认模型（256 FP16 存储）的静态资源标识与通用流读取工具。
+/// 改动此处需同步更新 Training/onnx/export_dinov3_onnx.py、verify_onnx_parity.py 与发布包扫描器。
 /// </summary>
 public static class DinoModelResources
 {
-    /// <summary>模型资源的平台中立逻辑标识（包内相对路径，由各平台资源提供器按自身打包布局解析）。</summary>
-    public const string ModelAssetPath = "models/dinov3_vits16.onnx";
+    /// <summary>默认随包视觉模型资源的平台中立逻辑标识（包内相对路径，由各平台资源提供器解析）。</summary>
+    public const string ModelAssetPath = "models/dinov3_vits16_256.onnx";
 
-    /// <summary>正方形输入边长（像素）。</summary>
-    public const int InputSize = 518;
+    /// <summary>历史 518 回退模型的逻辑资源标识。</summary>
+    public const string Legacy518ModelAssetPath = "models/dinov3_vits16.onnx";
+
+    /// <summary>默认正方形输入边长（像素）。</summary>
+    public const int InputSize = 256;
 
     /// <summary>输入通道数（RGB）。</summary>
     public const int InputChannels = 3;
@@ -22,10 +25,10 @@ public static class DinoModelResources
     /// <summary>[CLS] 特征向量维度（ViT-S/16）。</summary>
     public const int FeatureDim = 384;
 
-    /// <summary>ImageNet 均值（RGB 顺序）。</summary>
+    /// <summary>ImageNet 均值（RGB 顺序，供 float32 兼容模型使用）。</summary>
     public static readonly float[] NormalizeMean = [0.485f, 0.456f, 0.406f];
 
-    /// <summary>ImageNet 标准差（RGB 顺序）。</summary>
+    /// <summary>ImageNet 标准差（RGB 顺序，供 float32 兼容模型使用）。</summary>
     public static readonly float[] NormalizeStd = [0.229f, 0.224f, 0.225f];
 
     /// <summary>ONNX 输入节点名。</summary>
@@ -34,23 +37,25 @@ public static class DinoModelResources
     /// <summary>ONNX [CLS] 输出节点名（全局特征，用于相似聚类）。</summary>
     public const string ClsOutputName = "cls_embedding";
 
-    /// <summary>ONNX patch tokens 输出节点名（M1 暂不消费，B 阶段美学评分使用）。</summary>
+    /// <summary>ONNX patch tokens 输出节点名。</summary>
     public const string PatchOutputName = "patch_tokens";
 
     /// <summary>ViT 的 patch size（像素）。ViT-S/16 为 16。</summary>
     public const int PatchSize = 16;
 
-    /// <summary>patch 网格边长 = InputSize / PatchSize。518/16 向下取整为 32。</summary>
+    /// <summary>默认 patch 网格边长 = InputSize / PatchSize（256/16 = 16）。</summary>
     public const int PatchGrid = InputSize / PatchSize;
 
-    /// <summary>patch token 数量 = PatchGrid²，与 ONNX `patch_tokens` 维度 N 一致。</summary>
+    /// <summary>默认 patch token 数量 = PatchGrid²（16×16 = 256）。</summary>
     public const int PatchTokenCount = PatchGrid * PatchGrid;
 
     /// <summary>
-    /// 模型标识符，写入 <c>photos.feature_model</c>。变更模型或预处理规格时必须更新，
-    /// 以便读取侧识别历史缓存是否仍兼容当前推理配置。
+    /// 默认随包视觉模型标识符，写入 <c>photo_features.model_id</c> 与 <c>photo_patches.model_id</c>。
     /// </summary>
-    public const string ModelId = "dinov3_vits16_f32_518_v2";
+    public const string ModelId = "dinov3_vits16_fp16w_256_v1";
+
+    /// <summary>历史 518 回退模型标识符。</summary>
+    public const string Legacy518ModelId = "dinov3_vits16_f32_518_v2";
 
     /// <summary>
     /// 从应用打包资源读取模型字节；若资源不存在返回 null。

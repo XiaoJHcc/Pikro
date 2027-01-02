@@ -238,15 +238,32 @@ internal static class AnalysisEditionChecks
         {
             using var display = decoder.CreateFullImage();
             using var analysis = ColorEngine.ToAnalysisSrgb8(display);
-            var blur = await AnalyzeImageAsync(analysis);
-            using var expected = BlurHeatmap.BuildSharpnessMap(blur);
-            c.True("CV 诊断：锐度图与 ToAnalysisSrgb8 真实运算逐字节一致", SamePixels(tile, expected),
-                $"{tile.Width}×{tile.Height} vs {expected.Width}×{expected.Height}");
+            DecodedImage expected;
+            DecodedImage expectedBlur;
+            if (BlurAnalyzerRegistry.UsesLegacyCv)
+            {
+                var cv = await CvGridExtractor.ExtractAsync(analysis);
+                float diag = MathF.Sqrt((float)analysis.Width * analysis.Width + (float)analysis.Height * analysis.Height);
+                expected = HeatmapBitmapBuilder.BuildViridis(
+                    CvHeatmap.BuildSharpness(cv), CvGridResult.GridSize, CvGridResult.GridSize);
+                expectedBlur = CvHeatmap.BuildShakeHeatmap(CvHeatmap.BuildShakeField(cv, diag));
+            }
+            else
+            {
+                var blur = await AnalyzeImageAsync(analysis);
+                expected = BlurHeatmap.BuildSharpnessMap(blur);
+                expectedBlur = BlurHeatmap.BuildBlurMap(blur);
+            }
+            using (expected)
+            using (expectedBlur)
+            {
+                c.True("CV 诊断：锐度图与 ToAnalysisSrgb8 真实运算逐字节一致", SamePixels(tile, expected),
+                    $"{tile.Width}×{tile.Height} vs {expected.Width}×{expected.Height}");
 
-            using var expectedBlur = BlurHeatmap.BuildBlurMap(blur);
-            c.True("CV 诊断：四态模糊热力图与参考逐字节一致",
-                presenter.ShakeTile.Source is { } blurTile && SamePixels(blurTile, expectedBlur),
-                presenter.ShakeTile.Source == null ? "null" : $"{presenter.ShakeTile.Source.Width}×{presenter.ShakeTile.Source.Height}");
+                c.True("CV 诊断：抖动热力图与参考逐字节一致",
+                    presenter.ShakeTile.Source is { } blurTile && SamePixels(blurTile, expectedBlur),
+                    presenter.ShakeTile.Source == null ? "null" : $"{presenter.ShakeTile.Source.Width}×{presenter.ShakeTile.Source.Height}");
+            }
 
             double expectedRatio = (double)analysis.Width / analysis.Height;
             c.True("CV 诊断：宽高比取展示图显示朝向尺寸（方向 6 → 0.667）",
@@ -283,9 +300,9 @@ internal static class AnalysisEditionChecks
             await file.LoadBasicPropertiesAsync();
             using (var baselineImage = CreatePattern(400, 300, invert: true))
             {
-                var baselineBlur = await AnalyzeImageAsync(baselineImage);
-                string fingerprint = await SeedAsync(file, CreatePatchBlob(7), baselineBlur, 400, 300);
-                seeded[fingerprint] = baselineBlur.Encode();
+                byte[] baselineBlob = await SeedBaselineBlurAsync(file, CreatePatchBlob(7), baselineImage, 400, 300);
+                string fingerprint = await FingerprintOfAsync(path);
+                seeded[fingerprint] = baselineBlob;
             }
 
             AnalysisResultCache.InvalidateAll();
@@ -364,15 +381,14 @@ internal static class AnalysisEditionChecks
 #endif
 
                     using var expectedAnalysis = ColorEngine.ToAnalysisSrgb8(display);
-                    var expectedBlur = await AnalyzeImageAsync(expectedAnalysis);
-                    var stored = await ReadBlurRecordAsync(fingerprint);
-                    c.True("单图原图回退：模糊载荷写入 photo_blur",
-                        stored is { } record
-                        && record.EngineId == BlurAnalyzerRegistry.ActiveDescriptor.EngineId
-                        && record.Blob.AsSpan().SequenceEqual(expectedBlur.Encode()),
-                        "photo_blur 缺失或与展示图运算不一致");
-                    c.Equal("单图原图回退：写入显示朝向宽高", (288, 192),
-                        stored is { } sizes ? (sizes.ImageWidth, sizes.ImageHeight) : (0, 0));
+                    var (storedBlob, storedEngine, storedW, storedH) = await ReadActiveBlurAsync(fingerprint);
+                    byte[] expectedBlob = await ComputeActiveBlurBlobAsync(expectedAnalysis);
+                    c.True("单图原图回退：分析载荷写入当前活跃特征表",
+                        storedBlob != null
+                        && storedEngine == BlurAnalyzerRegistry.ActiveDescriptor.EngineId
+                        && storedBlob.AsSpan().SequenceEqual(expectedBlob),
+                        "特征库记录缺失或与展示图运算不一致");
+                    c.Equal("单图原图回退：写入显示朝向宽高", (288, 192), (storedW, storedH));
                     c.Equal("单图 CV 回写保留已有 rating 快照", 4,
                         (await PhotoDatabase.GetAsync(fingerprint))?.Rating);
 
@@ -487,9 +503,8 @@ internal static class AnalysisEditionChecks
             await file.LoadBasicPropertiesAsync();
             using (var baselineImage = CreatePattern(360, 240, invert: true))
             {
-                var baselineBlur = await AnalyzeImageAsync(baselineImage);
-                string fingerprint = await SeedAsync(file, CreatePatchBlob(13), baselineBlur, 360, 240);
-                seeded[fingerprint] = baselineBlur.Encode();
+                byte[] baselineBlob = await SeedBaselineBlurAsync(file, CreatePatchBlob(13), baselineImage, 360, 240);
+                seeded[await FingerprintOfAsync(path)] = baselineBlob;
             }
 
             AnalysisResultCache.InvalidateAll();
@@ -537,9 +552,8 @@ internal static class AnalysisEditionChecks
             await file.LoadBasicPropertiesAsync();
             using (var baselineImage = CreatePattern(400, 300, invert: true))
             {
-                var baselineBlur = await AnalyzeImageAsync(baselineImage);
-                string fingerprint = await SeedAsync(file, CreatePatchBlob(17), baselineBlur, 400, 300);
-                seeded[fingerprint] = baselineBlur.Encode();
+                byte[] baselineBlob = await SeedBaselineBlurAsync(file, CreatePatchBlob(17), baselineImage, 400, 300);
+                seeded[await FingerprintOfAsync(path)] = baselineBlob;
             }
 
             AnalysisResultCache.InvalidateAll();
@@ -579,16 +593,16 @@ internal static class AnalysisEditionChecks
             await fileB.LoadBasicPropertiesAsync();
             using var imageA = CreatePattern(320, 200, invert: false);
             using var imageB = CreatePattern(200, 320, invert: true);
-            var blurA = await AnalyzeImageAsync(imageA);
-            var blurB = await AnalyzeImageAsync(imageB);
-            string fpA = await SeedAsync(fileA, CreatePatchBlob(19), blurA, 320, 200);
-            string fpB = await SeedAsync(fileB, CreatePatchBlob(23), blurB, 200, 320);
-            seeded[fpA] = blurA.Encode();
-            seeded[fpB] = blurB.Encode();
+            byte[] blobA = await SeedBaselineBlurAsync(fileA, CreatePatchBlob(19), imageA, 320, 200);
+            byte[] blobB = await SeedBaselineBlurAsync(fileB, CreatePatchBlob(23), imageB, 200, 320);
+            string fpA = await FingerprintOfAsync(pathA);
+            string fpB = await FingerprintOfAsync(pathB);
+            seeded[fpA] = blobA;
+            seeded[fpB] = blobB;
 
             AnalysisResultCache.InvalidateAll();
-            using var expectedA = BlurHeatmap.BuildSharpnessMap(blurA);
-            using var expectedB = BlurHeatmap.BuildSharpnessMap(blurB);
+            using var expectedA = await ExpectedHeatmapAsync(imageA);
+            using var expectedB = await ExpectedHeatmapAsync(imageB);
             var host = new FakeHost { CurrentFile = fileA };
             using var presenter = new AnalysisPresenter(host);
             presenter.Refresh();
@@ -864,8 +878,9 @@ internal static class AnalysisEditionChecks
         {
             string path = CopyFixture(directory, "Fixtures/jpeg/color-srgb.jpg", "shake.jpg");
             var probe = new ImageFile(new LocalFileRef(path));
-            var emptyBlur = new BlurAnalysisResult(4, 3, 256, 1f, new float[4 * 3 * BlurAnalysisResult.ChannelsPerCell]);
-            string fingerprint = await SeedAsync(probe, null, emptyBlur, 400, 300);
+            using var dummyImg = CreatePattern(400, 300, invert: false);
+            await SeedBaselineBlurAsync(probe, null, dummyImg, 400, 300);
+            string fingerprint = await FingerprintOfAsync(path);
             c.True("语言切换用例预置模糊判定缓存",
                 ShakeFlagService.TryPutCache(
                     fingerprint, BlurVerdict.MotionBlur, ShakeFlagService.CaptureCacheEpoch()));
@@ -908,11 +923,56 @@ internal static class AnalysisEditionChecks
     private static Task<BlurAnalysisResult> AnalyzeImageAsync(DecodedImage analysis)
         => BlurAnalyzerRegistry.ActiveAnalyzer.AnalyzeAsync(BlurPatchSampler.Sample(analysis));
 
+    private static async Task<byte[]> ComputeActiveBlurBlobAsync(DecodedImage analysis)
+    {
+        if (BlurAnalyzerRegistry.UsesLegacyCv)
+            return (await CvGridExtractor.ExtractAsync(analysis)).Encode();
+        return (await AnalyzeImageAsync(analysis)).Encode();
+    }
+
     private static async Task<DecodedImage> ExpectedHeatmapAsync(DecodedImage display)
     {
         using var analysis = ColorEngine.ToAnalysisSrgb8(display);
+        if (BlurAnalyzerRegistry.UsesLegacyCv)
+        {
+            var cv = await CvGridExtractor.ExtractAsync(analysis);
+            return HeatmapBitmapBuilder.BuildViridis(
+                CvHeatmap.BuildSharpness(cv), CvGridResult.GridSize, CvGridResult.GridSize);
+        }
         var blur = await AnalyzeImageAsync(analysis);
         return BlurHeatmap.BuildSharpnessMap(blur);
+    }
+
+    private static async Task<byte[]> SeedBaselineBlurAsync(
+        ImageFile file, byte[]? patchBlob, DecodedImage baselineImage, int width, int height,
+        ExifSnapshot? exif = null)
+    {
+        var exifData = await file.LoadExifDataAsync();
+        if (!file.ModifiedDate.HasValue) await file.LoadBasicPropertiesAsync();
+        var input = ExifFingerprintFactory.BuildInput(file.Name, exifData, file.ModifiedDate?.UtcDateTime)
+            ?? throw new InvalidOperationException("夹具缺少可计算指纹的时间戳");
+        string fingerprint = PhotoFingerprint.Compute(input);
+        if (BlurAnalyzerRegistry.UsesLegacyCv)
+        {
+            var cv = await CvGridExtractor.ExtractAsync(baselineImage);
+            byte[] encoded = cv.Encode();
+            await PhotoDatabase.WriteIndexedAsync(
+                input, fingerprint, ModelId, null, patchBlob,
+                cvGridBlob: encoded, cvSpec: cv.Version, cvImageWidth: width, cvImageHeight: height,
+                exif: exif);
+            return encoded;
+        }
+        var blur = await AnalyzeImageAsync(baselineImage);
+        byte[] blurEncoded = blur.Encode();
+        await PhotoDatabase.WriteIndexedAsync(
+            input, fingerprint, ModelId, null, patchBlob,
+            cvGridBlob: null, cvSpec: null, cvImageWidth: 0, cvImageHeight: 0,
+            exif: exif,
+            blurBlob: blurEncoded,
+            blurEngineId: BlurAnalyzerRegistry.ActiveDescriptor.EngineId,
+            blurImageWidth: width,
+            blurImageHeight: height);
+        return blurEncoded;
     }
 
     private static async Task<string> SeedAsync(
@@ -948,14 +1008,12 @@ internal static class AnalysisEditionChecks
 #if PHOTOVIEWER_DINO
     private static byte[] CreatePatchBlob(int seed)
     {
-        int total = DinoModelResources.PatchTokenCount * DinoModelResources.FeatureDim;
-        var blob = new byte[total * sizeof(float)];
+        var spec = VisionModelRegistry.ActiveSpec;
+        int total = spec.ExpectedPatchElementCount;
+        var tokens = new float[total];
         for (int i = 0; i < total; i++)
-        {
-            float value = MathF.Sin((i + seed * 31) * 0.013f) * 0.5f + MathF.Cos((i % 97 + seed) * 0.07f) * 0.25f;
-            BinaryPrimitives.WriteSingleLittleEndian(blob.AsSpan(i * sizeof(float), sizeof(float)), value);
-        }
-        return blob;
+            tokens[i] = MathF.Sin((i + seed * 31) * 0.013f) * 0.5f + MathF.Cos((i % 97 + seed) * 0.07f) * 0.25f;
+        return VisionModelSpec.EncodePatches(tokens, spec.PatchPrecision);
     }
 #else
     private static byte[]? CreatePatchBlob(int seed) => null;
@@ -965,6 +1023,12 @@ internal static class AnalysisEditionChecks
     {
         await using var connection = PhotoDatabase.OpenConnection();
         await using var command = connection.CreateCommand();
+        if (BlurAnalyzerRegistry.UsesLegacyCv)
+        {
+            command.CommandText = "SELECT count(*) FROM photos WHERE fingerprint = $fp AND cv_grid IS NOT NULL;";
+            command.Parameters.AddWithValue("$fp", fingerprint);
+            return Convert.ToInt32(await command.ExecuteScalarAsync());
+        }
         command.CommandText = "SELECT count(*) FROM photo_blur WHERE fingerprint = $fp;";
         command.Parameters.AddWithValue("$fp", fingerprint);
         return Convert.ToInt32(await command.ExecuteScalarAsync());
@@ -972,12 +1036,20 @@ internal static class AnalysisEditionChecks
 
     private static async Task<byte[]?> ReadBlurBlobAsync(string fingerprint)
     {
-        var record = await PhotoDatabase.ReadBlurAsync(fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
-        return record?.Blob;
+        var (blob, _, _, _) = await ReadActiveBlurAsync(fingerprint);
+        return blob;
     }
 
-    private static Task<BlurAnalysisRecord?> ReadBlurRecordAsync(string fingerprint)
-        => PhotoDatabase.ReadBlurAsync(fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
+    private static async Task<(byte[]? Blob, string? EngineId, int Width, int Height)> ReadActiveBlurAsync(string fingerprint)
+    {
+        if (BlurAnalyzerRegistry.UsesLegacyCv)
+        {
+            var rec = await PhotoDatabase.ReadCvGridAsync(fingerprint);
+            return rec is { } v ? (v.Blob, v.Spec, v.ImageWidth, v.ImageHeight) : (null, null, 0, 0);
+        }
+        var record = await PhotoDatabase.ReadBlurAsync(fingerprint, BlurAnalyzerRegistry.ActiveDescriptor.EngineId);
+        return record is { } b ? (b.Blob, b.EngineId, b.ImageWidth, b.ImageHeight) : (null, null, 0, 0);
+    }
 
     private static string CopyFixture(string directory, string fixture, string name)
     {
@@ -1162,7 +1234,9 @@ internal static class AnalysisEditionChecks
 
         public Stream? OpenAsset(string logicalPath)
         {
-            if (!logicalPath.EndsWith("dinov3_vits16.onnx", StringComparison.Ordinal)) return null;
+            if (!logicalPath.EndsWith("dinov3_vits16_256.onnx", StringComparison.Ordinal)
+                && !logicalPath.EndsWith("dinov3_vits16.onnx", StringComparison.Ordinal))
+                return null;
             Interlocked.Increment(ref _modelRequests);
             return model;
         }

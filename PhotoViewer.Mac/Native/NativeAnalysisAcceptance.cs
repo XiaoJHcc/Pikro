@@ -305,7 +305,10 @@ internal static class NativeAnalysisAcceptance
     {
         var labels = panel.Presenter.Tiles.Select(tile => tile.ShortLabel).ToArray();
 #if PHOTOVIEWER_DINO
-        string[] expected = ["中心", "直方图", "DINO PCA", "Cosine 16,16", "锐度"];
+        string cosineDefault = Strings.Analysis.TileCosine(
+            VisionModelRegistry.ActiveSpec.PatchGridWidth / 2,
+            VisionModelRegistry.ActiveSpec.PatchGridHeight / 2);
+        string[] expected = ["中心", "直方图", "DINO PCA", cosineDefault, "锐度"];
         int shakeIndex = 5;
 #else
         string[] expected = ["中心", "直方图", "锐度"];
@@ -313,7 +316,13 @@ internal static class NativeAnalysisAcceptance
 #endif
         if (!labels.Take(expected.Length).SequenceEqual(expected))
             throw new InvalidOperationException($"分析栏瓦片顺序/角标不符：{string.Join(" | ", labels)}");
-        string[] verdicts = ["抖动拖影", "信息不足", "清晰", "抖动", "失焦", "不确定"];
+        string[] verdicts =
+        [
+            "抖动拖影", "信息不足", "清晰", "抖动", "失焦", "不确定",
+            Strings.Tools.DiagVerdictStationary, Strings.Tools.DiagVerdictStrongRotation,
+            Strings.Tools.DiagVerdictRotation, Strings.Tools.DiagVerdictTranslation,
+            Strings.Tools.DiagVerdictChaotic, Strings.Tools.DiagVerdictWeak,
+        ];
         if (!verdicts.Contains(labels[shakeIndex], StringComparer.Ordinal))
             throw new InvalidOperationException($"抖动瓦片角标既不是占位也不是判定文字：{labels[shakeIndex]}");
         if (panel.Presenter.Tiles.Any(tile => tile.Kind == AnalysisTileKind.Detail) is false)
@@ -407,8 +416,11 @@ internal static class NativeAnalysisAcceptance
             string fingerprint = await AnalysisDataReader.ComputeFingerprintAsync(main.CurrentFile!, CancellationToken.None)
                 ?? throw new InvalidOperationException("即时计算探针缺少指纹");
             string engineId = BlurAnalyzerRegistry.ActiveDescriptor.EngineId;
-            if (await PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null)
-                throw new InvalidOperationException("即时计算前探针已有模糊分析基线");
+            bool hasInitial = BlurAnalyzerRegistry.UsesLegacyCv
+                ? await PhotoDatabase.ReadCvGridAsync(fingerprint) != null
+                : await PhotoDatabase.ReadBlurAsync(fingerprint, engineId) != null;
+            if (hasInitial)
+                throw new InvalidOperationException("即时计算前探针已有模糊/CV分析基线");
 
             // AI-03：增强图不写库，逐项切换时可独立判断两种能力，不受上一次原图 CV 回写影响。
             window.Execute("ToggleEnhance");
